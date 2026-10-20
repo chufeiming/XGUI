@@ -122,11 +122,17 @@ def main() -> int:
     # ── I13 目录树清洁 ──────────────────────────────────────────────────
     rc, out = sh("git status --porcelain | grep -E '^\\?\\?' | head -10")
     untracked = [ln for ln in out.splitlines() if ln.strip()]
-    rc2, out2 = sh("ls -d build-* 2>/dev/null")
-    residue = [ln for ln in out2.splitlines() if ln.strip()]
+    # ⚠ **白名单**：01 篇 §1.1 明文规定 `build-release/`（G6 性能构型）、
+    #   `build-debug/`、`build-fuzz/` 是**正当的构型目录**，不是"散落的残留"。
+    #   真正要抓的是**不在白名单里的** build-* 目录（并行组员乱建构建目录）。
+    SANCTIONED = {"build", "build-release", "build-debug", "build-fuzz"}
+    rc2, out2 = sh("ls -d build* 2>/dev/null")
+    residue = [ln.strip() for ln in out2.splitlines()
+               if ln.strip() and ln.strip() not in SANCTIONED]
     record("I13 目录树清洁", not untracked and not residue,
-           f"未跟踪 {len(untracked)} 项 / 根目录 build-* 残留 {len(residue)} 个"
-           + (f"：{untracked[:3]}" if untracked else ""))
+           f"未跟踪 {len(untracked)} 项 / 非法 build-* 残留 {len(residue)} 个"
+           + (f"：{untracked[:3]}" if untracked else "")
+           + (f"：{residue}" if residue else ""))
 
     # ── I14 设计资料同步（索引 + 章节号） ────────────────────────────────
     rc, out = sh("python3 tools/doc/indexcheck.py")
