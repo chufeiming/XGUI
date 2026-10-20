@@ -36,6 +36,11 @@
  *      2026-10-20  rev2  追加 XgLayout_AskGeometry（L6→L7 的几何回读口；
  *                       没有它 L6 算出的矩形只能看文本 ⇒ L6/L7 无法闭环）
  *                       并补 XgLayout_Invalidate 的深度限额说明
+ *      2026-10-21  rev3  订正 XgLayout_AskGeometry 的子项措辞：原写"须在该布局的
+ *                       约束图里"**不准确**——Flex/Grid 的子项由布局管理器登记
+ *                       （SetItem / Attach），不在约束图里 ⇒ 按该措辞实现会让
+ *                       AskGeometry 对 Flex/Grid 永远返回 XG_NOT_FOUND。
+ *                       （**零 ABI 改动**的注释订正同样要留版本记录）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUT_H
 #define XGUI_LAYOUT_LAYOUT_H
@@ -176,7 +181,9 @@ XgStatus XgLayout_Dump(XgLayout layout, XgHandle container,
 /**
  * @brief 读回某子控件被布置后的矩形。[STABLE]
  * @param[in]  layout 布局对象句柄。
- * @param[in]  child  子控件句柄（须在该布局的约束图里）。
+ * @param[in]  child  子控件句柄（须是**该布局管辖的子项**：由布局管理器登记
+ *                 的子项〔Flex 的 SetItem / Grid 的 Attach〕，或绑定容器的
+ *                 **约束图**里登记的子项〔Stack 只有这一来源〕）。
  * @param[out] out    矩形（失败时**不写**）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM    layout/out 无效。

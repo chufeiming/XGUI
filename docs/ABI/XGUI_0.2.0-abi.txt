@@ -1041,6 +1041,7 @@ XGUI/Layout/Grid.h	STRUCT	XgGridTrack	float	preferred
 XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_MINIMUM	1
 XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_PREFERRED	0
 XGUI/Layout/Layout.h	FUNC	XgLayout_Arrange	XgLayout layout, XgHandle widget, const XgRectF* rect
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskGeometry	XgLayout layout, XgHandle child, XgRectF* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskStats	XgLayout layout, XgLayoutStats* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_Dump	XgLayout layout, XgHandle container, char* buf, int32_t cap, int32_t* outBytes
 XGUI/Layout/Layout.h	FUNC	XgLayout_Invalidate	XgLayout layout, XgHandle widget
@@ -1067,6 +1068,7 @@ XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_AskKind	XgLayout layout, XgLayoutKind* 
 XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_AskLayout	XgHandle widget, XgLayout* out
 XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_Create	XgLayoutKind kind, XgLayout* out
 XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_ListKinds	XgLayoutKind* buf, int32_t cap, int32_t* outCount
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_Release	XgLayout layout
 XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_SetLayout	XgHandle widget, XgLayout layout
 XGUI/Layout/Scroll.h	ENUM	XgScrollAxis	XG_SCROLL_AXIS_H	0
 XGUI/Layout/Scroll.h	ENUM	XgScrollAxis	XG_SCROLL_AXIS_V	1
