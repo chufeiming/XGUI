@@ -286,6 +286,11 @@ if(Python3_FOUND)
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/golden.py" --check
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+    # ⚠ **SKIP_RETURN_CODE 77**：ctest 默认把 77 当**失败**，必须显式声明才显示
+    #   "Skipped"。门禁"跑不了"（如快照基线尚未生成）时返回 77 是**如实登记**，
+    #   但若不声明这个属性，ctest 就会显示 Failed —— 于是"未建基线"变成了
+    #   "门禁坏了"，两者的处置完全不同。
+    set(XGUI_SKIP_RETURN_CODE 77)
     if(EXISTS "${XGUI_TOOLS_DIR}/abi.py")
         add_test(NAME xgui_abi_check
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
@@ -299,4 +304,11 @@ if(Python3_FOUND)
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 300)
     endif()
+    # 所有门禁测试统一声明 SKIP 语义
+    get_property(_xgui_gate_tests DIRECTORY PROPERTY TESTS)
+    foreach(_t IN LISTS _xgui_gate_tests)
+        if(_t MATCHES "^xgui_(gate|abi|support)")
+            set_tests_properties(${_t} PROPERTIES SKIP_RETURN_CODE ${XGUI_SKIP_RETURN_CODE})
+        endif()
+    endforeach()
 endif()

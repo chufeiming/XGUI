@@ -31,8 +31,15 @@ REGRESSION_LIMIT = 0.15  # 回退 15% 判红
 
 
 def find_binary() -> str | None:
-    for rel in ("build-release/tools/xgui_bench", "build/tools/xgui_bench",
-                "build-release/xgui_bench", "build/xgui_bench"):
+    """找 **release 构型**的基准二进制。
+
+    ⚠ **绝不回退到 Debug 构建**：Debug 二进制的耗时比 release 慢数倍，
+    拿它与 release 基线比较会得出"几十个百分点的假回退"——这正是
+    「量具没说自己读的是哪个构建」的典型（本次实测踩中：清掉 build-release
+    后，本函数静默回退到 build/xgui_bench，测出 -38.5% 的假回退）。
+    ⇒ 找不到 release 二进制就报 SKIPPED（退出码 77），**不回退**。
+    """
+    for rel in ("build-release/xgui_bench", "build-release/tools/xgui_bench"):
         path = os.path.join(REPO, rel.replace("/", os.sep))
         if os.path.exists(path):
             return path
@@ -85,10 +92,11 @@ def main() -> int:
 
     rates, trusted, raw = run_bench()
     if not rates:
-        print("[benchgate] SKIPPED: 未找到 xgui_bench 可执行文件"
-              "（需先在 release 构型下构建）", file=sys.stderr)
-        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
-        return 0
+        print("[benchgate] SKIPPED: 未找到 **release 构型**的 xgui_bench"
+              "（需先 `bash tools/build_wsl.sh build release`）", file=sys.stderr)
+        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过；"
+              "且**不得**回退到 Debug 构建取数（会得出假回退）。", file=sys.stderr)
+        return 77  # ctest 的 SKIP 码（见 CMakeLists 的 SKIP_RETURN_CODE）
 
     if args.record:
         os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
