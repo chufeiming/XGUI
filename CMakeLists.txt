@@ -216,6 +216,20 @@ if(XGUI_STUB_SRCS)
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 测试
+#
+# ⚠ **enable_testing() 必须在任何 add_test() 之前调用**：CMake 的
+#   enable_testing() 只对其**之后**的目录生效。支撑层的自测注册在
+#   examples/ 下（比 tests/ 更早 add_subdirectory），若把 enable_testing()
+#   放在 tests/ 段里，支撑层自测就**静默不注册**——ctest 少了它也不知道
+#   （本次实测踩中：注册数停在 10，实际应有 11）。
+#   ⇒ 提到所有 add_subdirectory 之前。
+# ─────────────────────────────────────────────────────────────────────────────
+if(XGUI_BUILD_TESTS)
+    enable_testing()
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 示例工程（examples/）
 #
 # 支撑层与示例**不链接进核心库**，核心层保持"零第三方运行时依赖"。
@@ -226,10 +240,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 测试
+# 单元/集成测试
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_TESTS AND EXISTS "${XGUI_TESTS_DIR}/CMakeLists.txt")
-    enable_testing()
     add_subdirectory(tests)
 endif()
 
