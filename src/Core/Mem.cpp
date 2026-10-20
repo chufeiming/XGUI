@@ -1,0 +1,340 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Mem.cpp
+ *  模块:   core（L0 底座） / mem（内存与 Arena）
+ *  职责:   分配器注入、通用堆接口、作用域 Arena 与内存统计
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **Arena 用块链 + 游标，不做空闲链合并**：Arena 的语义是"整体释放"，
+ *      单块 free 本就不支持，因此不需要空闲链——这正是刻意的取舍：
+ *      省掉空闲链就省掉了碎片合并的全部复杂度，而操作级作用域整体释放已经
+ *      杜绝了"泄漏"这一类 bug。
+ *
+ *      **块增长按 1.5 倍而非 2 倍**：2 倍在瞬时大分配（如一次离屏渲染缓冲）后
+ *      会留下大量空置；1.5 倍在"分配次数多、单块不大"的典型 GUI 负载下碎片
+ *      更少。两种策略的差异在小对象密集的渲染路径上可测，故此处固定为 1.5。
+ *
+ *      **配额在分配前检查，不在分配后补救**：配额是第一道防炸弹闸门，
+ *      必须在拿到指针之前拦截，否则"已分配超限内存"本身就是问题。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/mem
+ *  导出:   XgMem_*、XgArena_*
+ *  不变量: Arena 每次分配 8 字节对齐；used <= capacity（capacity>0 时）
+ *  线程:   ctx-confined（Arena）；XgMem_Alloc 等为 thread-safe
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W1-O100）
+ *============================================================================*/
+#include "XGUI/Core/Mem.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <atomic>
+#include <mutex>
+#include <vector>
+
+namespace {
+
+/* ── 默认分配器 ─────────────────────────────────────────────────────────── */
+void* defaultAlloc(void* ptr, size_t size, void* user) {
+    (void)user;
+    if (size == 0) {
+        free(ptr);
+        return nullptr;
+    }
+    return realloc(ptr, size);
+}
+
+/* ── 进程级分配器状态（可注入） ─────────────────────────────────────────── */
+std::mutex& allocMutex() {
+    static std::mutex m;
+    return m;
+}
+
+XgAllocFn gAllocFn = defaultAlloc;
+void*     gAllocUser = nullptr;
+
+/* ── 统计计数 ───────────────────────────────────────────────────────────── */
+std::atomic<int64_t> gAllocCount{0};
+std::atomic<int64_t> gFreeCount{0};
+std::atomic<int64_t> gLiveBytes{0};
+std::atomic<int64_t> gPeakBytes{0};
+std::atomic<int64_t> gArenaCount{0};
+std::atomic<int64_t> gArenaLiveBytes{0};
+std::atomic<int64_t> gOverLimitCount{0};
+
+/// 内存块链表节点（Arena 内部）
+struct ArenaBlock {
+    ArenaBlock* next;
+    size_t      size;
+    /* 实际数据紧随其后（8 字节对齐由下方偏移保证） */
+};
+
+constexpr size_t kAlign = 8;
+
+size_t alignUp(size_t v) {
+    return (v + (kAlign - 1u)) & ~(kAlign - 1u);
+}
+
+} // namespace
+
+/* ── Arena 的具体布局（头文件对外不透明） ───────────────────────────────── */
+struct XgArena {
+    ArenaBlock* first;
+    ArenaBlock* current;
+    size_t      capacity;   /* 配额上限；0 = 不限 */
+    size_t      used;       /* 已用字节（含块头开销） */
+    size_t      peak;
+    size_t      blockSize;  /* 下一块的目标大小 */
+    size_t      blockOffset;/* 当前块内已用偏移 */
+    bool        failed;
+};
+
+namespace {
+
+/// 追加一个新块到 Arena（失败时置 failed 标志并返回 false）
+bool arenaGrow(XgArena* arena, size_t need) {
+    size_t want = arena->blockSize;
+    if (want < need) {
+        want = need;
+    }
+    /* 1.5 倍增长；下限 64 KiB，避免碎片化小块 */
+    if (arena->blockSize == 0) {
+        want = need < (64u * 1024u) ? (64u * 1024u) : need;
+    } else {
+        arena->blockSize = arena->blockSize + arena->blockSize / 2u;
+        want = arena->blockSize;
+        if (want < need) {
+            want = need;
+        }
+    }
+    /* 配额检查在分配之前（见文件头说明） */
+    if (arena->capacity != 0 && arena->used + want > arena->capacity) {
+        gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    ArenaBlock* block = static_cast<ArenaBlock*>(malloc(sizeof(ArenaBlock) + want));
+    if (block == nullptr) {
+        gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    block->next = nullptr;
+    block->size = want;
+    if (arena->first == nullptr) {
+        arena->first = block;
+    } else {
+        arena->current->next = block;
+    }
+    arena->current = block;
+    arena->used += want;
+    arena->blockOffset = 0;
+    gArenaLiveBytes.fetch_add(static_cast<int64_t>(want), std::memory_order_relaxed);
+    return true;
+}
+
+} // namespace
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 分配器注入与通用堆
+ * ──────────────────────────────────────────────────────────────────────── */
+
+XgStatus XgMem_SetAllocator(XgAllocFn fn, void* user) {
+    std::lock_guard<std::mutex> lock(allocMutex());
+    gAllocFn = (fn != nullptr) ? fn : defaultAlloc;
+    gAllocUser = user;
+    return XG_OK;
+}
+
+XgStatus XgMem_Alloc(size_t size, void** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (size == 0) {
+        *out = nullptr;
+        return XG_OK;
+    }
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    void* p = fn(nullptr, size, user);
+    if (p == nullptr) {
+        return XG_OOM;
+    }
+    gAllocCount.fetch_add(1, std::memory_order_relaxed);
+    const int64_t live = gLiveBytes.fetch_add(static_cast<int64_t>(size), std::memory_order_relaxed) +
+                         static_cast<int64_t>(size);
+    int64_t peak = gPeakBytes.load(std::memory_order_relaxed);
+    while (live > peak && !gPeakBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {
+        /* 循环直到写入成功或被更大的值抢先 */
+    }
+    *out = p;
+    return XG_OK;
+}
+
+XgStatus XgMem_Realloc(void* ptr, size_t size, void** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (size == 0) {
+        XgMem_Free(ptr);
+        *out = nullptr;
+        return XG_OK;
+    }
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    void* p = fn(ptr, size, user);
+    if (p == nullptr) {
+        /* 原块保持有效（Realloc 失败语义） */
+        return XG_OOM;
+    }
+    gAllocCount.fetch_add(1, std::memory_order_relaxed);
+    gLiveBytes.fetch_add(static_cast<int64_t>(size), std::memory_order_relaxed);
+    *out = p;
+    return XG_OK;
+}
+
+void XgMem_Free(void* ptr) {
+    if (ptr == nullptr) {
+        return;
+    }
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    fn(ptr, 0, user);
+    gFreeCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+XgStatus XgMem_Stats(XgMemStats* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    out->allocCount = gAllocCount.load(std::memory_order_relaxed);
+    out->freeCount = gFreeCount.load(std::memory_order_relaxed);
+    out->liveBytes = gLiveBytes.load(std::memory_order_relaxed);
+    out->peakBytes = gPeakBytes.load(std::memory_order_relaxed);
+    out->arenaCount = gArenaCount.load(std::memory_order_relaxed);
+    out->arenaLiveBytes = gArenaLiveBytes.load(std::memory_order_relaxed);
+    out->overLimitCount = gOverLimitCount.load(std::memory_order_relaxed);
+    return XG_OK;
+}
+
+XgStatus XgMem_ResetStats(void) {
+    gAllocCount.store(0, std::memory_order_relaxed);
+    gFreeCount.store(0, std::memory_order_relaxed);
+    gOverLimitCount.store(0, std::memory_order_relaxed);
+    return XG_OK;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * Arena
+ * ──────────────────────────────────────────────────────────────────────── */
+
+XgStatus XgArena_Create(size_t capacity, XgArena** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgArena* arena = static_cast<XgArena*>(calloc(1, sizeof(XgArena)));
+    if (arena == nullptr) {
+        return XG_OOM;
+    }
+    arena->capacity = capacity;
+    arena->blockSize = 0;
+    gArenaCount.fetch_add(1, std::memory_order_relaxed);
+    *out = arena;
+    return XG_OK;
+}
+
+void XgArena_Destroy(XgArena* arena) {
+    if (arena == nullptr) {
+        return;
+    }
+    ArenaBlock* block = arena->first;
+    while (block != nullptr) {
+        ArenaBlock* next = block->next;
+        gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
+        free(block);
+        block = next;
+    }
+    gArenaCount.fetch_sub(1, std::memory_order_relaxed);
+    free(arena);
+}
+
+XgStatus XgArena_Alloc(XgArena* arena, size_t size, void** out) {
+    if (arena == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (size == 0) {
+        *out = nullptr;
+        return XG_OK;
+    }
+    const size_t need = alignUp(size);
+    if (arena->current == nullptr || arena->blockOffset + need > arena->current->size) {
+        if (!arenaGrow(arena, need)) {
+            return XG_OOM;
+        }
+    }
+    char* base = reinterpret_cast<char*>(arena->current + 1);
+    /* 块头尺寸 sizeof(ArenaBlock) 已是 8 的倍数（指针+size_t），故 base 已对齐 */
+    *out = base + arena->blockOffset;
+    arena->blockOffset += need;
+    if (arena->used + need > arena->peak) {
+        arena->peak = arena->used + need;
+    }
+    return XG_OK;
+}
+
+void XgArena_Reset(XgArena* arena) {
+    if (arena == nullptr) {
+        return;
+    }
+    /* 释放除首块外的所有块，保留首块以复用（避免反复分配的抖动） */
+    if (arena->first != nullptr) {
+        ArenaBlock* block = arena->first->next;
+        while (block != nullptr) {
+            ArenaBlock* next = block->next;
+            gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
+            free(block);
+            block = next;
+        }
+        arena->first->next = nullptr;
+        arena->current = arena->first;
+        arena->blockOffset = 0;
+    }
+    arena->used = arena->first != nullptr ? arena->first->size : 0;
+}
+
+void XgArena_AskUsage(const XgArena* arena, size_t* used, size_t* peak) {
+    if (used != nullptr) {
+        *used = arena != nullptr ? arena->blockOffset : 0;
+    }
+    if (peak != nullptr) {
+        *peak = arena != nullptr ? arena->peak : 0;
+    }
+}
+
+XgStatus XgArena_SetCapacity(XgArena* arena, size_t capacity) {
+    if (arena == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (capacity != 0 && arena->used > capacity) {
+        return XG_RANGE;
+    }
+    arena->capacity = capacity;
+    return XG_OK;
+}

@@ -1,0 +1,67 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   XGUI.h
+ *  模块:   xgui（伞头） / version
+ *  职责:   版本标识与基础契约聚合
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **伞头只聚合，不引入实现**：包含本头即可拿到 L0 Core 契约，其余模块头
+ *      由调用方按需包含（避免全量包含拖慢编译，也避免模块间隐式耦合）。
+ *
+ *      **版本三元组 + ABI 标签分开**：ABI 冻结粒度是 minor（18 篇 §3），故 ABI
+ *      版本单独常量化，便于门禁 G5 与快照文件对账。
+ *
+ *      **骨架期约定**：尚未实现的 API 一律返回 XG_NOT_IMPLEMENTED（MILD 级），
+ *      绝不返回伪成功——否则并行开发期会出现"编译过、行为错"的假绿灯。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、core/diag、core/thread、core/class
+ *  导出:   XGUI_VERSION_*、XGUI_ABI_VERSION、XgVersion_Ask
+ *  不变量: ABI 版本随 minor 递增；骨架期所有未实现 API 返回 XG_NOT_IMPLEMENTED
+ *  线程:   immutable
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（接口先行阶段一：基础契约聚合）
+ *============================================================================*/
+#ifndef XGUI_XGUI_H
+#define XGUI_XGUI_H
+
+/* ── 基础契约聚合（伞头只聚合公共头，不含实现） ── */
+#include "XGUI/Core/Class.h"   ///< 对象类枚举与亲和查询
+#include "XGUI/Core/Diag.h"    ///< 断言与诊断
+#include "XGUI/Core/Handle.h"  ///< 对象句柄与位布局
+#include "XGUI/Core/Mem.h"     ///< 分配器注入与 Arena
+#include "XGUI/Core/Status.h"  ///< 错误码与严重级
+#include "XGUI/Core/Thread.h"  ///< 线程标识与亲和性
+
+/// 主版本号：允许不兼容变更（ABI 可破）
+#define XGUI_VERSION_MAJOR 0
+/// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
+#define XGUI_VERSION_MINOR 1
+/// 修订号：仅缺陷修复与内部实现调整
+#define XGUI_VERSION_PATCH 0
+
+/// ABI 版本常量（高 16 位主版本 + 低 16 位次版本）
+/// 用途：插件/存档在加载时与运行时库对账，避免版本错配静默出错
+#define XGUI_ABI_VERSION ((XGUI_VERSION_MAJOR << 16) | XGUI_VERSION_MINOR)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief 版本查询（三者均可空，忽略不关心的分量）。[STABLE]
+ * @param[out] major 主版本号（可空）。
+ * @param[out] minor 次版本号（可空）。
+ * @param[out] patch 修订号（可空）。
+ * @return 无。
+ * @note 纯查表，无副作用。
+ */
+void XgVersion_Ask(int32_t* major, int32_t* minor, int32_t* patch);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_XGUI_H */

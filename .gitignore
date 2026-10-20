@@ -1,0 +1,49 @@
+# 构建产物
+build/
+out/
+cmake-build-*/
+
+# 编译中间物
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.lib
+
+# 编辑器/系统
+.vscode/
+.idea/
+.codebuddy/
+.DS_Store
+*.swp
+
+# Git LFS 的过滤器属性**必须写在 .gitattributes**——
+# `filter=lfs` 是 .gitattributes 语法，写在 .gitignore 里会被当作普通路径模式而
+# 完全不生效；且该行同时是一条合法 ignore 模式，一旦有人建 tests/Golden/Models/x.bin，
+# `git add` 会静默无操作无报错 ⇒ 本地过、CI 缺基线也不报。故此处不再声明。
+build-*/
+cmake_test_discovery_*.json
+
+# Python 门禁工具的字节码缓存（跑一次 tools/*.py 就会生成，绝不该进版本库）
+__pycache__/
+*.pyc
+
+# 并行整改批次的临时脚本（_r137_split.py 之类）：一次性、命名随机、极易误提交
+_r*.py
+_r*.txt
+# 门禁探针临时脚本
+.l010_*
+.capguard_*
+# 门禁输出转储（r149c_lint.txt 等）
+r[0-9]*_*.txt
+r[0-9]*_*.py
+# 并行组员的探针工作目录（.probe/ 落在仓库根且不被上面任何规则覆盖）
+.probe/
+# 大写前缀的探针转储（W_final_F2A.txt 落在仓库根）
+W_*.txt
+W_*.py

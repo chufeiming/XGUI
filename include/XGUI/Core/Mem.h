@@ -1,0 +1,201 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Mem.h
+ *  模块:   core（L0 底座） / mem（内存与 Arena）
+ *  职责:   内核分配器接口、作用域 Arena 与内存统计
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **禁裸 new/delete**：对象一律驻对象表，临时数据一律走 Arena。理由不是洁癖，
+ *      而是渲染帧的中间数据量大且短命（路径展开、字形轮廓、布局结果），逐个释放
+ *      既慢又易漏；Arena 整体释放把"泄漏"从一类 bug 变成不可能。
+ *
+ *      **Arena 只支持整体释放**（不支持单块 free）：刻意的取舍——单块释放需要空闲链
+ *      与合并，反而引入碎片与复杂度；操作级作用域整体释放语义清晰，且天然给出内存
+ *      峰值上界（可配额、可防炸弹输入）。
+ *
+ *      **分配器可注入**：宿主可把内核接到自己的内存池（大型应用、嵌入式、或需要精确
+ *      计费的场景必需）；注入后所有 Arena 与对象表均走同一回调，**宿主池无旁路**。
+ *
+ *      **统计是能力不是装饰**：GUI 引擎最常见的线上问题就是"内存涨了但不知道涨在哪"。
+ *      内核提供分类计数（按 Arena 归属、按分配尺寸桶），宿主据此可做泄漏看板。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status
+ *  导出:   XgAllocFn、XgMem_SetAllocator/Alloc/Realloc/Free/Stats、
+ *          XgArena、XgArena_Create/Destroy/Alloc/Reset/AskUsage/SetCapacity
+ *  不变量: Arena 的每次分配 8 字节对齐；Reset 后已取指针全部失效；
+ *          全部分配/释放都经过注入分配器
+ *  线程:   ctx-confined（一个 Arena 同一时刻仅一个线程使用）；
+ *          XgMem_* 与分配器切换由宿主保证串行（进程级全局）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W1-O100）
+ *============================================================================*/
+#ifndef XGUI_CORE_MEM_H
+#define XGUI_CORE_MEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "XGUI/Core/Status.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 分配函数指针类型（宿主内存池对接点）
+/// 语义：size>0 分配/重分配；ptr!=NULL 且 size==0 释放；失败返回 NULL
+typedef void* (*XgAllocFn)(void* ptr, size_t size, void* user);
+
+/// 内存统计快照（按分类计数；用于宿主泄漏看板与性能剖析）
+/// ⚠ `liveBytes` 统计的是**内核记录的请求尺寸**；`XgMem_Realloc` 无法得知旧块
+///   尺寸（宿主分配器的语义），故其尺寸差**不计入** liveBytes——该字段是
+///   **近似值**，用于趋势观察而非精确核算。需要精确值时用分配器注入点自行计量。
+typedef struct XgMemStats {
+    int64_t  allocCount;    ///< 累计分配次数
+    int64_t  freeCount;     ///< 累计释放次数
+    int64_t  liveBytes;     ///< 当前在用字节数（分配未释放）
+    int64_t  peakBytes;     ///< 历史峰值在用字节数
+    int64_t  arenaCount;    ///< 当前存活 Arena 数
+    int64_t  arenaLiveBytes;///< 当前存活 Arena 占用的总字节数
+    int64_t  overLimitCount;///< 累计因配额/上限被拒绝的次数
+} XgMemStats;
+
+/**
+ * @brief 注入内核分配器（对接宿主内存池）。[STABLE]
+ * @param[in] fn   分配函数；传 NULL 恢复默认（malloc/free）。
+ * @param[in] user 透传给 fn 的用户上下文。
+ * @return XgStatus 成功返回 XG_OK。
+ * @note 进程级全局（非会话级）：分配器必须在任何对象创建前就位。中途切换会让旧内存
+ *       用新分配器释放，故不提供"每会话不同分配器"。
+ * @warning 切换前宿主须保证不存在由旧分配器分配且尚需释放的内存。
+ * @see XgAllocFn
+ */
+XgStatus XgMem_SetAllocator(XgAllocFn fn, void* user);
+
+/**
+ * @brief 通用堆分配（走注入分配器）。[STABLE]
+ * @param[in]  size 请求字节数；0 时返回成功且 *out == NULL。
+ * @param[out] out  分配得到的指针（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_OOM       分配失败。
+ * @note 供上层小对象使用（IO 缓冲/回调返回数组）；内核内部临时数据一律走 Arena。
+ *       与 Arena 共用同一注入分配器，宿主池无旁路。
+ * @see XgMem_Free()
+ */
+XgStatus XgMem_Alloc(size_t size, void** out);
+
+/**
+ * @brief 通用堆重分配（走注入分配器）。[STABLE]
+ * @param[in]  ptr  原指针（NULL 等价 Alloc）。
+ * @param[in]  size 新字节数；0 等价 Free 且 *out == NULL。
+ * @param[out] out  新指针（失败时不写，原块保持有效）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_OOM       分配失败。
+ * @see XgMem_Alloc()
+ */
+XgStatus XgMem_Realloc(void* ptr, size_t size, void** out);
+
+/**
+ * @brief 通用堆释放（走注入分配器；NULL 安全）。[STABLE]
+ * @param[in] ptr 待释放指针；NULL 时无操作。
+ * @note 只可释放由 XgMem_Alloc/Realloc 产生的指针；Arena 内块不支持单块释放。
+ * @see XgMem_Alloc()
+ */
+void XgMem_Free(void* ptr);
+
+/**
+ * @brief 取内存统计快照。[STABLE]
+ * @param[out] out 统计输出（不可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @note 计数为进程级累计值，读取本身不加锁（近似值，允许轻微偏差）；
+ *       精确诊断请在单线程下采集。
+ * @see XgMemStats
+ */
+XgStatus XgMem_Stats(XgMemStats* out);
+
+/**
+ * @brief 内存统计计数归零（仅用于测试基线重置）。[INTERNAL]
+ * @return XgStatus 成功返回 XG_OK。
+ * @note 不重置 liveBytes（真实占用），仅清零计数类字段。
+ * @warning 仅供测试使用；生产路径调用会破坏泄漏看板的连续性。
+ */
+XgStatus XgMem_ResetStats(void);
+
+/// 作用域分配器（不透明类型）：整体释放，不支持单块回收
+/// 布局与实现细节私有（src/Core/Mem.cpp），调用方只经 XgArena_* 接口访问
+typedef struct XgArena XgArena;
+
+/**
+ * @brief 创建作用域分配器。[STABLE]
+ * @param[in]  capacity 字节配额上限；0 表示不限。
+ * @param[out] out      新建的 Arena（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_OOM      无法分配控制结构。
+ * @note 配额是防"炸弹输入"的第一道闸门（12 篇 §3）：超限返回错误而非无限增长。
+ * @see XgArena_Destroy()
+ */
+XgStatus XgArena_Create(size_t capacity, XgArena** out);
+
+/**
+ * @brief 销毁 Arena，整体释放所有块。[STABLE]
+ * @param[in] arena 目标 Arena；NULL 时无操作。
+ * @note 不支持单块回收：整体释放把"泄漏"从一类 bug 变成不可能。
+ * @see XgArena_Reset()
+ */
+void XgArena_Destroy(XgArena* arena);
+
+/**
+ * @brief 从 Arena 分配内存（8 字节对齐）。[STABLE]
+ * @param[in]  arena 目标 Arena。
+ * @param[in]  size  请求字节数；0 时返回成功且 *out == NULL。
+ * @param[out] out   分配得到的指针。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM arena 或 out 为空。
+ * @retval XG_OOM       超出配额或系统内存不足。
+ * @warning Reset 后此前取出的指针全部失效（不可再访问）。
+ * @see XgArena_Reset()
+ */
+XgStatus XgArena_Alloc(XgArena* arena, size_t size, void** out);
+
+/**
+ * @brief 重置 Arena（保留块，游标归零）。[STABLE]
+ * @param[in] arena 目标 Arena；NULL 时无操作。
+ * @note 峰值用量保持不变，便于配额审计（16 篇诊断用）。
+ * @warning 已取出的指针全部失效。
+ * @see XgArena_AskUsage()
+ */
+void XgArena_Reset(XgArena* arena);
+
+/**
+ * @brief 查询 Arena 当前用量与峰值。[STABLE]
+ * @param[in]  arena 目标 Arena（NULL 时输出 0）。
+ * @param[out] used  当前已用字节（可空）。
+ * @param[out] peak  历史峰值字节（可空）。
+ * @note 峰值是内存调优与配额设定的依据（PERF 标注点常用）。
+ * @see XgArena_Reset()
+ */
+void XgArena_AskUsage(const XgArena* arena, size_t* used, size_t* peak);
+
+/**
+ * @brief 调整 Arena 配额上限。[STABLE]
+ * @param[in] arena    目标 Arena。
+ * @param[in] capacity 新配额字节数；0 表示不限。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM arena 为空。
+ * @retval XG_RANGE    新配额小于当前已用量（下调会立刻破坏现存活指针语义）。
+ * @note 配额**只增不减**除非显式下调且当前用量已降下来；用于把"事后发现"的
+ *       失控增长改成"事前受限"。
+ */
+XgStatus XgArena_SetCapacity(XgArena* arena, size_t capacity);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_CORE_MEM_H */

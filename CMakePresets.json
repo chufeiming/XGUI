@@ -1,0 +1,120 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XGUI_WITH_GTEST": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "dev（默认；无消毒器）",
+      "description": "日常开发/门禁主构建，统一落 build/。显式清空 XGUI_SANITIZE：CMake 缓存会保留上一次 asan/ubsan/tsan 写入的值，切回 dev 时不清空则编译仍带消毒器旗串、而链接找不到 libasan，表现为 xgui_snapshot/xgui_fuzz/xgui_bench 三个工具 'cannot find -lasan'。",
+      "cacheVariables": {
+        "XGUI_SANITIZE": ""
+      }
+    },
+    {
+      "name": "asan",
+      "inherits": "base",
+      "displayName": "asan（地址消毒；同落 build/，切换后需重新配置）",
+      "cacheVariables": { "XGUI_SANITIZE": "address" }
+    },
+    {
+      "name": "ubsan",
+      "inherits": "base",
+      "displayName": "ubsan（未定义行为；同落 build/）",
+      "cacheVariables": { "XGUI_SANITIZE": "undefined" }
+    },
+    {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "tsan（线程消毒；10 篇 §4 常驻门禁）",
+      "description": "仅在支持 libtsan 的工具链可用（Linux gcc/clang）；MSYS2/ucrt64 mingw-w64 不提供 libtsan，勿在本机使用",
+      "cacheVariables": { "XGUI_SANITIZE": "thread" }
+    },
+    {
+      "name": "debug",
+      "inherits": "base",
+      "displayName": "debug（-O0 -g，断言全开）",
+      "description": "独立构建目录，避免与 dev 抢 CMake 缓存。",
+      "binaryDir": "${sourceDir}/build-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "XGUI_SANITIZE": ""
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "release（-O3 + LTO；G6 性能门禁的唯一有效构型）",
+      "description": "G6「Bench 无 >15% 回归」只有在本预设下有意义（Dev 构型的耗时不可作性能基线）。",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "XGUI_SANITIZE": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "inherits": "base",
+      "displayName": "fuzz（libFuzzer + ASan）",
+      "description": "仅 clang 可用（libFuzzer 是 clang 内置；gcc 无等价物）。MSVC 与 gcc 下请改用 asan 预设跑种子集。",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "XGUI_SANITIZE": "fuzz",
+        "XGUI_WITH_GTEST": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "ubsan", "configurePreset": "ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "fuzz", "configurePreset": "fuzz" }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ubsan",
+      "configurePreset": "ubsan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
