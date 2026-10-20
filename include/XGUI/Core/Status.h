@@ -144,6 +144,13 @@ typedef enum XgSeverity {
 #define XG_INPUT_NO_IME          XG_MAKE_STATUS(XG_SEG_INPUT, 2)  ///< 无可用的输入法上下文
 #define XG_INPUT_IME_REJECTED    XG_MAKE_STATUS(XG_SEG_INPUT, 3)  ///< 输入法拒绝了本次提交
 #define XG_INPUT_CLIPBOARD_BUSY  XG_MAKE_STATUS(XG_SEG_INPUT, 4)  ///< 剪贴板被其他应用占用
+#define XG_INPUT_QUEUE_OVERFLOW  XG_MAKE_STATUS(XG_SEG_INPUT, 5)  ///< 事件队列已满，请求被拒绝（**未入队**）
+#define XG_INPUT_KEY_UNMAPPED    XG_MAKE_STATUS(XG_SEG_INPUT, 6)  ///< 按键在当前键盘布局下无对应字符
+#define XG_INPUT_PHASE_INVALID   XG_MAKE_STATUS(XG_SEG_INPUT, 7)  ///< 事件阶段非法（派发阶段机被违反）
+#define XG_INPUT_IME_UNSUPPORTED XG_MAKE_STATUS(XG_SEG_INPUT, 8)  ///< 当前平台无 IME 支持（MILD 级）
+#define XG_INPUT_GESTURE_REJECTED XG_MAKE_STATUS(XG_SEG_INPUT, 9) ///< 手势被认领仲裁拒绝
+#define XG_INPUT_EVENT_REJECTED  XG_MAKE_STATUS(XG_SEG_INPUT, 10) ///< 事件被处理器显式拒绝
+#define XG_INPUT_TOUCH_LIMIT     XG_MAKE_STATUS(XG_SEG_INPUT, 11) ///< 触点数量超出上限
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 布局段错误码（L6）
