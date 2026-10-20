@@ -747,6 +747,13 @@ def main() -> int:
     if n_fail:
         print(f"[golden] FAIL: {n_fail} 个场景与基线不符", file=sys.stderr)
         return 1
+    if n_skip:
+        # ⚠ **返回 77（ctest 的 SKIP 码），不是 0**：返回 0 会让 ctest 显示
+        #   "Passed" —— 那就是 **SKIPPED 冒充通过**的假绿（本仓明令禁止）。
+        #   ⇒ 与"清单整体为空"时的语义一致（上方同样返回 77）。
+        #   ⚠ 这条是组员指出的**下一个假绿口子**：清单非空但**某个场景的基线
+        #     缺失**时，原来只打印警告却返回 0 ⇒ ctest 显示 Passed。
+        return 77
     return 0
 
 

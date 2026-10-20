@@ -28,6 +28,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-20  rev2  追加 XgView_Destroy / XgView_Update 与 XgViewStats.measureCount
+ *                       （清偿 09 篇 §12.1 E2-4 ③：视图只创建不回收 ⇒ 状态随视图数线性增长）
  *============================================================================*/
 #ifndef XGUI_WIDGET_VIEW_H
 #define XGUI_WIDGET_VIEW_H
@@ -70,6 +72,7 @@ typedef struct XgViewStats {
     int64_t rebindCount;    ///< 累计重新绑定次数
     int64_t visibleFirst;   ///< 当前可见窗口的首行索引
     int64_t visibleLast;    ///< 当前可见窗口的末行索引
+    int64_t measureCount;   ///< 累计测量次数（= 委托工厂调用次数）
 } XgViewStats;
 
 /**
@@ -164,6 +167,32 @@ XgStatus XgView_AskVisibleRange(XgView view, int64_t* outFirst, int64_t* outLast
  * @see XgViewStats
  */
 XgStatus XgView_AskStats(XgView view, XgViewStats* out);
+
+/**
+ * @brief 销毁视图并释放其全部内部资源。[STABLE]
+ * @param[in] view 视图句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    view 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **幂等**：已销毁的视图返回 XG_STALE_HANDLE。
+ * @warning 视图**只创建不回收**是冻结头的原状（缺口）⇒ 宿主若不调用本函数，
+ *          视图状态会随视图数线性增长。
+ */
+XgStatus XgView_Destroy(XgView view);
+
+/**
+ * @brief 重新同步视图的可见窗口（绘制前调用）。[STABLE]
+ * @param[in] view 视图句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    view 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 可见窗口由**滚动位置 + 视口高 + 行高**三者决定；宿主滚动后调用本函数
+ *       可让物化节点与新窗口对齐（否则要等到下一次查询可见区间才同步）。
+ * @see XgView_AskVisibleRange()
+ */
+XgStatus XgView_Update(XgView view);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -2440,11 +2440,14 @@ XGUI/Widget/View.h	FUNC	XgView_AskItemCount	XgView view, int64_t* out
 XGUI/Widget/View.h	FUNC	XgView_AskStats	XgView view, XgViewStats* out
 XGUI/Widget/View.h	FUNC	XgView_AskVisibleRange	XgView view, int64_t* outFirst, int64_t* outLast
 XGUI/Widget/View.h	FUNC	XgView_Create	XgWidgetKind kind, XgHandle parent, XgView* out
+XGUI/Widget/View.h	FUNC	XgView_Destroy	XgView view
 XGUI/Widget/View.h	FUNC	XgView_SetItemCount	XgView view, int64_t count
 XGUI/Widget/View.h	FUNC	XgView_SetItemFactory	XgView view, XgViewItemFactoryFn fn, void* user
 XGUI/Widget/View.h	FUNC	XgView_SetOverscan	XgView view, int32_t overscan
+XGUI/Widget/View.h	FUNC	XgView_Update	XgView view
 XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	itemCount
 XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	materializedCount
+XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	measureCount
 XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	pooledCount
 XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	rebindCount
 XGUI/Widget/View.h	STRUCT	XgViewStats	int64_t	recycleCount

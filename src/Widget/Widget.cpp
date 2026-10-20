@@ -48,6 +48,7 @@
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
 #include "Widget/Internal/DefaultPaint.h"
+#include "Widget/Internal/StyleEngine.h"
 #include "Widget/Internal/WidgetCore.h"
 
 #include <string.h>
@@ -59,6 +60,7 @@
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Layout/Scroll.h"
+#include "XGUI/Widget/Interaction.h"
 
 namespace {
 
@@ -345,6 +347,9 @@ void coreReleaseSubtree(XgWNode* root) {
         /* 通知 L6 丢弃该句柄的滚动状态（L7 → L6 是合法的向下依赖）。
          * ⚠ 必须在 FreeNode **之前**调用——之后句柄已失效。 */
         (void)XgScroll_Release(current->handle);
+        /* 解除样式绑定（样式引擎的旁表按句柄索引 ⇒ 控件释放后必须解绑，
+         * 否则旁表里的快照会一直指向已释放的控件）。 */
+        (void)xgui_style::XgI_StyleUnbindWidget(current->handle);
         current->state = XG_WIDGET_STATE_DESTROYED;
         if (current->pendingCounted) {
             current->pendingCounted = false;
@@ -490,6 +495,34 @@ void XgWidgetCore_FreeNode(XgWNode* node) {
     XgMem_Free(node);
 }
 
+/// 把控件的样式相关快照喂给样式引擎（旁表登记）。
+///
+/// ⚠ **为什么由控件层喂**：样式引擎自持"样式相关快照"（kind/state/id/class/父链），
+///   公共面**没有**交互状态掩码的查询入口（`XgInteraction_AskState` 属兄弟模块）
+///   ⇒ 样式引擎若自己去问，可用性就会取决于兄弟模块的交付时序（StyleEngine.h 的
+///   文件头已定此纪律）。
+/// ⚠ **无锁序风险**：样式引擎**只写自己的旁表**，不回访控件树 ⇒ 此处调用不会
+///   形成"控件表锁 → 样式锁 → 控件表锁"的环。
+/// @note **"交互状态变化"这一路尚未接线**：交互状态机的状态写入发生在**持交互锁**
+///       的内部原语里，回调样式引擎会形成"交互锁 → 样式锁"的顺序；而样式编译
+///       路径会回访控件 ⇒ 存在锁序反转风险。⇒ 该路需要一条明确的兄弟模块失效
+///       通知协议，已登记为设计待定（台账 A-048）。
+void bindStyleSnapshot(XgWNode* node) {
+    if (node == nullptr) {
+        return;
+    }
+    xgui_style::StyleWidgetInfo info;
+    memset(&info, 0, sizeof(info));
+    info.kind = static_cast<int32_t>(node->kind);
+    info.state = 0u;
+    uint32_t bits = 0u;
+    if (XgInteraction_AskState(node->handle, &bits) == XG_OK) {
+        info.state = bits;
+    }
+    info.parent = (node->parent != nullptr) ? node->parent->handle : XG_HANDLE_NULL;
+    (void)xgui_style::XgI_StyleBindWidget(node->handle, &info);
+}
+
 XgStatus XgWidgetCore_Attach(XgWNode* node, XgWNode* parent) {
     if (node == nullptr || parent == nullptr) {
         return XG_BAD_PARAM;
@@ -519,6 +552,8 @@ XgStatus XgWidgetCore_Attach(XgWNode* node, XgWNode* parent) {
      *   （游离控件不登记：它还不可见，a11y 门禁的"可见可绘制"前提不成立。）
      * ⚠ 登记的是**默认角色**，控件随后可显式覆盖一次（列表项 ⇒ LIST_ITEM…）。 */
     (void)XgIA11y_AutoRegister(node->handle, node->kind);
+    /* 样式快照随挂载登记（样式引擎自持旁表，不回访控件树） */
+    bindStyleSnapshot(node);
     return XG_OK;
 }
 
@@ -873,6 +908,8 @@ XgStatus XgWidget_SetParent(XgWidget w, XgHandle parent) {
         node->state = XG_WIDGET_STATE_CREATED;
         node->bounds = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);  /* 游离 ⇒ bounds 归零 */
     }
+    /* 换父改变了父链 ⇒ 样式快照要跟着更新（选择器的后代/子代关系依赖父链） */
+    bindStyleSnapshot(node);
     return XG_OK;
 }
 

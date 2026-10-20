@@ -683,6 +683,28 @@ XgStatus XgView_AskStats(XgView view, XgViewStats* out) {
     }
     /* 纯读：按冻结头的 @note 不在此触发物化 */
     *out = state->stats;
+    /* 测量次数 = 委托工厂调用次数（物化一行即调一次工厂 ⇒ 一次测量） */
+    out->measureCount = state->factoryCalls;
+    return XG_OK;
+}
+
+XgStatus XgView_Destroy(XgView view) {
+    return XgIView_Destroy(view);
+}
+
+XgStatus XgView_Update(XgView view) {
+    ViewState* state = nullptr;
+    XgStatus st = acquireView(view, &state);
+    if (st != XG_OK) {
+        return st;
+    }
+    /* 同步几何（视口高 / 滚动位置 / 行高）后再重算可见窗口 ⇒ 物化节点与新窗口对齐 */
+    syncGeometry(state);
+    st = syncWindow(state, false);
+    if (st != XG_OK) {
+        return st;
+    }
+    (void)XgWidget_QueueRepaint(view);
     return XG_OK;
 }
 
