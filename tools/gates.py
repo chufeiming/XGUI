@@ -61,7 +61,13 @@ def main() -> int:
         if out:
             for ln in out.splitlines():
                 print(f"    {ln}")
-        if proc.returncode != 0:
+        if proc.returncode == 77:
+            # 77 = ctest 的 SKIP 码：门禁**如实报告自己跑不了**（如基线未生成）。
+            # ⚠ 绝不能把 SKIPPED 当成通过——返回 0 会在 ctest 里显示 "Passed"，
+            #   那是"SKIPPED 冒充通过"的假绿，本仓明令禁止。
+            skipped.append((code, script))
+            print("    => SKIPPED（门禁跑不了；已如实登记，不得视为通过）")
+        elif proc.returncode != 0:
             if err:
                 for ln in err.splitlines():
                     print(f"    {ln}", file=sys.stderr)

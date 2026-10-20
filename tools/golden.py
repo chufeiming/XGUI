@@ -576,7 +576,10 @@ def main() -> int:
     if not cases:
         print(f"[golden] SKIPPED: 场景清单为空：{args.manifest}（基线尚未生成）")
         print("[golden] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
-        return 0
+        # ⚠ **返回 77（ctest 的 SKIP 码），不是 0**：返回 0 会在 ctest 里显示成
+        #   "Passed" —— 那就是**SKIPPED 冒充通过**，正是本仓反复禁止的假绿。
+        #   77 在 ctest 里显示为 "Skipped"，在 gates.py 里由调用方识别为 SKIPPED。
+        return 77
 
     n_pass = n_fail = n_skip = 0
     for case in cases:

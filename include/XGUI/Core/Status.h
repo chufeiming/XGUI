@@ -134,6 +134,7 @@ typedef enum XgSeverity {
 #define XG_DRAW_IMAGE_DECODE     XG_MAKE_STATUS(XG_SEG_DRAW, 3)  ///< 图像解码失败或格式不受支持
 #define XG_DRAW_IMAGE_LIMIT      XG_MAKE_STATUS(XG_SEG_DRAW, 4)  ///< 图像尺寸超过限额（防炸弹输入）
 #define XG_DRAW_DEGENERATE       XG_MAKE_STATUS(XG_SEG_DRAW, 5)  ///< 几何退化（零长路径/非法半径/NaN）
+#define XG_DRAW_IMAGE_OFFSET     XG_MAKE_STATUS(XG_SEG_DRAW, 6)  ///< 图像解码失败（**错误字节偏移**见诊断负载）
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 文本段错误码（L3）

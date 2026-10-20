@@ -269,7 +269,7 @@ if(Python3_FOUND)
     # 把静态门禁注册成 ctest 条目——`ctest` 一次跑完全部门禁，
     # 避免"人记得跑门禁"这种依赖自觉的流程。
     set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py
-                         a11y_gate.py golden.py doc/indexcheck.py)
+                         a11y_gate.py doc/indexcheck.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"
@@ -277,6 +277,15 @@ if(Python3_FOUND)
                      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         endif()
     endforeach()
+    # 黄金快照门禁：**必须显式传 --check**。通用门禁列表不传参数，而
+    # golden.py 的三种模式（record/check/report）互斥且都需要显式指定——
+    # 漏传会走到"既非 record 也非 check"的分支而报错退出。
+    # （这条是我把 golden.py 加进通用列表时漏掉的接线，已补。）
+    if(EXISTS "${XGUI_TOOLS_DIR}/golden.py")
+        add_test(NAME xgui_gate_golden
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/golden.py" --check
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     if(EXISTS "${XGUI_TOOLS_DIR}/abi.py")
         add_test(NAME xgui_abi_check
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
