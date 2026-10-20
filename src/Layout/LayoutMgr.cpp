@@ -28,7 +28,7 @@
  *  依赖:   core/status、core/handle、core/thread、layout/layoutmgr、
  *          layout/internal/layoutstore（仅允许向下或同层依赖）
  *  导出:   XgLayoutMgr_Create、XgLayoutMgr_SetLayout、XgLayoutMgr_AskLayout、
- *          XgLayoutMgr_AskKind、XgLayoutMgr_ListKinds
+ *          XgLayoutMgr_AskKind、XgLayoutMgr_ListKinds、XgLayoutMgr_Release
  *  不变量: 活布局对象的 (slot, gen) 与槽位表一致；管理器的 owner 线程恒为其创建线程
  *  线程:   thread-affine（管理器绑定创建线程）
  *------------------------------------------------------------------------------
@@ -79,13 +79,20 @@ XgStatus XgLayoutMgr_Create(XgLayoutKind kind, XgLayout* out) {
         return XG_UNSUPPORTED;  /* 本构建未启用（无属性入口） */
     }
     return withRegistry([kind, out](LayoutRegistry& reg) -> XgStatus {
-        const uint32_t slot = reg.nextSlot;
-        reg.nextSlot += 1u;
-        if (reg.slotGen.size() <= static_cast<size_t>(slot)) {
-            reg.slotGen.push_back(static_cast<uint8_t>(1));
+        /* 槽位分配：优先复用空闲槽位（世代号在释放时递增 ⇒ 旧句柄不会复活）。 */
+        uint32_t slot = 0u;
+        uint32_t gen = 1u;
+        if (!reg.freeSlots.empty()) {
+            slot = reg.freeSlots.back();
+            reg.freeSlots.pop_back();
+            gen = reg.slotGen[static_cast<size_t>(slot)];
+        } else {
+            slot = reg.nextSlot;
+            reg.nextSlot += 1u;
+            reg.slotGen.push_back(1u);
         }
         LayoutObject obj;
-        obj.handle = XgHandle_Make(slot, static_cast<uint8_t>(1), kLayoutPartition);
+        obj.handle = XgHandle_Make(slot, static_cast<uint8_t>(gen), kLayoutPartition);
         obj.kind = kind;
         obj.owner = XgThread_Current();
         if (kind == XG_LAYOUT_KIND_BOX_H) {
@@ -95,6 +102,40 @@ XgStatus XgLayoutMgr_Create(XgLayoutKind kind, XgLayout* out) {
         }
         reg.layouts.emplace(obj.handle, obj);
         *out = obj.handle;
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayoutMgr_Release(XgLayout layout) {
+    return withRegistry([layout](LayoutRegistry& reg) -> XgStatus {
+        if (!xgui::layout::isLayoutHandle(layout)) {
+            return XG_BAD_PARAM;  /* 不是本层的句柄 ⇒ 误用 */
+        }
+        auto it = reg.layouts.find(layout);
+        if (it == reg.layouts.end()) {
+            return XG_STALE_HANDLE;  /* 已释放（或从未创建）⇒ 句柄悬空 */
+        }
+        LayoutObject& obj = it->second;
+        if (obj.owner != XgThread_Current()) {
+            return XG_WRONG_THREAD;
+        }
+        /* 解绑：控件侧的绑定关系必须一并清掉，否则控件会指向一个已死的布局。 */
+        if (!XgHandle_IsNull(obj.boundWidget)) {
+            auto nodeIt = reg.widgets.find(obj.boundWidget);
+            if (nodeIt != reg.widgets.end() && nodeIt->second.boundLayout == layout) {
+                nodeIt->second.boundLayout = XG_HANDLE_NULL;
+            }
+        }
+        const uint32_t slot = XgHandle_AskSlot(layout);
+        const uint32_t gen = XgHandle_AskGen(layout);
+        reg.layouts.erase(it);
+        /* 槽位回收：世代号递增 ⇒ 旧句柄此后必然失配（ABA 防护）。
+         * 世代号到顶（255）时**退役该槽位**，不让世代号回绕。 */
+        if (slot < reg.slotGen.size() && reg.slotGen[static_cast<size_t>(slot)] == gen
+            && gen < 255u) {
+            reg.slotGen[static_cast<size_t>(slot)] = gen + 1u;
+            reg.freeSlots.push_back(slot);
+        }
         return XG_OK;
     });
 }

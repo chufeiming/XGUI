@@ -119,6 +119,56 @@ XG_TEST(Layout, MgrAskKindBadParams) {
     CHECK_EQ(static_cast<int32_t>(kind), static_cast<int32_t>(XG_LAYOUT_KIND_STACK));
 }
 
+XG_TEST(Layout, MgrReleaseFreesObject) {
+    XgLayout layout = XG_HANDLE_NULL;
+    CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &layout), XG_OK);
+    const XgHandle widget = fakeWidget();
+    CHECK_EQ(XgLayoutMgr_SetLayout(widget, layout), XG_OK);
+
+    /* 正例：释放成功。 */
+    CHECK_EQ(XgLayoutMgr_Release(layout), XG_OK);
+
+    /* 释放后：任何句柄都必须失效（悬空 ⇒ XG_STALE_HANDLE，不是"静默成功"）。 */
+    XgLayoutKind kind = XG_LAYOUT_KIND_FLEX;
+    CHECK_EQ(XgLayoutMgr_AskKind(layout, &kind), XG_STALE_HANDLE);
+
+    /* 幂等：再释放一次 ⇒ XG_STALE_HANDLE（父定的口径）。 */
+    CHECK_EQ(XgLayoutMgr_Release(layout), XG_STALE_HANDLE);
+
+    /* 释放后控件侧的绑定关系必须一并清掉（否则控件指向一个已死的布局）。 */
+    XgLayout bound = layout;
+    CHECK_EQ(XgLayoutMgr_AskLayout(widget, &bound), XG_OK);
+    CHECK(bound == XG_HANDLE_NULL);
+}
+
+XG_TEST(Layout, MgrReleaseRejectsBadParams) {
+    /* 负例：句柄不是本层的 ⇒ XG_BAD_PARAM（误用，不是悬空）。 */
+    CHECK_EQ(XgLayoutMgr_Release(fakeWidget()), XG_BAD_PARAM);
+    CHECK_EQ(XgLayoutMgr_Release(XG_HANDLE_NULL), XG_BAD_PARAM);
+
+    /* 负例：从未创建过的本层句柄 ⇒ XG_STALE_HANDLE。 */
+    XgLayout never = XgHandle_Make(9999u, static_cast<uint8_t>(1), 2u);
+    CHECK_EQ(XgLayoutMgr_Release(never), XG_STALE_HANDLE);
+}
+
+XG_TEST(Layout, MgrReleaseThenReuseSlot) {
+    XgLayout first = XG_HANDLE_NULL;
+    CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &first), XG_OK);
+    CHECK_EQ(XgLayoutMgr_Release(first), XG_OK);
+
+    /* 槽位回收后新建：句柄**必须不同**（世代号递增 ⇒ ABA 防护）。
+     * 若复用出同一个句柄，旧句柄就会"复活"⇒ 删除后访问到另一个对象。 */
+    XgLayout second = XG_HANDLE_NULL;
+    CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &second), XG_OK);
+    CHECK(second != first);
+
+    /* 同形正例：新句柄可用，旧句柄仍悬空。 */
+    XgLayoutKind kind = XG_LAYOUT_KIND_STACK;
+    CHECK_EQ(XgLayoutMgr_AskKind(second, &kind), XG_OK);
+    CHECK_EQ(static_cast<int32_t>(kind), static_cast<int32_t>(XG_LAYOUT_KIND_FLEX));
+    CHECK_EQ(XgLayoutMgr_AskKind(first, &kind), XG_STALE_HANDLE);
+}
+
 XG_TEST(Layout, MgrListKindsTwoStage) {
     /* 两段式：只取数量。 */
     int32_t count = 0;

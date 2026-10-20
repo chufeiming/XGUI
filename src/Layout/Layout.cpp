@@ -27,7 +27,7 @@
  *          layout/internal/geometry、layout/internal/layoutstore、
  *          layout/internal/solver（仅允许向下或同层依赖）
  *  导出:   XgLayout_Measure、XgLayout_Arrange、XgLayout_Invalidate、XgLayout_Solve、
- *          XgLayout_AskStats、XgLayout_Dump
+ *          XgLayout_AskStats、XgLayout_Dump、XgLayout_AskGeometry
  *  不变量: 度量缓存条目数有界；失效只影响该控件到根的路径，不影响兄弟子树；
  *          失败路径不写出半成品几何
  *  线程:   thread-affine（布局对象绑定创建线程，跨线程访问 XG_WRONG_THREAD）
@@ -224,6 +224,7 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
             if (lookupWidgetLocked(reg, kids[i], true, &childNode) == XG_OK) {
                 childNode->bounds = kidRects[i];
                 childNode->dirty = false;
+                childNode->hasArranged = true;
             }
         }
         obj->stats.solveCount += 1;
@@ -231,6 +232,37 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         if (outUnsatisfied != nullptr) {
             *outUnsatisfied = solved.unsatisfied;
         }
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_AskGeometry(XgLayout layout, XgHandle child, XgRectF* out) {
+    if (out == nullptr || XgHandle_IsNull(child)) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, child, out](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        /* 子项必须在该布局管辖的子项集合里（管理器登记 ∪ 约束图登记）。 */
+        if (!xgui::layout::isChildOfLayout(reg, *obj, child)) {
+            return XG_NOT_FOUND;
+        }
+        WidgetNode* node = nullptr;
+        const XgStatus nodeSt = lookupWidgetLocked(reg, child, false, &node);
+        if (nodeSt == XG_BAD_PARAM) {
+            return XG_NOT_FOUND;  /* 本层无该子项的状态 ⇒ 尚未被布置 */
+        }
+        if (nodeSt != XG_OK) {
+            return nodeSt;
+        }
+        if (!node->hasArranged) {
+            return XG_NOT_FOUND;  /* 尚未被布置 ⇒ 没有几何可回读 */
+        }
+        /* 回读的就是几何引擎写入的那份矩形 ⇒ 与 Arrange **逐位相同**。 */
+        *out = node->bounds;
         return XG_OK;
     });
 }

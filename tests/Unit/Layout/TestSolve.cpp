@@ -43,6 +43,8 @@
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
 
+#include "Layout/Internal/LayoutStore.h"
+
 using xguitest::fakeWidget;
 using xguitest::parentConstraint;
 using xguitest::siblingConstraint;
@@ -62,6 +64,28 @@ XgLayoutStats statsOf(XgLayout layout) {
     XgLayoutStats stats = {};
     XgLayout_AskStats(layout, &stats);
     return stats;
+}
+
+/// **逐位**比较两个浮点（"逐位相同"而非"数值接近"）。
+///
+/// @param[in] a 实参甲。
+/// @param[in] b 实参乙。
+/// @return true 表示位模式完全相同。
+/// @note 布局几何是确定性的，"差不多"会掩盖真实的漂移 ⇒ 回读口必须逐位相等。
+bool sameBits(float a, float b) {
+    uint32_t bitsA = 0u;
+    uint32_t bitsB = 0u;
+    memcpy(&bitsA, &a, sizeof(bitsA));
+    memcpy(&bitsB, &b, sizeof(bitsB));
+    return bitsA == bitsB;
+}
+
+/// 断言两个矩形逐位相同。
+void checkSameRect(const XgRectF& got, const XgRectF& expected) {
+    CHECK(sameBits(got.origin.x, expected.origin.x));
+    CHECK(sameBits(got.origin.y, expected.origin.y));
+    CHECK(sameBits(got.size.width, expected.size.width));
+    CHECK(sameBits(got.size.height, expected.size.height));
 }
 
 }  // namespace
@@ -261,6 +285,69 @@ XG_TEST(Layout, DumpTwoStage) {
 
     /* 负例：容器句柄为空 ⇒ XG_BAD_PARAM。 */
     CHECK_EQ(XgLayout_Dump(layout, XG_HANDLE_NULL, nullptr, 0, &bytes), XG_BAD_PARAM);
+}
+
+XG_TEST(Layout, AskGeometryMatchesArrangeBitwise) {
+    const XgHandle container = fakeWidget();
+    const XgHandle first = fakeWidget();
+    const XgHandle second = fakeWidget();
+    const XgLayout layout = makeFlex(container);
+
+    XgFlexItem a = {0.0f, 1.0f, 20.0f, 0, XG_FLEX_ALIGN_AUTO};
+    XgFlexItem b = {0.0f, 1.0f, 30.0f, 1, XG_FLEX_ALIGN_AUTO};
+    CHECK_EQ(XgFlex_SetItem(layout, first, &a), XG_OK);
+    CHECK_EQ(XgFlex_SetItem(layout, second, &b), XG_OK);
+    CHECK_EQ(XgFlex_SetGap(layout, 5.0f), XG_OK);
+
+    /* 负例：尚未布置 ⇒ 没有几何可回读 ⇒ XG_NOT_FOUND。 */
+    XgRectF got = {{-1.0f, -1.0f}, {-1.0f, -1.0f}};
+    CHECK_EQ(XgLayout_AskGeometry(layout, first, &got), XG_NOT_FOUND);
+
+    const XgRectF rect = {{0.0f, 0.0f}, {100.0f, 50.0f}};
+    CHECK_EQ(XgLayout_Arrange(layout, container, &rect), XG_OK);
+
+    /* 正例：回读的矩形与 Arrange 写入的**逐位相同**（同一份期望值断言两者）。 */
+    const XgRectF expectedFirst = {{0.0f, 0.0f}, {20.0f, 50.0f}};
+    const XgRectF expectedSecond = {{25.0f, 0.0f}, {30.0f, 50.0f}};
+    XgRectF readFirst = {{0.0f, 0.0f}, {0.0f, 0.0f}};
+    XgRectF readSecond = {{0.0f, 0.0f}, {0.0f, 0.0f}};
+    CHECK_EQ(XgLayout_AskGeometry(layout, first, &readFirst), XG_OK);
+    CHECK_EQ(XgLayout_AskGeometry(layout, second, &readSecond), XG_OK);
+    checkSameRect(readFirst, expectedFirst);
+    checkSameRect(readSecond, expectedSecond);
+
+    /* 一致性的另一面：回读值与层内状态表里 Arrange 写入的那份**逐位相同**
+     * （证明回读口没有自造第二套几何算法）。 */
+    xgui::layout::LayoutRegistry& reg = xgui::layout::layoutRegistry();
+    auto it = reg.widgets.find(first);
+    CHECK(it != reg.widgets.end());
+    if (it != reg.widgets.end()) {
+        checkSameRect(readFirst, it->second.bounds);
+    }
+}
+
+XG_TEST(Layout, AskGeometryRejectsBadParams) {
+    const XgHandle container = fakeWidget();
+    const XgHandle child = fakeWidget();
+    const XgLayout layout = makeFlex(container);
+    XgFlexItem item = {0.0f, 1.0f, 10.0f, 0, XG_FLEX_ALIGN_AUTO};
+    CHECK_EQ(XgFlex_SetItem(layout, child, &item), XG_OK);
+
+    XgRectF got = {{0.0f, 0.0f}, {0.0f, 0.0f}};
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgLayout_AskGeometry(layout, child, nullptr), XG_BAD_PARAM);
+    /* 负例：子项句柄为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgLayout_AskGeometry(layout, XG_HANDLE_NULL, &got), XG_BAD_PARAM);
+    /* 负例：布局句柄非法（不是本层分区）⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgLayout_AskGeometry(fakeWidget(), child, &got), XG_BAD_PARAM);
+    /* 负例：控件不是该布局的子项 ⇒ XG_NOT_FOUND。 */
+    CHECK_EQ(XgLayout_AskGeometry(layout, fakeWidget(), &got), XG_NOT_FOUND);
+
+    /* 同形正例：子项已布置 ⇒ 成功（上面的用例已覆盖逐位一致性）。 */
+    const XgRectF rect = {{0.0f, 0.0f}, {50.0f, 20.0f}};
+    CHECK_EQ(XgLayout_Arrange(layout, container, &rect), XG_OK);
+    CHECK_EQ(XgLayout_AskGeometry(layout, child, &got), XG_OK);
+    CHECK_NEAR(got.size.width, 10.0, 1e-6);
 }
 
 XG_TEST(Layout, DepthLimitOnDeepTree) {

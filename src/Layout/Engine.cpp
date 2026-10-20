@@ -1214,6 +1214,7 @@ XgStatus arrangeSubtree(LayoutRegistry& reg, XgHandle widget,
             if (lookupWidgetLocked(reg, kids[i], true, &childNode) == XG_OK) {
                 childNode->bounds = kidRects[i];
                 childNode->dirty = false;
+                childNode->hasArranged = true;
             }
             rects[kids[i]] = kidRects[i];
         }

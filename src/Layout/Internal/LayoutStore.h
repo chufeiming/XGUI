@@ -142,6 +142,7 @@ struct WidgetNode {
     XgMeasureResult measured = {0.0f, 0.0f, -1.0f}; ///< 最近一次度量结果
     bool       hasMeasured = false;                 ///< measured 是否有效
     XgRectF    bounds = {{0.0f, 0.0f}, {0.0f, 0.0f}}; ///< 最近一次布置矩形
+    bool       hasArranged = false;                 ///< 是否**已被布置过**（几何可回读）
     bool       dirty = true;                        ///< 几何失效标记
     uint64_t   measureVersion = 1u;                 ///< 度量版本号（失效时递增）
 };
@@ -151,7 +152,8 @@ struct LayoutRegistry {
     std::mutex                                  mutex;
     std::unordered_map<XgHandle, LayoutObject> layouts;
     std::unordered_map<XgHandle, WidgetNode>   widgets;
-    std::vector<uint32_t>                       slotGen;  ///< 每槽位的世代号
+    std::vector<uint32_t>                       freeSlots;  ///< 空闲槽位（后进先出）
+    std::vector<uint32_t>                       slotGen;    ///< 每槽位的世代号
     uint32_t                                    nextSlot = 0u;
 };
 
@@ -347,6 +349,40 @@ inline XgHandle findParent(const LayoutRegistry& reg, XgHandle widget) {
         }
     }
     return XG_HANDLE_NULL;
+}
+
+/// 判断某控件是否为该布局管理器**管辖的子项**。
+///
+/// @param[in] reg   句柄表（调用方持锁）。
+/// @param[in] obj   布局管理器对象。
+/// @param[in] child 待判定的控件句柄。
+/// @return true 表示是该布局的子项。
+/// @note 两个来源都算：① 管理器登记的子项（Flex 的 SetItem / Grid 的 Attach）；
+///       ② 绑定容器的**约束图**里登记的子项（`to == 父容器` 的约束，其 `from`
+///       即子项——Stack 的子项只有这个来源）。
+inline bool isChildOfLayout(const LayoutRegistry& reg, const LayoutObject& obj,
+                             XgHandle child) {
+    if (XgHandle_IsNull(child)) {
+        return false;
+    }
+    for (const ChildEntry& entry : obj.children) {
+        if (entry.child == child) {
+            return true;
+        }
+    }
+    if (XgHandle_IsNull(obj.boundWidget)) {
+        return false;
+    }
+    auto nodeIt = reg.widgets.find(obj.boundWidget);
+    if (nodeIt == reg.widgets.end()) {
+        return false;
+    }
+    for (const XgConstraint& c : nodeIt->second.constraints) {
+        if (XgHandle_IsNull(c.to) && c.from == child) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// 布局管理器是否可承载 Flex 属性（FLEX / BOX_H / BOX_V 共用 Flex 语义）。
