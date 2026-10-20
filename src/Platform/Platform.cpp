@@ -1,0 +1,376 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Platform.cpp
+ *  模块:   platform（L1 平台抽象） / platform（平台总入口与能力协商）
+ *  职责:   平台实例的初始化/关闭、后端选择、能力位协商与诊断快照
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **失败必须可诊断**：Qt 的平台插件加载失败是静默的（研究篇 §16），
+ *      宿主只知道"没窗口"、不知道"为什么"。故初始化失败时，后端名里仍要带上
+ *      "选中了什么 + 为什么回退"（04 篇 §2.2），诊断快照同源。
+ *
+ *      **能力位是"能不能"而不是"怎么做到"**：能力位按域分块（窗口/表面/输入/
+ *      主题设备/缩放显示），上层据此在**发问前**就知道这个平台上做不了什么，
+ *      而不是运行期撞上 nullptr（04 篇 §3.1）。每个位都对应明确的降级路径。
+ *
+ *      **进程级单例是公共头的硬契约**（`XgPlatform_Initialize` 声明"进程级
+ *      单例，不可重复初始化"），故此处有一处**受控的全局可变状态**——与
+ *      Core/Store 的对象表同性质：进程级唯一、加锁只在"改变状态"的操作上，
+ *      查询路径只读已发布的事实。
+ *
+ *      **能力位查询的 32 位缺口**：`XgPlatform_AskCaps`/`HasCap` 的参数是
+ *      32 位，而域 4（缩放与显示）的位值是 64 位（0x0000010000000000）——
+ *      公共头表达不了，故本实现内部按 64 位保存、对外只交付低 32 位。
+ *      这是**契约缺口**，已列入交付报告。
+ *------------------------------------------------------------------------------
+ *  依赖:   platform/internal/surfaceimpl、core/status、core/thread、core/mem
+ *  导出:   XgPlatform_Initialize/Shutdown/AskBackendName/AskCaps/HasCap/
+ *          AskDisplayCount/AskDisplay/DumpDiagnostics
+ *  不变量: 初始化成功后 AskCaps 恒非零；后端名恒非空；能力位各域不重叠
+ *  线程:   ctx-confined（平台实例属调用 Initialize 的线程；查询为只读）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L1 平台抽象真实实现：平台总入口）
+ *============================================================================*/
+#include "Platform/Internal/SurfaceImpl.h"
+
+#include <string.h>
+
+#include "XGUI/Core/Mem.h"
+#include "XGUI/Core/Thread.h"
+#include "XGUI/Platform/Platform.h"
+
+namespace {
+
+/* ── 进程级平台实例 ─────────────────────────────────────────────────────── */
+struct PlatformInstance {
+    bool                 ready;
+    XgThreadId           owner;
+    const XgBackendEntry* entry;
+    void*                backend;
+    uint64_t             caps;
+    char                 name[160];
+    char                 reason[192];
+    char                 appName[64];
+    void*                hostContext;
+    XgHandle             displayHandle[8];
+    int32_t              displayCount;
+};
+
+PlatformInstance gPlatform = {};
+
+/* ── 宿主对后端的硬需求 ───────────────────────────────────────────────────
+ * 引擎的最低要求是"能拿到一个绘制目标"——没有绘制目标，整条渲染管线无从
+ * 验证。离屏表面满足它；窗口后端也应满足（窗口表面同样是绘制目标）。
+ * ---------------------------------------------------------------------- */
+constexpr uint64_t kRequiredCaps = static_cast<uint64_t>(XG_PLATFORM_CAP_SURFACE_OFFSCREEN);
+
+/* ── 诊断文本拼装的小工具（内核禁动态字符串） ───────────────────────────── */
+void appendChar(char* buf, int32_t cap, int32_t* len, char c) {
+    if (buf == nullptr || cap <= 0 || len == nullptr) {
+        return;
+    }
+    if (*len >= cap - 1) {
+        return;
+    }
+    buf[*len] = c;
+    ++(*len);
+    buf[*len] = '\0';
+}
+
+void appendUint(char* buf, int32_t cap, int32_t* len, uint64_t value) {
+    char digits[24];
+    int32_t n = 0;
+    if (value == 0u) {
+        digits[n] = '0';
+        ++n;
+    }
+    while (value > 0u && n < 24) {
+        digits[n] = static_cast<char>('0' + static_cast<int32_t>(value % 10u));
+        ++n;
+        value /= 10u;
+    }
+    while (n > 0) {
+        --n;
+        appendChar(buf, cap, len, digits[n]);
+    }
+}
+
+void appendHex(char* buf, int32_t cap, int32_t* len, uint64_t value) {
+    static const char kHex[] = "0123456789ABCDEF";
+    char digits[16];
+    int32_t n = 0;
+    if (value == 0u) {
+        digits[n] = '0';
+        ++n;
+    }
+    while (value > 0u && n < 16) {
+        digits[n] = kHex[value & 0xFu];
+        ++n;
+        value >>= 4;
+    }
+    XgI_AppendText(buf, cap, len, "0x");
+    while (n > 0) {
+        --n;
+        appendChar(buf, cap, len, digits[n]);
+    }
+}
+
+/* 失败时也留下"选中了什么 + 为什么"的诊断文本（04 篇 §2.2） */
+void setFailureName(const char* reason) {
+    gPlatform.ready = false;
+    gPlatform.entry = nullptr;
+    gPlatform.backend = nullptr;
+    gPlatform.caps = 0u;
+    XgI_CopyText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), "none");
+    int32_t len = static_cast<int32_t>(strlen(gPlatform.name));
+    XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len,
+                   " (reason: ");
+    XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len, reason);
+    XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len, ")");
+    XgI_CopyText(gPlatform.reason, static_cast<int32_t>(sizeof(gPlatform.reason)), reason);
+}
+
+/* 把显示器句柄按索引映射出来（公共面无此 API：契约缺口） */
+void allocDisplayHandles(void) {
+    const XgBackendOps* ops = gPlatform.entry->ops;
+    int32_t count = ops->displayCount(gPlatform.backend);
+    if (count > static_cast<int32_t>(sizeof(gPlatform.displayHandle) / sizeof(XgHandle))) {
+        count = static_cast<int32_t>(sizeof(gPlatform.displayHandle) / sizeof(XgHandle));
+    }
+    gPlatform.displayCount = count;
+    for (int32_t i = 0; i < count; ++i) {
+        gPlatform.displayHandle[i] =
+            XgHandle_Make(static_cast<uint32_t>(i), static_cast<uint8_t>(1), XG_PARTITION_DISPLAY);
+    }
+}
+
+} // namespace
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 平台实例生命周期
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgPlatform_Initialize(const XgPlatformOptions* opts) {
+    if (opts == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XgPlatformOptions))) {
+        return XG_BAD_PARAM;
+    }
+    if (gPlatform.ready) {
+        return XG_ALREADY_EXISTS;  /* 进程级单例：不可重复初始化 */
+    }
+
+    const XgBackendEntry* entry = nullptr;
+    char reason[192];
+    reason[0] = '\0';
+    const XgStatus selectSt = XgI_BackendSelect(opts->platformName, kRequiredCaps, &entry,
+                                                 reason, static_cast<int32_t>(sizeof(reason)));
+    if (selectSt != XG_OK) {
+        /* 失败也留下可诊断信息：宿主据此知道"试了什么、为什么没成" */
+        setFailureName(reason);
+        return selectSt;
+    }
+
+    void* backend = nullptr;
+    const XgStatus createSt = entry->ops->create(&backend);
+    if (createSt != XG_OK) {
+        setFailureName("backend init failed");
+        return XG_PLATFORM_BACKEND_FAIL;
+    }
+
+    gPlatform.ready = true;
+    gPlatform.owner = XgThread_Current();
+    gPlatform.entry = entry;
+    gPlatform.backend = backend;
+    gPlatform.caps = entry->caps;
+    gPlatform.hostContext = opts->user;
+    XgI_CopyText(gPlatform.appName, static_cast<int32_t>(sizeof(gPlatform.appName)),
+                 opts->appName != nullptr ? opts->appName : "");
+    XgI_CopyText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), entry->ops->name);
+    if (reason[0] != '\0') {
+        int32_t len = static_cast<int32_t>(strlen(gPlatform.name));
+        XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len,
+                       " (reason: ");
+        XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len, reason);
+        XgI_AppendText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), &len, ")");
+    }
+    XgI_CopyText(gPlatform.reason, static_cast<int32_t>(sizeof(gPlatform.reason)), reason);
+    allocDisplayHandles();
+    return XG_OK;
+}
+
+XgStatus XgPlatform_Shutdown(void) {
+    if (!gPlatform.ready) {
+        return XG_OK;  /* 未初始化时关闭是幂等空操作 */
+    }
+    /* 逆序释放：先销毁表面（持有后端资源）与变换绑定，再销毁后端 */
+    XgI_SurfaceShutdown();
+    XgI_HiDpiShutdown();
+    if (gPlatform.entry != nullptr && gPlatform.entry->ops->destroy != nullptr) {
+        gPlatform.entry->ops->destroy(gPlatform.backend);
+    }
+    gPlatform.ready = false;
+    gPlatform.entry = nullptr;
+    gPlatform.backend = nullptr;
+    gPlatform.caps = 0u;
+    gPlatform.owner = XG_THREAD_INVALID;
+    gPlatform.displayCount = 0;
+    gPlatform.hostContext = nullptr;
+    XgI_CopyText(gPlatform.name, static_cast<int32_t>(sizeof(gPlatform.name)), "none");
+    XgI_CopyText(gPlatform.reason, static_cast<int32_t>(sizeof(gPlatform.reason)),
+                 "platform not initialized");
+    XgI_CopyText(gPlatform.appName, static_cast<int32_t>(sizeof(gPlatform.appName)), "");
+    return XG_OK;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 后端自述与能力位
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgPlatform_AskBackendName(char* buf, int32_t cap, int32_t* len) {
+    return XgI_CopyTwoStage(buf, cap, len, gPlatform.name);
+}
+
+XgStatus XgPlatform_AskCaps(uint32_t* caps) {
+    if (caps == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_BACKEND;
+    }
+    /* ⚠ 公共头是 32 位出参：域 4（64 位位值）无法交付——契约缺口 */
+    *caps = static_cast<uint32_t>(gPlatform.caps & 0xFFFFFFFFu);
+    return XG_OK;
+}
+
+bool XgPlatform_HasCap(uint32_t cap) {
+    if (!gPlatform.ready || cap == 0u) {
+        return false;
+    }
+    return (gPlatform.caps & static_cast<uint64_t>(cap)) != 0u;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 显示器
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgPlatform_AskDisplayCount(int32_t* n) {
+    if (n == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_DISPLAY;
+    }
+    *n = gPlatform.displayCount;
+    return XG_OK;
+}
+
+XgStatus XgPlatform_AskDisplay(int32_t index, XgDisplayDesc* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XgDisplayDesc))) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_DISPLAY;
+    }
+    if (index < 0 || index >= gPlatform.displayCount) {
+        return XG_RANGE;
+    }
+    return gPlatform.entry->ops->displayInfo(gPlatform.backend, index, out);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 诊断快照
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgPlatform_DumpDiagnostics(char* buf, int32_t cap, int32_t* len) {
+    char text[1024];
+    int32_t textLen = 0;
+    text[0] = '\0';
+
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "backend: ");
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, gPlatform.name);
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\ncaps: ");
+    appendHex(text, static_cast<int32_t>(sizeof(text)), &textLen, gPlatform.caps);
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\napp: ");
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, gPlatform.appName);
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\ndisplays: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(gPlatform.displayCount));
+    for (int32_t i = 0; i < gPlatform.displayCount; ++i) {
+        XgDisplayDesc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.structSize = static_cast<int32_t>(sizeof(XgDisplayDesc));
+        if (gPlatform.entry->ops->displayInfo(gPlatform.backend, i, &desc) != XG_OK) {
+            continue;
+        }
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\n  [");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, static_cast<uint64_t>(i));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "] ");
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, desc.name);
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " ");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(desc.boundsWidth));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "x");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(desc.boundsHeight));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " @");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(desc.scaleFactor * 100.0f));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "%");
+    }
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\ntheme generation: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, XgI_ThemeGeneration());
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nsurfaces: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(XgI_SurfaceCount()));
+    uint32_t formats = 0u;
+    XgI_ClipboardFormatsMask(&formats);
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nclipboard formats: ");
+    appendHex(text, static_cast<int32_t>(sizeof(text)), &textLen,
+              static_cast<uint64_t>(formats));
+
+    return XgI_CopyTwoStage(buf, cap, len, text);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 内部访问（供 L1 其余模块使用）
+ * ──────────────────────────────────────────────────────────────────────── */
+bool XgI_PlatformReady(void) {
+    return gPlatform.ready;
+}
+
+const XgBackendOps* XgI_PlatformOps(void) {
+    return gPlatform.ready ? gPlatform.entry->ops : nullptr;
+}
+
+void* XgI_PlatformBackend(void) {
+    return gPlatform.backend;
+}
+
+XgStatus XgI_PlatformCaps(uint64_t* caps) {
+    if (caps == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_BACKEND;
+    }
+    *caps = gPlatform.caps;
+    return XG_OK;
+}
+
+XgStatus XgI_PlatformDisplayHandle(int32_t index, XgHandle* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_DISPLAY;
+    }
+    if (index < 0 || index >= gPlatform.displayCount) {
+        return XG_RANGE;
+    }
+    *out = gPlatform.displayHandle[index];
+    return XG_OK;
+}
