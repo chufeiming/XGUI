@@ -26,6 +26,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdecl  # noqa: E402  公共头解析共享库（extern "C" 块的配平扫描）
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INC = os.path.join(REPO, "include")
 ABI_DIR = os.path.join(REPO, "docs", "ABI")
@@ -103,8 +106,14 @@ def extract_structs(text: str) -> list[str]:
 def extract_funcs(text: str) -> list[str]:
     out = []
     # 只取 extern "C" 块内的声明（公共 ABI 面）；Cxx/ 目录另行跳过
-    for m in re.finditer(r"extern\s+\"C\"\s*\{(.*?)\n\}", text, flags=re.S):
-        block = m.group(1)
+    #
+    # ⚠ **必须用配平扫描**（tools/cdecl.py）：旧的正则
+    #   `extern\s+"C"\s*\{(.*?)\n\}` 会在块内**第一个结构体/枚举的闭合花括号**
+    #   处截断 —— 那行就在行首（`} XgViewStats;`）⇒ 该结构体**之后**的所有
+    #   函数声明全部丢失。本次实测：72 个公共头只提取到 54 条 FUNC 记录
+    #   （控件层几乎为零）——ABI 门禁对"函数签名"这一类形同虚设。
+    #   ghostapi.py 与 gen_stubs.py 早已改用配平扫描，abi.py 是最后一处漏网。
+    for block in cdecl.extern_c_blocks(text):
         for fm in re.finditer(r"^[A-Za-z_][A-Za-z0-9_ \*]*?\b(Xg[A-Za-z0-9_]+)\s*\(([^;]*?)\)\s*;",
                               block, flags=re.M | re.S):
             ret = " ".join(fm.group(0).split())

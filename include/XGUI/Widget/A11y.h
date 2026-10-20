@@ -35,6 +35,10 @@
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件；
  *                       同时清偿 23 篇台账 A-011「a11y 门禁 SKIPPED」空洞）
+ *      2026-10-20  rev2  追加 TREE/TREE_ITEM/TABLE/SPLITTER/TOOLTIP/POPUP
+ *                       六个角色（只追加；清偿 E2-4 上报的「角色表缺 5 类控件」
+ *                       缺口——此前 Tree/Table/Splitter/Popup 只能退化为 GROUP、
+ *                       Tooltip 退化为 ALERT，语义失真）
  *============================================================================*/
 #ifndef XGUI_WIDGET_A11Y_H
 #define XGUI_WIDGET_A11Y_H
@@ -80,7 +84,13 @@ typedef enum XgA11yRole {
     XG_A11Y_ROLE_ROW           = 25, ///< 表格行
     XG_A11Y_ROLE_HEADER        = 26, ///< 表头
     XG_A11Y_ROLE_UNMAPPED      = 27, ///< 角色未在平台侧映射（⇒ XG_A11Y_MAPPING_MISSING 错误码）
-    XG_A11Y_ROLE_IMMUTABLE     = 28  ///< 角色不可变更（只读语义标记）
+    XG_A11Y_ROLE_IMMUTABLE     = 28, ///< 角色不可变更（只读语义标记）
+    XG_A11Y_ROLE_TREE          = 29, ///< 树控件（节点本身取 TREE_ITEM）
+    XG_A11Y_ROLE_TREE_ITEM     = 30, ///< 树节点
+    XG_A11Y_ROLE_TABLE         = 31, ///< 表格（表头/行/单元格分别取 HEADER/ROW/CELL）
+    XG_A11Y_ROLE_SPLITTER      = 32, ///< 分隔条（可拖动的分隔器）
+    XG_A11Y_ROLE_TOOLTIP       = 33, ///< 浮动提示
+    XG_A11Y_ROLE_POPUP         = 34  ///< 弹出层（菜单宿主/浮层容器）
 } XgA11yRole;
 
 /// 可访问状态位（位掩码；只追加不复用）[STABLE]
