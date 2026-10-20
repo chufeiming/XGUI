@@ -33,20 +33,22 @@ add_test(NAME xgui_support_tests COMMAND xgui_support_tests)
 
 # ── 示例 ──────────────────────────────────────────────────────────────────
 # 每个示例一个可执行目标；依赖核心库 + 支撑层。
-# 示例的"实现"随引擎各层落地逐步填充（见 26 篇 §2 的交替推进纪律）。
-
+#
+# ⚠ **示例只组装，不造控件**：示例用到的控件**全部**来自核心 L7 控件库
+#   （26 篇 §2.1）或 Component 层（26 篇 §2.4）。示例里出现"自己实现一个
+#   树控件"⇒ 归属判错。
+#
+# ⚠ **引擎配套工具不在这里**：gallery / layoutlab / drawbench / stress /
+#   a11y / ime / theme 归 `tools/`（26 篇 §0 的判据：输入是引擎自身状态，
+#   输出是诊断/度量）。它们的目录与规格在 `tools/<name>/README.md`。
+#
 # set(XGUI_EXAMPLE_TARGETS
-#     gallery      # T0 控件总览
-#     drawbench    # T0 绘制压测台
-#     layoutlab    # T0 约束图实验台
-#     textpad      # T0 最小文本编辑器
-#     stress       # T2 压测台
-#     ribbon       # T1 功能区
-#     wordpad      # T1 文档编辑器
-#     sheet        # T1 电子表格
-#     ideshell     # T1 IDE 外壳
-#     codeview     # T1 代码编辑器
-#     ime a11y theme)   # T3 专项
+#     textpad      # 记事本
+#     ribbon       # Office 功能区（用 Component/Ribbon）
+#     wordpad      # Word 文档编辑器
+#     sheet        # Excel 电子表格（公式引擎留在本示例私有）
+#     ideshell     # Visual Studio IDE 外壳
+#     codeview)    # VS 代码编辑器（用 Component/CodeEditor）
 #
 # foreach(ex IN LISTS XGUI_EXAMPLE_TARGETS)
 #     add_executable(xgui_example_${ex} ${ex}/Main.cpp)

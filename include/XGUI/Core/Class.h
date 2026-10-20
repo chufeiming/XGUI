@@ -59,7 +59,8 @@ typedef enum XgClass {
     XG_CLASS_ACCESSIBLE = 14, ///< 可访问对象（L8/a11y）
     XG_CLASS_TIMER      = 15, ///< 定时器（L5）
     XG_CLASS_APPLICATION= 16, ///< 应用实例（L9）
-    XG_CLASS_ACCESSIBLE_ROLE = 17 ///< 可访问角色定义（无实例，仅注册表）
+    XG_CLASS_ACCESSIBLE_ROLE = 17, ///< 可访问角色定义（无实例，仅注册表）
+    XG_CLASS_VIEW             = 18  ///< 虚拟化视图（对象类：有独立回收池与池化策略）
 } XgClass;
 
 /**

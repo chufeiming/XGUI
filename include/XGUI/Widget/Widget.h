@@ -58,9 +58,23 @@ extern "C" {
 #define XG_WIDGET_TREE_DEPTH_MAX 1000
 
 /// 控件种类（枚举值即 ABI，只追加不复用）[STABLE]
+///
+/// **这是 XGUI 的"常用组件库"清单**——对标 `QWidget` 家族与 `GtkWidget` 家族。
+/// 分类如下（数值只追加，语义分组靠注释维护）：
+///
+/// | 类别 | 控件 |
+/// |---|---|
+/// | 基础 | LABEL BUTTON TOGGLE EDIT TEXT SLIDER PROGRESS IMAGE |
+/// | 容器 | PANEL SCROLL STACK TABS SPLITTER |
+/// | 选择 | COMBO LIST TREE TABLE VIEW |
+/// | 导航外壳 | MENU TOOLBAR STATUSBAR TOOLTIP POPUP |
+///
+/// ⚠ **新增控件必须同时补三处**：本枚举、09 篇的控件清单表、14 篇的覆盖矩阵。
+/// 漏补的后果是"控件存在但没有验收标准"——它会在覆盖矩阵里永远停在未开始。
 typedef enum XgWidgetKind {
     XG_WIDGET_KIND_NONE   = 0,  ///< 未指定（不是任何 XgClass 的值）
     XG_WIDGET_KIND_CUSTOM = 1,  ///< 上层自定义控件
+    /* ── 基础控件（2–12） ── */
     XG_WIDGET_KIND_LABEL  = 2,  ///< 文本标签
     XG_WIDGET_KIND_BUTTON = 3,  ///< 按钮
     XG_WIDGET_KIND_EDIT   = 4,  ///< 多行文本编辑
@@ -71,7 +85,26 @@ typedef enum XgWidgetKind {
     XG_WIDGET_KIND_TOGGLE = 9,  ///< 开关/复选/单选
     XG_WIDGET_KIND_TEXT   = 10, ///< 单行文本输入
     XG_WIDGET_KIND_VIEW   = 11, ///< 虚拟化数据视图
-    XG_WIDGET_KIND_IMMUTABLE = 12 ///< 种类不可更改（锁定后的控件）
+    XG_WIDGET_KIND_IMMUTABLE = 12, ///< 种类不可更改（锁定后的控件）
+    /* ── 容器（13–17） ── */
+    XG_WIDGET_KIND_STACK    = 13, ///< 堆叠容器（一次只显示一个子项）
+    XG_WIDGET_KIND_TABS     = 14, ///< 标签页容器
+    XG_WIDGET_KIND_SPLITTER = 15, ///< 分割器（可拖动分隔条）
+    /* ── 选择（16–20） ── */
+    XG_WIDGET_KIND_COMBO    = 16, ///< 下拉组合框（可选 + 可编辑）
+    XG_WIDGET_KIND_LIST     = 17, ///< 列表（单/多选）
+    XG_WIDGET_KIND_TREE     = 18, ///< 树视图（层级，可展开折叠）
+    XG_WIDGET_KIND_TABLE    = 19, ///< 表格（行列，支持排序）
+    /* ── 导航与外壳（21–26） ── */
+    XG_WIDGET_KIND_MENU      = 22, ///< 菜单（可独立弹出或挂在菜单栏下）
+    XG_WIDGET_KIND_TOOLBAR   = 23, ///< 工具栏
+    XG_WIDGET_KIND_STATUSBAR = 24, ///< 状态栏
+    XG_WIDGET_KIND_TOOLTIP   = 25, ///< 工具提示
+    XG_WIDGET_KIND_POPUP     = 26, ///< 弹出层（无边框临时窗口）
+    /* ── 其它（27+） ── */
+    XG_WIDGET_KIND_PROGRESS  = 27, ///< 进度条
+    XG_WIDGET_KIND_SEPARATOR = 28, ///< 分隔线
+    XG_WIDGET_KIND_KIND_COUNT = 29 ///< 控件种类总数（只追加）
 } XgWidgetKind;
 
 /// 控件生命周期状态（枚举值即 ABI，只追加不复用）[STABLE]
