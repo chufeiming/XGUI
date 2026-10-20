@@ -1124,3 +1124,11 @@ XgStatus XgWidget_AskStats(XgWidgetStats* out) {
     out->maxTreeDepth = gMaxDepth.load(std::memory_order_relaxed);
     return XG_OK;
 }
+
+XgStatus XgWidget_PumpDeferredDeletes(void) {
+    return XgWidgetCore_PumpDeferredDeletes();
+}
+
+XgStatus XgWidget_Shutdown(void) {
+    return XgWidgetCore_Shutdown();
+}

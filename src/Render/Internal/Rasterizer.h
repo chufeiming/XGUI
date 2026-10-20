@@ -59,6 +59,7 @@
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Status.h"
 #include "XGUI/Draw/Blend.h"
+#include "XGUI/Draw/Brush.h"
 #include "XGUI/Draw/Image.h"
 #include "XGUI/Render/CPURaster.h"
 
@@ -133,6 +134,9 @@ typedef struct XgRasterScratch {
     uint32_t          pathContourCap; ///< 子路径表容量
     uint8_t*          pathClosed;  ///< 子路径闭合标记表
     uint32_t          pathClosedCap;  ///< 子路径闭合标记容量
+    XgRasterGradient  gradient;    ///< 线性渐变（**设备空间**；消费画刷渐变时填充）
+    float             gradStopPos[XG_GRADIENT_MAX_STOPS];  ///< 渐变停靠点位置
+    XgRasterColor     gradStopColor[XG_GRADIENT_MAX_STOPS];///< 渐变停靠点色（**直通**）
 } XgRasterScratch;
 
 /* ── 路径（内部展平表示） ─────────────────────────────────────────────────── */

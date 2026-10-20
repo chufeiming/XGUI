@@ -624,11 +624,94 @@ XgRasterColor defaultSolidColor() {
     return color;
 }
 
+/// 预乘色 → 直通色（反预乘）。
+///
+/// ⚠ **为什么必须反预乘**：画刷里的渐变停靠点色是**预乘**的（Brush.h 的契约：
+///   "内存表示恒为预乘"），而光栅的渐变求值按"**先插值再预乘**"的纪律工作在
+///   **直通色**上——预乘色直接插值会在 alpha 变化处产生暗边（Color.h 的插值
+///   纪律）。⇒ 消费侧必须先反预乘。
+/// @note a == 0 时反预乘无定义，取中性值（全 0，alpha 仍为 0）。
+XgRasterColor unpremultiplyColor(XgColor c) {
+    XgRasterColor out;
+    out.r = 0u;
+    out.g = 0u;
+    out.b = 0u;
+    out.a = c.a;
+    if (c.a == 0u) {
+        return out;
+    }
+    const uint32_t a = c.a;
+    uint32_t r = (static_cast<uint32_t>(c.r) * 255u + a / 2u) / a;
+    uint32_t g = (static_cast<uint32_t>(c.g) * 255u + a / 2u) / a;
+    uint32_t b = (static_cast<uint32_t>(c.b) * 255u + a / 2u) / a;
+    out.r = static_cast<uint8_t>(r > 255u ? 255u : r);
+    out.g = static_cast<uint8_t>(g > 255u ? 255u : g);
+    out.b = static_cast<uint8_t>(b > 255u ? 255u : b);
+    return out;
+}
+
+/// 由画刷的**线性渐变**构造光栅用的设备空间渐变。
+///
+/// ⚠ **渐变的轴在用户空间**：几何在录制期已烘焙到设备空间，但**画刷没有**
+///   ——它是命令里按引用携带的 ⇒ 渐变轴必须在光栅期经**当前变换**映到设备
+///   空间（否则带变换的渐变会画歪）。
+/// ⚠ `localToUser`（渐变局部空间→用户坐标）**在线性路径上不参与**：线性渐变
+///   的轴已由 `start`/`end` 显式给出，再套一层局部矩阵会二次变换。该字段的
+///   语义（径向/锥形）待那两种渐变落地时统一裁定（已登记为契约缺口）。
+XgStatus buildLinearGradient(const XgLinearGradient* grad, const XgMatrix3* toDevice,
+                              XgRasterScratch* s) {
+    if (grad->stopCount < 2u || grad->stopCount > XG_GRADIENT_MAX_STOPS) {
+        return XG_RANGE;
+    }
+    if (grad->stops == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    XG_PROPAGATE(XgMatrix3_MapPoint(toDevice, grad->start.x, grad->start.y, &x0, &y0));
+    XG_PROPAGATE(XgMatrix3_MapPoint(toDevice, grad->end.x, grad->end.y, &x1, &y1));
+    for (uint32_t i = 0u; i < grad->stopCount; ++i) {
+        if (grad->stops[i].color.space != XG_COLORSPACE_SRGB) {
+            /* 光栅内部颜色无色彩空间字段 ⇒ 线性 sRGB 停靠点会被按 sRGB 混合
+             * （偏亮）。**不做静默转换**，如实告警。 */
+            (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                              "brush: gradient stop in a non-sRGB space is blended as sRGB",
+                              __FILE__, __LINE__);
+        }
+        s->gradStopPos[i] = grad->stops[i].pos;
+        s->gradStopColor[i] = unpremultiplyColor(grad->stops[i].color);
+    }
+    s->gradient.x0 = x0;
+    s->gradient.y0 = y0;
+    s->gradient.x1 = x1;
+    s->gradient.y1 = y1;
+    s->gradient.stopCount = grad->stopCount;
+    s->gradient.stopPos = s->gradStopPos;
+    s->gradient.stopColor = s->gradStopColor;
+    return XG_OK;
+}
+
+/// 取当前状态的变换（用户→设备）；无状态栈时为恒等。
+///
+/// ⚠ 几何在录制期已烘焙到设备空间，但**画刷是按引用携带的**⇒ 渐变轴必须在
+///   光栅期用当前变换映到设备空间（否则带变换的渐变画歪）。
+XgMatrix3 currentTransform(const XgPaintState* states, uint32_t depth) {
+    XgMatrix3 m;
+    (void)XgMatrix3_InitIdentity(&m);
+    if (depth > 0u) {
+        m = states[depth - 1u].transform;
+    }
+    return m;
+}
+
 /// 由公共画刷构造内部填充源。
-/// ⚠ 渐变/图案在冻结的 Brush.h 契约下**不可读**（无参数读取入口）⇒ 明确
-///   返回 XG_UNSUPPORTED 并记诊断，**不静默换成实色**（05 篇 §6.5）。
-XgStatus brushToPaint(const XgBrush* brush, XgRasterPaint* paint) {
-    if (paint == nullptr) {
+/// ⚠ **只支持线性渐变**：径向/锥形/图案在光栅侧尚无求值器 ⇒ 明确返回
+///   XG_UNSUPPORTED 并记诊断，**不静默换成实色**（05 篇 §6.5）。
+XgStatus brushToPaint(const XgBrush* brush, XgRasterPaint* paint, XgRasterScratch* s,
+                       const XgMatrix3* toDevice) {
+    if (paint == nullptr || s == nullptr || toDevice == nullptr) {
         return XG_BAD_PARAM;
     }
     paint->gradient = nullptr;
@@ -653,8 +736,21 @@ XgStatus brushToPaint(const XgBrush* brush, XgRasterPaint* paint) {
         paint->color.a = color.a;
         return XG_OK;
     }
+    if (type == XG_BRUSH_LINEAR) {
+        XgLinearGradient grad;
+        st = XgBrush_AskLinearGradient(brush, &grad);
+        if (st != XG_OK) {
+            return st;
+        }
+        st = buildLinearGradient(&grad, toDevice, s);
+        if (st != XG_OK) {
+            return st;
+        }
+        paint->gradient = &s->gradient;
+        return XG_OK;
+    }
     (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                      "brush: gradient/pattern source cannot be read through the frozen contract",
+                      "brush: only linear gradients are supported by the CPU rasterizer",
                       __FILE__, __LINE__);
     return XG_UNSUPPORTED;
 }
@@ -1670,7 +1766,10 @@ XgStatus XgCpuRaster_BlitSpan(XgPixmap* target, int32_t x, int32_t y, uint32_t w
     }
     XgRasterPaint paint;
     memset(&paint, 0, sizeof(paint));
-    XG_PROPAGATE(brushToPaint(brush, &paint));
+    /* 跨度的坐标已是设备空间 ⇒ 渐变轴按恒等变换处理（无用户→设备变换可用）。 */
+    XgMatrix3 identity;
+    (void)XgMatrix3_InitIdentity(&identity);
+    XG_PROPAGATE(brushToPaint(brush, &paint, threadScratch(), &identity));
     return XgRaster_BlitSpanColor(target, x, y, width, alpha, &paint, blend, clip,
                                   threadScratch());
 }
@@ -1780,7 +1879,8 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
             }
             XgRasterPaint paint;
             memset(&paint, 0, sizeof(paint));
-            XG_PROPAGATE(brushToPaint(cmd->payload.fillRect.brush, &paint));
+            XgMatrix3 toDevice = currentTransform(states, depth);
+            XG_PROPAGATE(brushToPaint(cmd->payload.fillRect.brush, &paint, scratch, &toDevice));
             applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
             const XgBlendMode blend = (depth > 0u)
                                           ? static_cast<XgBlendMode>(states[depth - 1u].blend)
@@ -1817,11 +1917,13 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                                          ? &clipEntry
                                          : nullptr;
             if (cmd->type == XG_PAINT_CMD_FILL_PATH) {
-                XG_PROPAGATE(brushToPaint(cmd->payload.fillPath.brush, &paint));
+                XgMatrix3 toDevice = currentTransform(states, depth);
+                XG_PROPAGATE(brushToPaint(cmd->payload.fillPath.brush, &paint, scratch, &toDevice));
                 applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
                 XG_PROPAGATE(XgRaster_FillPath(target, &view, &paint, blend, clip, scratch, stats));
             } else {
-                XG_PROPAGATE(brushToPaint(cmd->payload.strokePath.brush, &paint));
+                XgMatrix3 toDevice = currentTransform(states, depth);
+                XG_PROPAGATE(brushToPaint(cmd->payload.strokePath.brush, &paint, scratch, &toDevice));
                 applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
                 float width = 1.0f;
                 const XgPen* pen = cmd->payload.strokePath.pen;

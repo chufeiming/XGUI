@@ -46,6 +46,7 @@
 | G6 | `benchgate.py --check` | 性能基线比对（回退 > 15% 判红） |
 | **G-快照** | **`golden.py --check`** | **黄金快照逐像素比对（容差分档；基线缺失如实报 SKIPPED）** |
 | G-接口 | `ifacecheck.py` | 设计文档标识符可解析 + 同名不同值冲突 |
+| **G-导数** | **`exportcount.py`** | **设计篇声明的「导出函数数」vs 公共头实际导出数**（计数口径与 ABI 快照同源） |
 | G-文档 | `doc/indexcheck.py` | 设计篇索引一致 + 章节号连续 |
 
 ---

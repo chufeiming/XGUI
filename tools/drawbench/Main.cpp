@@ -412,10 +412,50 @@ int main(int argc, char** argv) {
     /* ── 7.2 像素扫描（不靠目测：**量**出每个形状实际落在哪） ────────────
      * 目测像素会骗人（我曾把"同色不可见"误判成"没画出来"）。
      * 这里对每个形状的预期区域做包围盒扫描，**用数据判定**画得对不对。
+     *
+     * ⚠ **背景必须建模，不能写死一个颜色**：面板底现在是**渐变**（A-039 清偿后
+     *   渐变画刷真能渲染了），写死"面板色"会把整块渐变算成"内容"⇒ 扫描全红。
+     *   ⇒ 下面按**光栅器同款公式**算出每个像素的期望背景色（渐变轴 + 停靠点
+     *   线性插值，采样点取像素中心），再与实测值比对。
+     *   **量具坏了要修量具，不是修被量的东西。**
      * ──────────────────────────────────────────────────────────────────── */
-    // 背景判定：与**面板底色**（38,44,66）差异显著的才算内容
-    // （先前用"三通道都 <40"把面板本身算成了内容，扫描结果毫无意义）
-    const uint8_t bgR = 38, bgG = 44, bgB = 66;
+    // 面板外的底色
+    const uint8_t bgR = 24, bgG = 26, bgB = 34;
+    // 渐变轴与停靠点（与场景构造处一致）
+    const float gradX0 = 0.0f, gradY0 = 0.0f;
+    const float gradX1 = static_cast<float>(kSceneW), gradY1 = static_cast<float>(kSceneH);
+    const uint8_t g0R = 64, g0G = 156, g0B = 255;
+    const uint8_t g1R = 156, g1G = 64, g1B = 255;
+    // 渐变面板的矩形
+    const int32_t panelX = 20, panelY = 20;
+    const int32_t panelW = kSceneW - 40, panelH = kSceneH - 40;
+
+    /// 期望背景色（像素中心采样；与光栅器的渐变求值同式）。
+    auto expectedBackground = [&](int32_t x, int32_t y, uint8_t* outR, uint8_t* outG,
+                                  uint8_t* outB) {
+        if (x < panelX || y < panelY || x >= panelX + panelW || y >= panelY + panelH) {
+            *outR = bgR; *outG = bgG; *outB = bgB;
+            return;
+        }
+        const float px = static_cast<float>(x) + 0.5f;
+        const float py = static_cast<float>(y) + 0.5f;
+        const float dx = gradX1 - gradX0;
+        const float dy = gradY1 - gradY0;
+        const float len2 = dx * dx + dy * dy;
+        float t = 0.0f;
+        if (len2 > 0.0f) {
+            t = ((px - gradX0) * dx + (py - gradY0) * dy) / len2;
+        }
+        if (t < 0.0f) { t = 0.0f; }
+        if (t > 1.0f) { t = 1.0f; }
+        *outR = static_cast<uint8_t>(static_cast<int>(g0R) +
+                                     static_cast<int>((g1R - g0R) * t + 0.5f));
+        *outG = static_cast<uint8_t>(static_cast<int>(g0G) +
+                                     static_cast<int>((g1G - g0G) * t + 0.5f));
+        *outB = static_cast<uint8_t>(static_cast<int>(g0B) +
+                                     static_cast<int>((g1B - g0B) * t + 0.5f));
+    };
+
     const int kTol = 10;
     auto scanRegion = [&](const char* name, int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
         int32_t minX = rx + rw, minY = ry + rh, maxX = rx - 1, maxY = ry - 1;
@@ -424,11 +464,13 @@ int main(int argc, char** argv) {
             for (int32_t x = rx; x < rx + rw; ++x) {
                 const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(kSceneW) +
                                    static_cast<size_t>(x)) * 4u;
-                const int dr = std::abs(static_cast<int>(pixels[idx + 0]) - bgR);
-                const int dg = std::abs(static_cast<int>(pixels[idx + 1]) - bgG);
-                const int db = std::abs(static_cast<int>(pixels[idx + 2]) - bgB);
+                uint8_t er = 0, eg = 0, eb = 0;
+                expectedBackground(x, y, &er, &eg, &eb);
+                const int dr = std::abs(static_cast<int>(pixels[idx + 0]) - er);
+                const int dg = std::abs(static_cast<int>(pixels[idx + 1]) - eg);
+                const int db = std::abs(static_cast<int>(pixels[idx + 2]) - eb);
                 if (dr <= kTol && dg <= kTol && db <= kTol) {
-                    continue;  // 背景（面板色）
+                    continue;  // 背景（按模型算出的期望色）
                 }
                 ++count;
                 if (x < minX) minX = x;
@@ -459,9 +501,11 @@ int main(int argc, char** argv) {
             for (int32_t x = 450; x < 600; ++x) {
                 const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(kSceneW) +
                                    static_cast<size_t>(x)) * 4u;
-                const int dr = std::abs(static_cast<int>(pixels[idx + 0]) - 38);
-                const int dg = std::abs(static_cast<int>(pixels[idx + 1]) - 44);
-                const int db = std::abs(static_cast<int>(pixels[idx + 2]) - 66);
+                uint8_t er = 0, eg = 0, eb = 0;
+                expectedBackground(x, y, &er, &eg, &eb);
+                const int dr = std::abs(static_cast<int>(pixels[idx + 0]) - er);
+                const int dg = std::abs(static_cast<int>(pixels[idx + 1]) - eg);
+                const int db = std::abs(static_cast<int>(pixels[idx + 2]) - eb);
                 if (dr <= 10 && dg <= 10 && db <= 10) {
                     continue;
                 }

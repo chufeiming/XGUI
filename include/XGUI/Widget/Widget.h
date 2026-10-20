@@ -35,6 +35,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-20  rev2  追加 XgWidget_PumpDeferredDeletes / XgWidget_Shutdown
+ *                       （清偿 09 篇 §12.1 E2-1 ②④：延迟删除的安全点释放与
+ *                       退出清扫原本只有层内入口，宿主无从触发 ⇒ 事实上的泄漏）
  *============================================================================*/
 #ifndef XGUI_WIDGET_WIDGET_H
 #define XGUI_WIDGET_WIDGET_H
@@ -411,6 +414,28 @@ XgStatus XgStyle_AskDefault(XgWidgetKind kind, XgStylePropId prop, XgStyleValue*
  * @see XgWidgetStats
  */
 XgStatus XgWidget_AskStats(XgWidgetStats* out);
+
+/**
+ * @brief 推进延迟删除的安全点释放。[STABLE]
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_WIDGET_BUSY 当前处于绘制/派发期（此时不得释放子树）。
+ * @note **宿主必须在安全点调用**：把处于 DEFERRED_DELETE 的控件真正释放。
+ *       建议位置：事件循环每轮末尾、绘制之前。
+ * @warning **不调用 ⇒ 控件一直不释放**（`RequestDestroy` 只负责"摘除"，
+ *          释放发生在安全点）⇒ 长期运行的宿主会持续增长。
+ * @see XgWidget_RequestDestroy()
+ */
+XgStatus XgWidget_PumpDeferredDeletes(void);
+
+/**
+ * @brief 关闭控件层并释放其全部内部资源。[STABLE]
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_WIDGET_BUSY 当前处于绘制/派发期。
+ * @note 宿主退出前调用一次：释放控件层注册表与仍存活的控件树。
+ *       语义对齐 Core 的 `XgStore_Shutdown`。
+ * @warning **调用后所有控件句柄一律失效**，不得再使用。
+ */
+XgStatus XgWidget_Shutdown(void);
 
 #ifdef __cplusplus
 } /* extern "C" */
