@@ -110,6 +110,17 @@ typedef enum XgSeverity {
 #define XG_PLATFORM_WINDOW_LOST  XG_MAKE_STATUS(XG_SEG_PLATFORM, 2)  ///< 窗口已被平台销毁（句柄失效）
 #define XG_PLATFORM_BACKEND_FAIL XG_MAKE_STATUS(XG_SEG_PLATFORM, 3)  ///< 平台后端初始化失败
 #define XG_PLATFORM_NO_SURFACE   XG_MAKE_STATUS(XG_SEG_PLATFORM, 4)  ///< 无可用绘制表面（合成/渲染目标不可得）
+#define XG_PLATFORM_WINDOW_CREATE_FAIL XG_MAKE_STATUS(XG_SEG_PLATFORM, 5)  ///< 平台窗口创建失败（后端拒绝或资源不足）
+#define XG_PLATFORM_SURFACE_LOST XG_MAKE_STATUS(XG_SEG_PLATFORM, 6)  ///< 绘制表面失效（交换链丢失，需重建）
+#define XG_PLATFORM_SCALE_UNSUPPORTED XG_MAKE_STATUS(XG_SEG_PLATFORM, 7)  ///< 当前平台不支持请求的缩放模式（MILD 级）
+#define XG_PLATFORM_THEME_UNAVAILABLE XG_MAKE_STATUS(XG_SEG_PLATFORM, 8)  ///< 无平台主题（降级为内核内置主题，MILD 级）
+#define XG_PLATFORM_CURSOR_UNAVAILABLE XG_MAKE_STATUS(XG_SEG_PLATFORM, 9)  ///< 不支持自定义光标图像（MILD 级）
+#define XG_PLATFORM_CLIPBOARD_UNAVAILABLE XG_MAKE_STATUS(XG_SEG_PLATFORM, 10)  ///< 剪贴板不可用（无系统剪贴板，MILD 级）
+#define XG_PLATFORM_BACKEND_MISMATCH XG_MAKE_STATUS(XG_SEG_PLATFORM, 11)  ///< 平台后端 ABI/能力与宿主不匹配
+#define XG_PLATFORM_DISPLAY_CHANGED XG_MAKE_STATUS(XG_SEG_PLATFORM, 12)  ///< 显示器拓扑变化（热插拔/改分辨率，MILD 级）
+#define XG_PLATFORM_NO_BACKEND   XG_MAKE_STATUS(XG_SEG_PLATFORM, 13)  ///< 无可用平台后端（探测链与回退链均失败）
+#define XG_PLATFORM_VSYNC_UNAVAILABLE XG_MAKE_STATUS(XG_SEG_PLATFORM, 14)  ///< 无垂直同步能力（MILD 级，呈现立即返回）
+#define XG_PLATFORM_INPUT_CONTEXT_FAIL XG_MAKE_STATUS(XG_SEG_PLATFORM, 15)  ///< 平台输入法上下文创建失败
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 绘制段错误码（L2）
@@ -136,6 +147,10 @@ typedef enum XgSeverity {
 #define XG_RENDER_NO_TARGET      XG_MAKE_STATUS(XG_SEG_RENDER, 2)  ///< 无有效渲染目标
 #define XG_RENDER_COMMAND_LIMIT  XG_MAKE_STATUS(XG_SEG_RENDER, 3)  ///< 命令流超出限额（防递归绘制失控）
 #define XG_RENDER_TEXTURE_LIMIT  XG_MAKE_STATUS(XG_SEG_RENDER, 4)  ///< 纹理资源超出限额
+#define XG_RENDER_GRAPH_CYCLE    XG_MAKE_STATUS(XG_SEG_RENDER, 5)  ///< 资源依赖成环，pass 划分失败
+#define XG_RENDER_NO_BATCH       XG_MAKE_STATUS(XG_SEG_RENDER, 6)  ///< 无法形成有效批（后端要求过严，MILD 级）
+#define XG_RENDER_DEVICE_RESET   XG_MAKE_STATUS(XG_SEG_RENDER, 7)  ///< 设备重置请求中，本帧不提交（MILD 级）
+#define XG_RENDER_PRESENT_FAIL   XG_MAKE_STATUS(XG_SEG_RENDER, 8)  ///< 呈现失败（交换链不可用）
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 输入段错误码（L5）
@@ -165,6 +180,12 @@ typedef enum XgSeverity {
 #define XG_WIDGET_REPARENTED     XG_MAKE_STATUS(XG_SEG_WIDGET, 1)  ///< 对象已脱离原父节点，操作不再有效
 #define XG_WIDGET_STYLE_INVALID  XG_MAKE_STATUS(XG_SEG_WIDGET, 2)  ///< 样式规则非法（选择器/属性/值）
 #define XG_WIDGET_LAYOUT_CONFLICT XG_MAKE_STATUS(XG_SEG_WIDGET, 3) ///< 布局约束与父级分配冲突
+#define XG_WIDGET_STATE_MUTATED  XG_MAKE_STATUS(XG_SEG_WIDGET, 4)  ///< 绘制回调内尝试修改状态（修改未生效）
+#define XG_WIDGET_DEPTH_EXCEEDED XG_MAKE_STATUS(XG_SEG_WIDGET, 5)  ///< 控件树遍历深度超限
+#define XG_WIDGET_BUSY            XG_MAKE_STATUS(XG_SEG_WIDGET, 6)  ///< 对象正在被使用（如绘制中），操作被拒
+#define XG_WIDGET_KIND_LOCKED     XG_MAKE_STATUS(XG_SEG_WIDGET, 7)  ///< 控件种类已锁定，不可更改
+#define XG_WIDGET_HOOK_CONFLICT   XG_MAKE_STATUS(XG_SEG_WIDGET, 8)  ///< 钩子表与已注册回调冲突
+#define XG_WIDGET_VIEW_RANGE_INVALID XG_MAKE_STATUS(XG_SEG_WIDGET, 9) ///< 视图行区间非法
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 无障碍段错误码（A11y）
@@ -172,6 +193,11 @@ typedef enum XgSeverity {
 #define XG_A11Y_NO_SEMANTIC      XG_MAKE_STATUS(XG_SEG_A11Y, 1)  ///< 缺少可访问语义（开发构建下为硬错误）
 #define XG_A11Y_TREE_BROKEN      XG_MAKE_STATUS(XG_SEG_A11Y, 2)  ///< 可访问树结构不合法（父链断裂/成环/重复 id）
 #define XG_A11Y_UNSUPPORTED      XG_MAKE_STATUS(XG_SEG_A11Y, 3)  ///< 当前平台无障碍桥接不可用
+#define XG_A11Y_MAPPING_MISSING  XG_MAKE_STATUS(XG_SEG_A11Y, 4)  ///< 角色缺少平台映射（无障碍桥接侧无对应）
+#define XG_A11Y_NOT_REGISTERED   XG_MAKE_STATUS(XG_SEG_A11Y, 5)  ///< 对未注册的可访问对象操作
+#define XG_A11Y_ROLE_LOCKED      XG_MAKE_STATUS(XG_SEG_A11Y, 6)  ///< 尝试修改已确定的角色
+#define XG_A11Y_NOT_REGISTERED   XG_MAKE_STATUS(XG_SEG_A11Y, 5)  ///< 对未注册的可访问对象操作
+#define XG_A11Y_ROLE_LOCKED      XG_MAKE_STATUS(XG_SEG_A11Y, 6)  ///< 尝试修改已确定的角色
 
 /**
  * @brief 取错误码所属模块段（高 16 位）。[STABLE]

@@ -67,7 +67,17 @@ def header_defs() -> dict[str, str | None]:
                 name = m.group(1)
                 body = (m.group(2) or "").strip()
                 num = re.match(r"(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*$", body)
-                out[name] = num.group(1) if num else None
+                if num:
+                    out[name] = num.group(1)
+                    continue
+                # 错误码形态：XG_MAKE_STATUS(<段宏>, <段内序号>)
+                # ⚠ 必须解析出**段内序号**，否则头里的错误码与设计篇里声明的
+                #   段内序号无法比对 —— 而"段内编号冲突"正是本门禁要抓的
+                #   那一类错误（09 篇曾把 XG_A11Y_TREE_BROKEN 排到 3，
+                #   而冻结契约是 2）。不解析 ⇒ 这个冲突会被漏掉。
+                mk = re.match(r"XG_MAKE_STATUS\s*\(\s*XG_SEG_[A-Z0-9_]+\s*,\s*(\d+)\s*\)",
+                              body)
+                out[name] = mk.group(1) if mk else None
             for m in re.finditer(r"\b(XG_[A-Z0-9_]+)\s*=\s*" + NUM, text):
                 out.setdefault(m.group(1), m.group(2))
     return out
@@ -110,11 +120,21 @@ def main() -> int:
     else:
         doc_files = []
 
+    # **台账豁免**：审计台账（23 篇）是**历史记录**，不是契约。它必然引用
+    #   "曾经写错、后来被订正"的标识符（如 XG_QUEUE_OVERFLOW）——那些名字
+    #   在契约里**本来就不该存在**，否则才是缺陷。
+    #   故台账既**不参与可解析性检查**，也**不进入定义集合**
+    #   （否则会把错误的历史名洗成"合法定义"，掩盖真实冲突）。
+    def is_ledger(fn: str) -> bool:
+        return "台账" in fn
+
+    contract_files = [f for f in doc_files if not is_ledger(f)]
+
     # 文档集整体是契约：某篇使用的标识符，可以由**任一篇**提出
     # （例：04 篇引用 03 篇提出的事件类型 —— 这是合法的跨篇引用）。
     doc_defined: dict[str, str | None] = {}
     per_doc: dict[str, dict[str, str | None]] = {}
-    for fn in doc_files:
+    for fn in contract_files:
         local = doc_defs(os.path.join(DOCS, fn))
         per_doc[fn] = local
         for name, val in local.items():
@@ -124,7 +144,7 @@ def main() -> int:
 
     known = set(headers) | set(doc_defined) | WHITELIST
 
-    for fn in doc_files:
+    for fn in contract_files:
         used = doc_uses(os.path.join(DOCS, fn))
         missing = sorted(u for u in used if u not in known and not u.endswith("_"))
         if missing:
@@ -161,7 +181,8 @@ def main() -> int:
         return 1
 
     print(f"[ifacecheck] OK: 设计文档标识符全部可解析且无值冲突"
-          f"（公共头 {len(headers)} 个 / 文档 {len(doc_files)} 篇）")
+          f"（公共头 {len(headers)} 个 / 契约文档 {len(contract_files)} 篇"
+          f" / 台账豁免 {len(doc_files) - len(contract_files)} 篇）")
     return 0
 
 

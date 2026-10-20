@@ -43,6 +43,8 @@ def main() -> int:
         args = [sys.executable, path]
         if script == "abi.py":
             args.append("--check")
+        elif script == "benchgate.py":
+            args.append("--check")
         print(f"\n>>> [{code}] {script} — {desc}")
         try:
             proc = subprocess.run(args, cwd=REPO, capture_output=True, text=True)
