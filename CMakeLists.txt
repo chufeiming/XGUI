@@ -268,7 +268,8 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
     # 把静态门禁注册成 ctest 条目——`ctest` 一次跑完全部门禁，
     # 避免"人记得跑门禁"这种依赖自觉的流程。
-    set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py a11y_gate.py)
+    set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py
+                         a11y_gate.py doc/indexcheck.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"
