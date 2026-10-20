@@ -23,7 +23,7 @@
  *          draw/image（仅允许向下依赖）
  *  导出:   XgBrushType、XgSpread、XgGradientStop、XgLinearGradient、
  *          XgRadialGradient、XgConicalGradient、XgPattern、XgBrush、
- *          XgBrush_*、XG_GRADIENT_MAX_STOPS
+ *          XgBrush_*（含 XgBrush_AskLinearGradient）、XG_GRADIENT_MAX_STOPS
  *  不变量: 渐变停靠点位置单调不减；停靠点数 >= 2 且 <= XG_GRADIENT_MAX_STOPS；
  *          画刷创建后其渐变/图案参数不可变
  *  线程:   ctx-confined（一个画刷同一时刻仅一个线程使用）；
@@ -31,6 +31,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L2 绘制与几何）
+ *      2026-10-20  rev2  追加 XgBrush_AskLinearGradient（渐变参数读取口；清偿 A-039）
  *============================================================================*/
 #ifndef XGUI_DRAW_BRUSH_H
 #define XGUI_DRAW_BRUSH_H
@@ -218,6 +219,24 @@ XgStatus XgBrush_AskType(const XgBrush* brush, XgBrushType* type);
  * @retval XG_UNSUPPORTED 该画刷不是实色类型。
  */
 XgStatus XgBrush_AskSolidColor(const XgBrush* brush, XgColor* color);
+
+/**
+ * @brief 读取线性渐变画刷的渐变参数。[STABLE]
+ * @param[in]  brush 画刷。
+ * @param[out] out   线性渐变参数（出参后置）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   brush/out 为空。
+ * @retval XG_UNSUPPORTED 该画刷不是线性渐变类型（MILD 级：调用方应跳过该路径）。
+ * @note out->stops 是**指向画刷内部副本的 borrowed 指针**：随画刷（及其 arena
+ *       作用域）失效，调用方**不得释放、不得修改**；要长期持有请自行拷贝。
+ * @note 停靠点颜色按**存储原样**返回——`XgGradientStop.color` 是**预乘**色，
+ *       本接口**不做任何色彩空间转换**；需要直通 alpha 请自行反预乘。
+ * @note 非线性渐变画刷时 out 被置为中性值（零向量、恒等矩阵、空停靠点表），
+ *       调用方不应使用它。
+ * @warning 返回的停靠点指针在画刷失效后即悬垂——不要跨帧缓存。
+ * @see XgBrush_AskSolidColor()
+ */
+XgStatus XgBrush_AskLinearGradient(const XgBrush* brush, XgLinearGradient* out);
 
 #ifdef __cplusplus
 } /* extern "C" */

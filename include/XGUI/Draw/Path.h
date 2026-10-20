@@ -25,7 +25,7 @@
  *      连续合成，累加误差用定点会迅速劣化。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、draw/rect、draw/transform（仅允许向下依赖）
- *  导出:   XgPathVerb、XgPath、XgPath_*、XG_PATH_MAX_*
+ *  导出:   XgPathVerb、XgPath、XgPath_*（含 XgPath_ArcTo）、XG_PATH_MAX_*
  *  不变量: 每条子路径以 MOVE 开始；verb 序列与点数组长度严格对应；
  *          路径内容创建后不可变（版本号恒定）；点数 <= XG_PATH_MAX_POINTS
  *  线程:   ctx-confined（一个路径同一时刻仅一个线程使用）；
@@ -33,6 +33,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L2 绘制与几何）
+ *      2026-10-20  rev2  追加 XgPath_ArcTo（当前点起点弧；清偿 A-040）
  *============================================================================*/
 #ifndef XGUI_DRAW_PATH_H
 #define XGUI_DRAW_PATH_H
@@ -151,6 +152,35 @@ XgStatus XgPath_CubicTo(XgPath* path, float c1x, float c1y,
  */
 XgStatus XgPath_AddArc(XgPath* path, float cx, float cy, float rx, float ry,
                         float startRad, float sweepRad);
+
+/**
+ * @brief 追加圆弧（**从当前点起**，内部转换为不超过 90° 的三次贝塞尔段）。[STABLE]
+ * @param[in,out] path     路径。
+ * @param[in]     cx       椭圆中心 X。
+ * @param[in]     cy       椭圆中心 Y。
+ * @param[in]     rx       椭圆半径 X（必须大于 0）。
+ * @param[in]     ry       椭圆半径 Y（必须大于 0）。
+ * @param[in]     sweepRad 扫掠角（弧度，负值表示顺时针）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM       path 为空。
+ * @retval XG_DRAW_EMPTY_PATH 路径尚未有 MOVE（无当前点）。
+ * @retval XG_DRAW_DEGENERATE rx 或 ry 不大于 0，或当前点不在该椭圆上。
+ * @retval XG_RANGE           段数超出 XG_PATH_MAX_SEGMENTS。
+ * @note **与 XgPath_AddArc 的分工**：AddArc 适合"从任意**绝对角度**起画"——起点
+ *       与当前点不重合时它自动补一条隐式 LINE 连过去；ArcTo 适合"**从我现在的位置**
+ *       顺着这个椭圆画下去"——起点即当前点，**不补 LINE**。
+ * @note 起始角由当前点反算（startRad = atan2((curY-cy)/ry, (curX-cx)/rx)）；当前点
+ *       必须落在该椭圆上，判定用**归一化半径的相对偏差**，容差为半径量级的 1e-3
+ *       （即到椭圆的相对距离 <= 0.1%）。
+ * @note 扫掠方向与幅度沿用 XgPath_AddArc 的约定：sweepRad 的符号决定方向；
+ *       |sweepRad| 超过 2π 时**不裁剪**（与 AddArc 一样按整圈累加）。
+ * @note 曲线生成与 XgPath_AddArc **共用同一套**三次贝塞尔展开（同一 kappa 公式、
+ *       同一分段策略）；半径误差不大于 0.02%，不提供独立的弧动词。
+ * @note 弧的**首点即当前点本身**（不是椭圆上的重算点）⇒ 与前一段逐点连续，
+ *       描边接缝处不会出现亚像素裂缝。
+ * @see XgPath_AddArc()
+ */
+XgStatus XgPath_ArcTo(XgPath* path, float cx, float cy, float rx, float ry, float sweepRad);
 
 /**
  * @brief 闭合当前子路径。[STABLE]

@@ -21,6 +21,10 @@
  *
  *      **渐变的形状完全由 localToUser 决定**：与 Skia 的 SkShader 矩阵参数同构，
  *      使锥形渐变的起止角、图案的采样相位都能统一表达。
+ *
+ *      **只补线性渐变的读取口**：光栅器目前只支持线性渐变，径向/锥形/图案的读取
+ *      口目前**没有消费者**——加了就是死 API。故 A-039 只清偿到线性这一档，其余
+ *      三档随各自的渲染能力一起追加。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、draw/color、draw/transform、draw/blend、draw/image
  *  导出:   XgBrush_*
@@ -30,6 +34,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
+ *      2026-10-20  rev2  实现 XgBrush_AskLinearGradient（渐变参数读取口；清偿 A-039）
  *============================================================================*/
 #include "XGUI/Draw/Brush.h"
 
@@ -253,6 +258,33 @@ XgStatus XgBrush_AskSolidColor(const XgBrush* brush, XgColor* color) {
         return XG_UNSUPPORTED;
     }
     *color = brush->solid;
+    return XG_OK;
+}
+
+XgStatus XgBrush_AskLinearGradient(const XgBrush* brush, XgLinearGradient* out) {
+    if (brush == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (brush->type != XG_BRUSH_LINEAR) {
+        /* 与 XgBrush_AskSolidColor 同一约定：非本类型画刷 ⇒ XG_UNSUPPORTED（MILD 级，
+         * 调用方据此跳过该路径）。out 置中性值，调用方不应使用。 */
+        out->start.x = 0.0f;
+        out->start.y = 0.0f;
+        out->end.x = 0.0f;
+        out->end.y = 0.0f;
+        out->stops = nullptr;
+        out->stopCount = 0u;
+        out->spread = XG_SPREAD_PAD;
+        (void)XgMatrix3_InitIdentity(&out->localToUser);
+        return XG_UNSUPPORTED;
+    }
+    /* 停靠点按**存储原样**返回：颜色是预乘色，本层不做任何色彩空间转换。 */
+    out->start = brush->start;
+    out->end = brush->end;
+    out->stops = brush->stops;  /* borrowed：指向画刷内部副本，禁止释放/修改 */
+    out->stopCount = brush->stopCount;
+    out->spread = brush->spread;
+    out->localToUser = brush->localToUser;
     return XG_OK;
 }
 

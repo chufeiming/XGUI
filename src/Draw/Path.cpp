@@ -24,6 +24,12 @@
  *      需要额外实现弧长积分、弧求值与弧命中测试，收益远小于成本（05 篇 §3.1）。
  *      半径误差 <= 0.02%，代价已登记。
  *
+ *      **两种起弧入口共用同一份近似**：`XgPath_AddArc` 从**绝对角度**起弧（起点与
+ *      当前点不重合时补一条隐式 LINE 连过去），`XgPath_ArcTo` 从**当前点**起弧
+ *      （起始角由当前点反算，起点即当前点，不补 LINE）。二者的曲线生成走同一个
+ *      `pathAppendArc`——两份近似必然漂移，而"弧看起来差一点"的漂移极难定位。
+ *      ArcTo 的曲线首点取当前点本身，保证弧与前一段**逐点连续**（不留亚像素裂缝）。
+ *
  *      **MoveTo 会补一条隐式 LINE 闭合上一条子路径**：这是冻结公共头的明文
  *      约定。实现照此执行，好处是"每条子路径要么闭合、要么是最后一条"，数据
  *      模型的二义性被消除；代价是点数比调用方直觉多（见交付报告的契约问题）。
@@ -39,6 +45,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
+ *      2026-10-20  rev2  实现 XgPath_ArcTo（当前点起点弧；清偿 A-040）；
+ *                      弧的曲线生成抽到 pathAppendArc（AddArc 行为不变）
  *============================================================================*/
 #include "XGUI/Draw/Path.h"
 
@@ -295,6 +303,114 @@ float pointLineDistance(float px, float py, float ax, float ay, float bx, float 
     return pointDistance(px, py, cx, cy);
 }
 
+/// 追加一段弧（**AddArc 与 ArcTo 共用的唯一一份近似**，05 篇 §3.1）。
+///
+/// 曲线生成与分段策略只有这一处实现：两份近似必然漂移，而"弧看起来差一点"
+/// 的漂移极难定位（半径误差 0.02% 量级，肉眼可见但难以归因）。
+///
+/// @param[in] p         路径。
+/// @param[in] cx,cy     椭圆中心。
+/// @param[in] rx,ry     椭圆半径（调用方已校验 > 0）。
+/// @param[in] startRad  起始角。
+/// @param[in] sweepRad  扫掠角（调用方已校验非 0 且有限）。
+/// @param[in] connect   true  = 弧起点与当前点不重合时补一条隐式 LINE（AddArc
+///                      语义）；false = 弧起点即当前点，**不补** LINE（ArcTo 语义）。
+/// @param[in] startPt   曲线首点覆盖（nullptr = 用椭圆参数点）。ArcTo 传当前点，
+///                      以保证弧与前一段**逐点连续**（不产生亚像素裂缝）。
+/// @return XgStatus 成功返回 XG_OK。
+XgStatus pathAppendArc(XgPath* p, float cx, float cy, float rx, float ry, float startRad,
+                        float sweepRad, bool connect, const XgPointF* startPt) {
+    const float kHalfPi = 1.5707963267948966f;
+    const float absSweep = fabsf(sweepRad);
+    uint32_t segCount = static_cast<uint32_t>(ceilf(absSweep / kHalfPi));
+    if (segCount == 0u) {
+        segCount = 1u;
+    }
+    /* 限额前置：段数与点数上限先判，再动手追加 */
+    if (static_cast<uint64_t>(p->verbCount) + segCount > XG_PATH_MAX_SEGMENTS) {
+        return XG_RANGE;
+    }
+    if (static_cast<uint64_t>(p->pointCount) + static_cast<uint64_t>(segCount) * 3ull >
+        XG_PATH_MAX_POINTS) {
+        return XG_RANGE;
+    }
+
+    const float sx = cx + rx * cosf(startRad);
+    const float sy = cy + ry * sinf(startRad);
+    if (!p->hasCurrent) {
+        XgStatus st = pathAppendVerb(p, XG_PATH_VERB_MOVE);
+        if (st != XG_OK) {
+            return st;
+        }
+        st = pathAppendPoint(p, sx, sy);
+        if (st != XG_OK) {
+            return st;
+        }
+        p->subpathStart = p->pointCount - 1u;
+        p->hasCurrent = true;
+        p->subpathClosed = false;
+    } else if (connect) {
+        const float curX = xgdraw::fromFixed(p->cur.x);
+        const float curY = xgdraw::fromFixed(p->cur.y);
+        if (pointDistance(curX, curY, sx, sy) > 1e-6f) {
+            /* 弧起点与当前点不重合：补一条隐式 LINE，保证段间连续（与 SVG 的 A 一致） */
+            XgStatus st = pathAppendVerb(p, XG_PATH_VERB_LINE);
+            if (st != XG_OK) {
+                return st;
+            }
+            st = pathAppendPoint(p, sx, sy);
+            if (st != XG_OK) {
+                return st;
+            }
+            p->cur = p->points[p->pointCount - 1u];
+        }
+    }
+
+    const float delta = sweepRad / static_cast<float>(segCount);
+    /* 三次贝塞尔逼近圆弧的系数：k = 4/3 · tan(Δθ/4) */
+    const float k = (4.0f / 3.0f) * tanf(delta * 0.25f);
+    float theta = startRad;
+    for (uint32_t i = 0; i < segCount; ++i) {
+        const float theta1 = theta + delta;
+        const float c0 = cosf(theta);
+        const float s0 = sinf(theta);
+        const float c1 = cosf(theta1);
+        const float s1 = sinf(theta1);
+        float p0x = cx + rx * c0;
+        float p0y = cy + ry * s0;
+        if (i == 0u && startPt != nullptr) {
+            /* 首点用调用方给的点（ArcTo 的当前点）⇒ 与前一段逐点连续 */
+            p0x = startPt->x;
+            p0y = startPt->y;
+        }
+        const float p3x = cx + rx * c1;
+        const float p3y = cy + ry * s1;
+        const float p1x = p0x + k * (-rx * s0);
+        const float p1y = p0y + k * (ry * c0);
+        const float p2x = p3x - k * (-rx * s1);
+        const float p2y = p3y - k * (ry * c1);
+        XgStatus st = pathAppendVerb(p, XG_PATH_VERB_CUBIC);
+        if (st != XG_OK) {
+            return st;
+        }
+        st = pathAppendPoint(p, p1x, p1y);
+        if (st != XG_OK) {
+            return st;
+        }
+        st = pathAppendPoint(p, p2x, p2y);
+        if (st != XG_OK) {
+            return st;
+        }
+        st = pathAppendPoint(p, p3x, p3y);
+        if (st != XG_OK) {
+            return st;
+        }
+        p->cur = p->points[p->pointCount - 1u];
+        theta = theta1;
+    }
+    return XG_OK;
+}
+
 /// 把路径的当前子路径状态复位（Transform/Simplify 覆写目标路径后调用）。
 void pathResetContent(XgPath* p) {
     p->verbCount = 0;
@@ -481,91 +597,47 @@ XgStatus XgPath_AddArc(XgPath* path, float cx, float cy, float rx, float ry, flo
     if (!xgdraw::isFiniteF(startRad) || !xgdraw::isFiniteF(sweepRad)) {
         return XG_DRAW_DEGENERATE;
     }
+    /* 起点由绝对角决定；与当前点不重合时补隐式 LINE（历史语义，不变） */
+    return pathAppendArc(path, cx, cy, rx, ry, startRad, sweepRad, true, nullptr);
+}
 
-    const float kHalfPi = 1.5707963267948966f;
-    const float absSweep = fabsf(sweepRad);
-    uint32_t segCount = static_cast<uint32_t>(ceilf(absSweep / kHalfPi));
-    if (segCount == 0u) {
-        segCount = 1u;
+XgStatus XgPath_ArcTo(XgPath* path, float cx, float cy, float rx, float ry, float sweepRad) {
+    if (path == nullptr) {
+        return XG_BAD_PARAM;
     }
-    /* 限额前置：段数与点数上限先判，再动手追加 */
-    if (static_cast<uint64_t>(path->verbCount) + segCount > XG_PATH_MAX_SEGMENTS) {
-        return XG_RANGE;
-    }
-    if (static_cast<uint64_t>(path->pointCount) + static_cast<uint64_t>(segCount) * 3ull >
-        XG_PATH_MAX_POINTS) {
-        return XG_RANGE;
-    }
-
-    const float sx = cx + rx * cosf(startRad);
-    const float sy = cy + ry * sinf(startRad);
     if (!path->hasCurrent) {
-        XgStatus st = pathAppendVerb(path, XG_PATH_VERB_MOVE);
-        if (st != XG_OK) {
-            return st;
-        }
-        st = pathAppendPoint(path, sx, sy);
-        if (st != XG_OK) {
-            return st;
-        }
-        path->subpathStart = path->pointCount - 1u;
-        path->hasCurrent = true;
-        path->subpathClosed = false;
-    } else {
-        const float curX = xgdraw::fromFixed(path->cur.x);
-        const float curY = xgdraw::fromFixed(path->cur.y);
-        if (pointDistance(curX, curY, sx, sy) > 1e-6f) {
-            /* 弧起点与当前点不重合：补一条隐式 LINE，保证段间连续（与 SVG 的 A 一致） */
-            XgStatus st = pathAppendVerb(path, XG_PATH_VERB_LINE);
-            if (st != XG_OK) {
-                return st;
-            }
-            st = pathAppendPoint(path, sx, sy);
-            if (st != XG_OK) {
-                return st;
-            }
-            path->cur = path->points[path->pointCount - 1u];
-        }
+        /* 无当前点无从反算起始角（与 XgPath_LineTo 同一约定） */
+        return XG_DRAW_EMPTY_PATH;
+    }
+    if (!(rx > 0.0f) || !(ry > 0.0f)) {
+        return XG_DRAW_DEGENERATE;
+    }
+    if (sweepRad == 0.0f) {
+        /* 零扫掠：没有弧可加，不是错误（与 XgPath_AddArc 同约定） */
+        return XG_OK;
+    }
+    if (!xgdraw::isFiniteF(cx) || !xgdraw::isFiniteF(cy) || !xgdraw::isFiniteF(sweepRad)) {
+        return XG_DRAW_DEGENERATE;
     }
 
-    const float delta = sweepRad / static_cast<float>(segCount);
-    /* 三次贝塞尔逼近圆弧的系数：k = 4/3 · tan(Δθ/4) */
-    const float k = (4.0f / 3.0f) * tanf(delta * 0.25f);
-    float theta = startRad;
-    for (uint32_t i = 0; i < segCount; ++i) {
-        const float theta1 = theta + delta;
-        const float c0 = cosf(theta);
-        const float s0 = sinf(theta);
-        const float c1 = cosf(theta1);
-        const float s1 = sinf(theta1);
-        const float p0x = cx + rx * c0;
-        const float p0y = cy + ry * s0;
-        const float p3x = cx + rx * c1;
-        const float p3y = cy + ry * s1;
-        const float p1x = p0x + k * (-rx * s0);
-        const float p1y = p0y + k * (ry * c0);
-        const float p2x = p3x - k * (-rx * s1);
-        const float p2y = p3y - k * (ry * c1);
-        XgStatus st = pathAppendVerb(path, XG_PATH_VERB_CUBIC);
-        if (st != XG_OK) {
-            return st;
-        }
-        st = pathAppendPoint(path, p1x, p1y);
-        if (st != XG_OK) {
-            return st;
-        }
-        st = pathAppendPoint(path, p2x, p2y);
-        if (st != XG_OK) {
-            return st;
-        }
-        st = pathAppendPoint(path, p3x, p3y);
-        if (st != XG_OK) {
-            return st;
-        }
-        path->cur = path->points[path->pointCount - 1u];
-        theta = theta1;
+    const float curX = xgdraw::fromFixed(path->cur.x);
+    const float curY = xgdraw::fromFixed(path->cur.y);
+    /* 当前点必须落在椭圆上：按**归一化半径**判定，相对偏差 <= 1e-3
+     * （即到椭圆的相对距离 <= 半径量级的 0.1%）。NaN 比较为假 ⇒ 同样判退化。 */
+    const float u = (curX - cx) / rx;
+    const float v = (curY - cy) / ry;
+    const float rNorm = sqrtf(u * u + v * v);
+    if (!(fabsf(rNorm - 1.0f) <= 1e-3f)) {
+        return XG_DRAW_DEGENERATE;
     }
-    return XG_OK;
+    /* 起始角由当前点反算 */
+    const float startRad = atan2f(v, u);
+
+    /* 弧起点即当前点：不补隐式 LINE；曲线首点取当前点 ⇒ 与前一段逐点连续 */
+    XgPointF startPt;
+    startPt.x = curX;
+    startPt.y = curY;
+    return pathAppendArc(path, cx, cy, rx, ry, startRad, sweepRad, false, &startPt);
 }
 
 XgStatus XgPath_Close(XgPath* path) {
