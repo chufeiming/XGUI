@@ -25,10 +25,27 @@
 #      python3 tools/golden.py --record                  # 生成/更新基线
 #      python3 tools/golden.py --check                   # 门禁比对（判红）
 #      python3 tools/golden.py --report                  # 只报告，不判红
+#      python3 tools/golden.py --generate                # 只产出当前渲染（不比对）
 #      python3 tools/golden.py --check --baseline a.png --current b.png \
 #                            --tolerance gray-aa        # 单对文件模式
 #
-#  退出码：0 = 通过（或如实 SKIPPED）；1 = 判红；2 = 用法错误。
+#  **门禁自足（关键）**：比对之前必须先有"当前渲染"，否则门禁只是**登记在册的空洞**
+#  （"当前渲染缺失 ⇒ ERROR"）。因此清单的**第 5 列声明产出命令**（谁产出当前渲染），
+#  --check / --report / --record 会**先跑产出命令**再比对 ⇒ "改代码 → 出图 → 比基线"
+#  一条命令走完，不靠"人记得先跑渲染台"这种自觉。
+#  产出命令里的占位符：
+#      {current}   当前渲染的绝对路径
+#      {repo}      仓库根目录
+#      {bin_dir}   产出者二进制目录（env XGUI_GOLDEN_BIN_DIR，默认 <repo>/build）
+#      {bin:NAME}  产出者二进制 NAME 的绝对路径（在 bin_dir 下找；找不到再看一级子目录）
+#  ⚠ **产出命令失败 ⇒ 判红（ERROR），不得静默拿旧产物比对**：比对前先删掉上一轮的
+#    当前渲染，产出者不把文件写出来 ⇒ 门禁如实变红。
+#  ⚠ 产出命令**只在清单模式**下生效；单对文件模式（--baseline/--current）不产出。
+#  ⚠ --no-generate 可关掉产出步骤（**排查负例时必须用它**：否则产出者会把你手工
+#    改坏的当前渲染覆盖回去，门禁就永远绿了）。
+#
+#  退出码：0 = 通过（或如实 SKIPPED）；1 = 判红；2 = 用法错误；
+#          清单为空时返回 77（ctest 的 SKIP 码）⇒ 门禁显示 "Skipped"，**不是通过**。
 # =============================================================================
 """XGUI 黄金快照比对器。"""
 
@@ -36,8 +53,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import shlex
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from dataclasses import dataclass, field
@@ -48,6 +68,10 @@ DEFAULT_MANIFEST = os.path.join(REPO, "tests", "Golden", "manifest.txt")
 # （不同构建目录 / 不同机器的产物路径不同，清单里也可逐场景覆盖）。
 DEFAULT_CURRENT_DIR = os.environ.get(
     "XGUI_GOLDEN_CURRENT_DIR", os.path.join(REPO, "build", "golden"))
+# 产出者（producer）二进制目录：可用环境变量 XGUI_GOLDEN_BIN_DIR 覆盖。
+DEFAULT_BIN_DIR = os.environ.get("XGUI_GOLDEN_BIN_DIR", os.path.join(REPO, "build"))
+# 产出命令的超时（秒）：渲染台不该跑成"卡死"。
+GENERATE_TIMEOUT = 600
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 # 解码限额：与 ImageIO 的 kMaxImagePixels 同量级，防止"声明 1e9×1e9 的 PNG"
@@ -393,10 +417,11 @@ class Case:
     tier: str
     baseline: str
     current: str
+    command: str = ""      # 产出命令（可选）：谁产出"当前渲染"
 
 
 def parse_manifest(path: str) -> list[Case]:
-    """读场景清单（TSV：name / tier / baseline / current）。"""
+    """读场景清单（TSV：name / tier / baseline / current / command）。"""
     cases: list[Case] = []
     base_dir = os.path.dirname(os.path.abspath(path))
     with open(path, encoding="utf-8") as f:
@@ -420,8 +445,82 @@ def parse_manifest(path: str) -> list[Case]:
                 baseline = os.path.normpath(os.path.join(base_dir, baseline))
             if not os.path.isabs(current):
                 current = os.path.normpath(os.path.join(base_dir, current))
-            cases.append(Case(name, tier, baseline, current))
+            # 第 5 列：产出命令（谁产出"当前渲染"）；空 = 不产出（沿用已有产物）。
+            command = cols[4] if len(cols) > 4 else ""
+            cases.append(Case(name, tier, baseline, current, command))
     return cases
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 产出当前渲染（门禁自足）
+# ─────────────────────────────────────────────────────────────────────────────
+def resolve_producer(name: str) -> str:
+    """找产出者二进制：本目录优先，找不到再看一级子目录（备用构建树）。"""
+    cands = [name]
+    if os.name == "nt" and not os.path.splitext(name)[1]:
+        cands.append(name + ".exe")
+    for cand in cands:
+        direct = os.path.join(DEFAULT_BIN_DIR, cand)
+        if os.path.isfile(direct):
+            return direct
+    if os.path.isdir(DEFAULT_BIN_DIR):
+        for entry in sorted(os.listdir(DEFAULT_BIN_DIR)):
+            for cand in cands:
+                sub = os.path.join(DEFAULT_BIN_DIR, entry, cand)
+                if os.path.isfile(sub):
+                    return sub
+    # 找不到就返回"应该在那儿"的路径，让执行时报出明确的"文件不存在"。
+    return os.path.join(DEFAULT_BIN_DIR, cands[0])
+
+
+def expand_placeholders(text: str, current: str) -> str:
+    """展开产出命令里的占位符。"""
+    out = text.replace("{current}", current)
+    out = out.replace("{repo}", REPO)
+    out = out.replace("{bin_dir}", DEFAULT_BIN_DIR)
+    out = re.sub(r"\{bin:([A-Za-z0-9_.\-]+)\}",
+                 lambda m: resolve_producer(m.group(1)), out)
+    return out
+
+
+def generate_current(case: Case) -> tuple[bool, str]:
+    """产出"当前渲染"。返回 (是否成功, 说明)。
+
+    纪律：**先删旧产物再产出**——产出者失败时绝不能拿上一轮的陈旧文件去比对，
+    那等于"门禁拿旧答案交卷"。产出者不把文件写出来 ⇒ 失败 ⇒ 门禁判红。
+    """
+    if not case.command:
+        return (True, "场景未声明产出命令（沿用已有当前渲染）")
+    try:
+        if os.path.exists(case.current):
+            os.remove(case.current)
+    except OSError as exc:
+        return (False, f"清理旧当前渲染失败：{exc}")
+    cmdline = expand_placeholders(case.command, case.current)
+    try:
+        argv = shlex.split(cmdline)
+    except ValueError as exc:
+        return (False, f"产出命令解析失败：{exc}")
+    if not argv:
+        return (False, "产出命令为空")
+    try:
+        proc = subprocess.run(argv, cwd=REPO, capture_output=True, text=True,
+                              errors="replace", timeout=GENERATE_TIMEOUT)
+    except FileNotFoundError:
+        return (False, f"产出者不存在：{argv[0]}（构建树未就绪？）")
+    except subprocess.TimeoutExpired:
+        return (False, f"产出命令超时（>{GENERATE_TIMEOUT}s）：{cmdline}")
+    except OSError as exc:
+        return (False, f"产出命令执行失败：{exc}")
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-5:]
+        detail = " / ".join(tail)
+        return (False, f"产出命令返回 {proc.returncode}：{cmdline}"
+                       + (f"｜{detail}" if detail else ""))
+    if not os.path.exists(case.current):
+        return (False, f"产出命令成功但当前渲染仍不存在：{case.current}")
+    size = os.path.getsize(case.current)
+    return (True, f"已产出当前渲染：{case.current}（{size} 字节）")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -502,6 +601,11 @@ def main() -> int:
     ap.add_argument("--record", action="store_true", help="把当前渲染记为基线（字节级复制）")
     ap.add_argument("--check", action="store_true", help="与基线比对，判红返回非 0")
     ap.add_argument("--report", action="store_true", help="只报告差异统计，不判红")
+    ap.add_argument("--generate", action="store_true",
+                    help="只产出当前渲染（按清单第 5 列的产出命令），不比对")
+    ap.add_argument("--no-generate", action="store_true",
+                    help="不跑产出命令，直接比对已有的当前渲染"
+                         "（排查负例时必须用它：否则产出者会覆盖掉你手工改坏的产物）")
     ap.add_argument("--manifest", default=DEFAULT_MANIFEST, help="场景清单路径")
     ap.add_argument("--case", default=None, help="只跑清单里的某个场景")
     ap.add_argument("--baseline", default=None, help="单对模式：基线 PNG")
@@ -536,15 +640,17 @@ def main() -> int:
         return 0
 
     modes = [m for m, v in (("record", args.record), ("check", args.check),
-                            ("report", args.report)) if v]
+                            ("report", args.report), ("generate", args.generate)) if v]
     if len(modes) != 1:
-        ap.error("必须且只能指定一种模式：--record / --check / --report")
+        ap.error("必须且只能指定一种模式：--record / --check / --report / --generate")
     mode = modes[0]
 
     # ── 单对模式 ────────────────────────────────────────────────────────────
     if args.baseline or args.current:
         if not (args.baseline and args.current):
             ap.error("单对模式需要同时给 --baseline 与 --current")
+        if mode == "generate":
+            ap.error("单对模式没有产出命令：--generate 只能在清单模式下使用")
         tier_name = args.tolerance or "none"
         case = Case("adhoc", tier_name, os.path.abspath(args.baseline),
                     os.path.abspath(args.current))
@@ -581,14 +687,41 @@ def main() -> int:
         #   77 在 ctest 里显示为 "Skipped"，在 gates.py 里由调用方识别为 SKIPPED。
         return 77
 
-    n_pass = n_fail = n_skip = 0
+    n_pass = n_fail = n_skip = n_gen_fail = 0
     for case in cases:
-        try:
-            rep = run_case(case, mode, args.max_samples)
-        except OSError as exc:
-            # 任何 I/O 意外都必须**变成结论**，而不是抛栈（栈不是诊断，是噪音）。
+        # ── 产出当前渲染（门禁自足）：失败 ⇒ 判红，不进比对 ────────────────
+        # 产出命令失败 = 回归网没跑起来 ⇒ ERROR（判红），**不得**拿旧产物充数。
+        want_gen = (mode == "generate") or (not args.no_generate)
+        gen_error = ""
+        gen_msg = ""
+        if want_gen:
+            ok, msg = generate_current(case)
+            if ok:
+                gen_msg = msg
+            else:
+                gen_error = msg
+
+        if mode == "generate":
+            if gen_error:
+                n_gen_fail += 1
+                print(f"[golden] case={case.name}  tier={case.tier}  产出失败：{gen_error}")
+            else:
+                n_pass += 1
+                print(f"[golden] case={case.name}  tier={case.tier}  {gen_msg}")
+            continue
+
+        if gen_error:
             rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
-            rep.message = f"比对过程失败：{exc}"
+            rep.message = f"当前渲染产出失败：{gen_error}"
+        else:
+            if gen_msg:
+                print(f"[golden] {case.name}: {gen_msg}")
+            try:
+                rep = run_case(case, mode, args.max_samples)
+            except OSError as exc:
+                # 任何 I/O 意外都必须**变成结论**，而不是抛栈（栈不是诊断，是噪音）。
+                rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
+                rep.message = f"比对过程失败：{exc}"
         print(format_report(rep))
         verdict_line = report_verdict(rep)
         print(verdict_line)
@@ -598,6 +731,13 @@ def main() -> int:
             n_fail += 1
         else:
             n_pass += 1
+
+    if mode == "generate":
+        print(f"[golden] 汇总: 共 {len(cases)} 例，产出成功 {n_pass}，产出失败 {n_gen_fail}")
+        if n_gen_fail:
+            print(f"[golden] FAIL: {n_gen_fail} 个场景未能产出当前渲染", file=sys.stderr)
+            return 1
+        return 0
 
     print(f"[golden] 汇总: 共 {len(cases)} 例，通过 {n_pass}，判红 {n_fail}，跳过 {n_skip}")
     if n_skip:

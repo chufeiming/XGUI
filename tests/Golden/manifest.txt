@@ -1,8 +1,8 @@
 # XGUI 黄金快照场景清单
 #
-# 每一行一个场景，四列 **制表符分隔**：
+# 每一行一个场景，五列 **制表符分隔**：
 #
-#   name <TAB> tolerance <TAB> baseline <TAB> current
+#   name <TAB> tolerance <TAB> baseline <TAB> current <TAB> command
 #
 #   name        场景名（同时是默认文件名：<name>.png）
 #   tolerance   容差档位（**由场景显式声明，不得在比对时临时放宽**）：
@@ -13,13 +13,33 @@
 #   current     当前渲染 PNG 路径（相对本文件所在目录；"-" 或留空 =
 #               默认 <构建目录>/golden/<name>.png，亦可用环境变量
 #               XGUI_GOLDEN_CURRENT_DIR 覆盖默认构建目录）
+#   command     **产出命令**（可选）：谁产出"当前渲染"。留空 = 不产出，直接比对
+#               已有的当前渲染。
+#               比对之前会**先跑这条命令**（--check / --report / --record 都跑），
+#               于是门禁**自足**：不必人工记得"先跑渲染台再跑门禁"。
+#               可用占位符：
+#                   {current}   当前渲染的绝对路径
+#                   {repo}      仓库根目录
+#                   {bin_dir}   产出者二进制目录（env XGUI_GOLDEN_BIN_DIR，
+#                               默认 <repo>/build）
+#                   {bin:NAME}  产出者二进制 NAME 的绝对路径（在 bin_dir 下找；
+#                               找不到再看一级子目录，如 build/r2style/）
+#               ⚠ 产出命令失败 ⇒ 门禁**判红**（ERROR）：比对前会先删掉上一轮的
+#                 当前渲染，绝不拿陈旧产物充数。
 #
 # ⚠ **基线变更须走 snapshot-accept 标签**（16 篇 §2）：基线是"当前正确行为"的
 #   记录，随手更新基线等于把回归变成"符合新基线"。审查者必须能看出基线差异是
 #   **预期改进**还是**意外退化**。
 #
-# ⚠ 当前清单为空：离屏表面（L1）与绘制实现（L2/L4）尚未落地，**没有产出者**，
-#   因此没有基线。此时门禁如实报 SKIPPED（"基线尚未生成"），**不得**报通过。
-#   产出者落地后，在下表逐场景登记（清单里登记的场景 = 必须有基线）。
+# ⚠ **基线必须入库**：基线 PNG 随仓库走（走 Git LFS，见 .gitattributes），
+#   否则换台机器就没有基线可比 ⇒ 门禁退化成"跑不了"的空洞（77 = Skipped）。
 #
-# name	tolerance	baseline	current
+# name	tolerance	baseline	current	command
+#
+# drawbench：离屏渲染一致性台（tools/drawbench）产出的 720×460 场景
+#   （渐变面板 + 圆角卡片 + 半透明叠色 + 正圆 + 闭合描边三角）。
+#   容差取**最严的 none(±0)**：渲染是确定性的（07 篇 §2.3，同一输入两次光栅
+#   产出逐位相同），实测两次运行 PNG 的 md5 完全一致 ⇒ 逐位相同即可判绿，
+#   不需要也不允许放宽档位。
+#   基线 = 引擎自己的 ImageIO 产物（--record 字节级复制，不重新编码）。
+drawbench	none	-	-	{bin:xgui_bench_draw} {current}
