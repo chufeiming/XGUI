@@ -1,0 +1,157 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Surface.h
+ *  模块:   platform（L1 平台抽象） / surface（绘制表面、交换链与呈现）
+ *  职责:   绘制表面的创建、呈现与失效查询
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **表面是"绘制目标"不是"窗口"**：离屏渲染、离屏拾取、渲染缩略图都需要
+ *      表面但不需要窗口。二者是一对多关系（一个窗口可有前后台两个表面），
+ *      故 Surface 与 Window 是**两个独立抽象**（04 篇 §2.1 R3/R5）。
+ *
+ *      **表面的尺寸是物理像素**：表面对应后备缓冲，是 GPU 的事实；逻辑像素
+ *      只存在于坐标与布局。混淆二者是 HiDPI 路径最常见的错源（04 篇 §6.1）。
+ *
+ *      **VSync 缺失时必须降级为立即返回，绝不阻塞**：无 VSync 能力的平台
+ *      （部分 X11 驱动、部分 Wayland compositor）上阻塞等待会直接卡死 UI
+ *      线程。降级不是错误，但对上层须可见（能力位 XG_PLATFORM_CAP_SURFACE_VSYNC）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle
+ *  导出:   XgSurfaceDesc、XgSurfaceFormat、XgSurfaceUsage、XG_SURFACE_FORMAT_*、
+ *          XG_SURFACE_USAGE_*、XG_SURFACE_PRESENT_*、XgSurface_Create/Destroy/
+ *          AskFormat/AskNativeHandle/Present/AskLost
+ *  不变量: 表面尺寸（物理像素）> 0；Present 失败不改变表面有效状态；
+ *          同一表面不得并发 Present
+ *  线程:   ctx-confined（表面属其创建线程；呈现为同线程同步操作）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *============================================================================*/
+#ifndef XGUI_PLATFORM_SURFACE_H
+#define XGUI_PLATFORM_SURFACE_H
+
+#include <stdint.h>
+
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ── 表面格式位（值即 ABI，只追加不复用） ──────────────────────────────── */
+#define XG_SURFACE_FORMAT_R8G8B8A8     0x0001u  ///< 8 位无符号 RGBA
+#define XG_SURFACE_FORMAT_B8G8R8A8     0x0002u  ///< 8 位无符号 BGRA
+#define XG_SURFACE_FORMAT_R16G16B16A16 0x0004u  ///< 16 位/通道 RGBA
+#define XG_SURFACE_FORMAT_SRGB         0x0008u  ///< sRGB 色彩空间
+#define XG_SURFACE_FORMAT_DEPTH24      0x0010u  ///< 24 位深度缓冲
+#define XG_SURFACE_FORMAT_STENCIL8     0x0020u  ///< 8 位模板缓冲
+#define XG_SURFACE_FORMAT_MSAA4        0x0040u  ///< 4× 多重采样抗锯齿
+
+/* ── 表面用途位（值即 ABI，只追加不复用） ──────────────────────────────── */
+#define XG_SURFACE_USAGE_RENDER     0x0001u  ///< 作为渲染目标
+#define XG_SURFACE_USAGE_PRESENT    0x0002u  ///< 可呈现到屏幕
+#define XG_SURFACE_USAGE_READBACK   0x0004u  ///< 可回读像素
+#define XG_SURFACE_USAGE_WINDOW     0x0008u  ///< 绑定到窗口（窗口表面）
+
+/* ── 呈现标志位（可组合；与"呈现模式"枚举互为不同概念） ───────────────── */
+#define XG_SURFACE_PRESENT_VSYNC   0x00000001u  ///< 等待下一次垂直同步
+#define XG_SURFACE_PRESENT_DISCARD 0x00000002u  ///< 丢弃本帧内容（省带宽）
+#define XG_SURFACE_PRESENT_RECT    0x00000004u  ///< 只呈现指定区域
+
+/// 表面描述（版本化：structSize 打头）
+typedef struct XgSurfaceDesc {
+    int32_t  structSize;   ///< **必须** = sizeof(XgSurfaceDesc)（向前兼容守卫）
+    uint32_t width;        ///< 宽（**物理像素**，对应后备缓冲）
+    uint32_t height;       ///< 高（**物理像素**，对应后备缓冲）
+    uint32_t format;       ///< 格式位（XG_SURFACE_FORMAT_*）
+    uint32_t usage;        ///< 用途位（XG_SURFACE_USAGE_*）
+    uint8_t  isWindow;     ///< 1 = 窗口表面；0 = 离屏表面
+    uint8_t  _pad[3];      ///< 显式填充（保持 8 字节对齐）
+} XgSurfaceDesc;
+
+/**
+ * @brief 创建绘制表面。[STABLE]
+ * @param[in]  desc 表面描述（不可空；structSize 必须为 sizeof(XgSurfaceDesc)）。
+ * @param[out] out  新建表面句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM            desc 或 out 为空，或 structSize 不匹配。
+ * @retval XG_RANGE                width/height 为 0。
+ * @retval XG_UNSUPPORTED          请求的格式/用途当前平台不支持（MILD 级）。
+ * @retval XG_PLATFORM_NO_SURFACE  后端无法创建表面。
+ * @retval XG_PLATFORM_WINDOW_CREATE_FAIL 绑定窗口失败（isWindow=1 时）。
+ * @note 尺寸是**物理像素**；逻辑尺寸须由调用方按 scaleFactor 换算。
+ * @warning 表面属创建它的线程；跨线程使用返回 XG_WRONG_THREAD。
+ * @see XgSurface_Destroy()
+ */
+XgStatus XgSurface_Create(const XgSurfaceDesc* desc, XgHandle* out);
+
+/**
+ * @brief 销毁绘制表面。[STABLE]
+ * @param[in] surface 表面句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_IN_USE       表面正在被呈现或仍被窗口绑定。
+ * @note 销毁后句柄立即失效；同一表面的原生句柄指针不可再访问。
+ * @warning 表面属创建它的线程；跨线程使用返回 XG_WRONG_THREAD。
+ * @see XgSurface_Create()
+ */
+XgStatus XgSurface_Destroy(XgHandle surface);
+
+/**
+ * @brief 查询表面实际格式。[STABLE]
+ * @param[in]  surface 表面句柄。
+ * @param[out] format  实际格式位（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    format 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @note 后端可能不满足请求的全部格式位；此处返回**实际**格式，调用方据此判定。
+ */
+XgStatus XgSurface_AskFormat(XgHandle surface, uint32_t* format);
+
+/**
+ * @brief 查询表面原生句柄。[STABLE]
+ * @param[in]  surface 表面句柄。
+ * @param[out] out     原生句柄指针（**borrowed**；失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM            out 为空。
+ * @retval XG_STALE_HANDLE         句柄悬空（世代号不匹配）。
+ * @retval XG_PLATFORM_NO_SURFACE  当前平台不暴露原生句柄。
+ * @note 所有权为 **borrowed**：随表面失效，**禁止释放**；仅供后端互操作使用。
+ */
+XgStatus XgSurface_AskNativeHandle(XgHandle surface, const void** out);
+
+/**
+ * @brief 呈现表面内容。[STABLE]
+ * @param[in] surface 表面句柄。
+ * @param[in] flags   呈现标志（XG_SURFACE_PRESENT_*，可组合）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM             surface 为空句柄。
+ * @retval XG_STALE_HANDLE          句柄悬空（世代号不匹配）。
+ * @retval XG_PLATFORM_NO_SURFACE   交换链已失效（设备重置/窗口丢失）。
+ * @retval XG_RENDER_PRESENT_FAIL   后端呈现失败。
+ * @note 无 VSync 能力时，VSYNC 标志**降级为立即返回**（绝不阻塞 UI 线程）。
+ * @warning 同一表面不得并发 Present；跨线程使用返回 XG_WRONG_THREAD。
+ * @see XgSurface_AskLost()
+ */
+XgStatus XgSurface_Present(XgHandle surface, uint32_t flags);
+
+/**
+ * @brief 查询表面是否已失效。[STABLE]
+ * @param[in]  surface 表面句柄。
+ * @param[out] lost    是否失效（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    lost 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @note 两种成因需区分：**窗口丢失**（表面随窗口消失，须销毁窗口）与
+ *       **设备/交换链重建**（表面句柄仍有效但后备缓冲失效，须重建表面）。
+ */
+XgStatus XgSurface_AskLost(XgHandle surface, bool* lost);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_PLATFORM_SURFACE_H */

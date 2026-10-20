@@ -156,7 +156,17 @@ def main() -> int:
 
     # 值一致性
     for name, places in sorted(all_defs.items()):
-        vals = {v for _f, v in places if v is not None}
+        # ⚠ **必须按数值比较，不能按字面串比较**：设计篇常写 `0x0010`，
+        #   公共头常写 `0x00000010`——**同一个值**，字面不同。字面比较会把
+        #   "同一枚举值的不同书写格式"误判为冲突，淹没真冲突。
+        vals = set()
+        for _f, v in places:
+            if v is None:
+                continue
+            try:
+                vals.add(int(v, 0))
+            except ValueError:
+                vals.add(v)
         if len(vals) > 1:
             detail = ", ".join(f"{f}={v}" for f, v in places if v is not None)
             conflicts.append(f"{name}: 多处定义且数值不同（{detail}）")

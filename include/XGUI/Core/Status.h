@@ -100,7 +100,11 @@ typedef enum XgSeverity {
 #define XG_BUSY                  XG_MAKE_STATUS(XG_SEG_CORE, 17) ///< 暂时不可用，请重试
 
 /// 成功判定宏：低 16 位为 0 即视为成功路径
-/// （mild 降级仍算成功，是否接受由调用方依 XgStatus_Severity 决定）
+/// ⚠ **MILD 级不算成功**：`XG_NOT_IMPLEMENTED` / `XG_UNSUPPORTED` 的段内序号
+///   非 0，故 `XG_SUCCEEDED` 对它们返回 false。这是对的——MILD 的语义是
+///   "**能力缺失**，调用方应跳过该路径"，而不是"这次调用成功了"。
+///   把 MILD 当成功会让调用方以为功能可用，从而走进一条必然失败的路径。
+///   要区分"成功但降级"与"能力缺失"，用 `XgStatus_Severity`。
 #define XG_SUCCEEDED(st) (((st) & 0xFFFF) == 0)
 
 /* ───────────────────────────────────────────────────────────────────────────

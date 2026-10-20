@@ -1,0 +1,175 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Layout.h
+ *  模块:   layout（L6 布局） / layout（两阶段协议、布局对象与脏标记）
+ *  职责:   Measure/Arrange 两阶段协议的公开入口、布局对象与子树级失效接口
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **Measure 与 Arrange 拆成两阶段，是本引擎最关键的结构性决定**
+ *      （08 篇 §2）：Measure 回答"在给定可用空间下我想要多大"，Arrange 回答
+ *      "拿到最终矩形后把子树摆进去"。GTK4 的 `size_allocate()` 把两件事合在
+ *      一起，导致**测量结果无法缓存**——每次分配都要重算。拆开后，Measure
+ *      可按 (控件句柄, 可用宽, 可用高, 模式, 度量版本号) 缓存（08 篇 §6.1），
+ *      改一个叶子的文本只需重测该叶子到根的路径。
+ *
+ *      **失效是子树级的，不做细粒度部分重测**（08 篇 §6.2）：细粒度部分重测
+ *      （如"只重算这一个子行的宽度"）在 CSS Grid 里是真实优化，但复杂度极高。
+ *      本引擎采用**正确的粗粒度**——在典型 UI 规模下足够，且实现简单 ⇒ 更少
+ *      bug。若性能实测表明它成为瓶颈（13 篇 `bench_layout` 套件），再引入
+ *      细粒度失效。**先测量再优化**是 13 篇 §6 的纪律。
+ *
+ *      **深度上限是硬约束**（08 篇 §9）：布局树深度由用户数据决定，递归遍历
+ *      会爆栈。求解与遍历一律显式栈，超限返回 `XG_LAYOUT_DEPTH_LIMIT`，
+ *      **不静默截断**。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、draw/rect（仅允许向下依赖）
+ *  导出:   XgMeasureMode、XgMeasureResult、XgLayoutStats、XgLayout_*、
+ *          XG_LAYOUT_DEPTH_MAX
+ *  不变量: 同一控件的 Measure 缓存键含度量版本号，版本号递增即缓存失效；
+ *          XgLayout_Invalidate 只影响该控件到根的路径，不影响兄弟子树
+ *  线程:   thread-affine（布局对象绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *============================================================================*/
+#ifndef XGUI_LAYOUT_LAYOUT_H
+#define XGUI_LAYOUT_LAYOUT_H
+
+#include <stdint.h>
+
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+#include "XGUI/Draw/Rect.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 布局树最大深度（显式栈容量上限；超出即拒绝求解）[STABLE]
+#define XG_LAYOUT_DEPTH_MAX 1000
+
+/// 度量模式（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgMeasureMode {
+    XG_MEASURE_PREFERRED = 0,  ///< 首选尺寸（默认）
+    XG_MEASURE_MINIMUM   = 1   ///< 最小尺寸（不可再压缩的下界）
+} XgMeasureMode;
+
+/// 度量结果（Measure 的输出）[STABLE]
+typedef struct XgMeasureResult {
+    float width;    ///< 宽度（逻辑像素；widget 单位）
+    float height;   ///< 高度（逻辑像素；widget 单位）
+    float baseline; ///< 基线（相对内容顶边；-1 表示无基线）
+} XgMeasureResult;
+
+/// 布局器统计（可观测性）[STABLE]
+typedef struct XgLayoutStats {
+    int64_t measureCount;   ///< 累计 Measure 调用次数
+    int64_t arrangeCount;   ///< 累计 Arrange 调用次数
+    int64_t cacheHitCount;  ///< Measure 缓存命中次数
+    int64_t solveCount;     ///< 累计约束求解次数
+    int64_t invalidatedCount;///< 累计失效标记次数
+    int64_t unsatisfiedCount;///< 求解后仍未满足的软约束数
+} XgLayoutStats;
+
+/**
+ * @brief 测量控件在给定可用空间下的期望尺寸。[STABLE]
+ * @param[in]  layout     布局对象句柄。
+ * @param[in]  widget     被测量的控件句柄。
+ * @param[in]  availWidth 可用宽度（逻辑像素；负值表示无界）。
+ * @param[in]  availHeight 可用高度（逻辑像素；负值表示无界）。
+ * @param[in]  mode       度量模式（首选 / 最小）。
+ * @param[out] out        度量结果（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM     out 为空，或 widget/layout 无效。
+ * @retval XG_STALE_HANDLE   句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD   对象不属于当前线程。
+ * @retval XG_LAYOUT_DEPTH_LIMIT 布局树深度超出限额。
+ * @note 结果按 (控件, 可用宽高, 模式, 度量版本号) 缓存（08 篇 §6.1）。
+ * @warning 调用方不得在测量过程中修改被测控件的度量相关属性。
+ * @see XgLayout_Arrange()
+ */
+XgStatus XgLayout_Measure(XgLayout layout, XgHandle widget,
+                          float availWidth, float availHeight,
+                          XgMeasureMode mode, XgMeasureResult* out);
+
+/**
+ * @brief 把控件子树布置到给定的最终矩形。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @param[in] widget 被布置的控件句柄。
+ * @param[in] rect   最终矩形（用户坐标；尺寸恒非负）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget/layout 无效或 rect 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_LAYOUT_CYCLE 约束图存在环。
+ * @retval XG_LAYOUT_INFEASIBLE 硬约束互斥，无法满足。
+ * @note Arrange **不缓存**（08 篇 §6.3）但**无分配**——只写子控件的矩形字段。
+ * @warning 矩形使用父容器的坐标系；跨坐标系换算由调用方负责。
+ * @see XgLayout_Measure()
+ */
+XgStatus XgLayout_Arrange(XgLayout layout, XgHandle widget, const XgRectF* rect);
+
+/**
+ * @brief 标记控件及其到根的路径为脏（子树级失效）。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @param[in] widget 内容或几何发生变化的控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget/layout 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 失效**沿父链向上传播**（08 篇 §6.2）：祖先的尺寸可能依赖该控件。
+ * @warning 本接口**不触发立即求解**；求解在下一帧的布局阶段统一进行。
+ * @see XgLayout_Solve()
+ */
+XgStatus XgLayout_Invalidate(XgLayout layout, XgHandle widget);
+
+/**
+ * @brief 求解指定容器的约束子图并布置其子节点。[STABLE]
+ * @param[in]  layout   布局对象句柄。
+ * @param[in]  container 容器控件句柄。
+ * @param[out] outUnsatisfied 未满足的软约束数量（可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   container/layout 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_LAYOUT_CYCLE 约束图存在环（诊断中给出环上的控件路径）。
+ * @retval XG_LAYOUT_INFEASIBLE 硬约束互斥。
+ * @note 求解算法为"拓扑排序 + 传播 + 自由度填充"（08 篇 §3.4），**非通用 LP**——
+ *       传播法给出**具体哪个约束被放弃**，可解释性是可诊断性的前提。
+ * @see XgLayout_Invalidate()
+ */
+XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatisfied);
+
+/**
+ * @brief 取布局器统计信息。[STABLE]
+ * @param[out] out 统计快照（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @note 纯查询，无副作用；用于 13 篇基准与诊断。
+ * @see XgLayoutStats
+ */
+XgStatus XgLayout_AskStats(XgLayout layout, XgLayoutStats* out);
+
+/**
+ * @brief 导出布局树与约束图的可读转储（调试用）。[STABLE]
+ * @param[in]  layout   布局对象句柄。
+ * @param[in]  container 容器控件句柄。
+ * @param[out] buf      接收转储文本的缓冲区（可空，仅查询长度）。
+ * @param[in]  cap      缓冲区容量（字节）。
+ * @param[out] outBytes 所需字节数（不含结尾 NUL）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM layout/container 无效。
+ * @retval XG_OVERFLOW  容量不足（**已写入需求数**；buffer 内容不可依赖）。
+ * @note 转储为 UTF-8 文本，用于排障与自动化差分测试。
+ * @see XgLayout_Solve()
+ */
+XgStatus XgLayout_Dump(XgLayout layout, XgHandle container,
+                        char* buf, int32_t cap, int32_t* outBytes);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_LAYOUT_LAYOUT_H */

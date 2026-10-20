@@ -60,7 +60,10 @@ public:
     [[nodiscard]] constexpr bool failed() const noexcept { return !ok(); }
 
     /// 是否为致命错误（内核状态不可信，须回滚）。
-    [[nodiscard]] constexpr bool fatal() const noexcept {
+    /// ⚠ **不是 constexpr**：严重级判定走 `XgStatus_Severity` 的查表实现
+    ///   （src/Core/Status.cpp），编译期不可求值。曾经的 `constexpr` 声明
+    ///   只在**本头被独立编译**时才暴露（公共头自足性门禁抓到）。
+    [[nodiscard]] bool fatal() const noexcept {
         return XgStatus_Severity(code_) == XG_SEV_FATAL;
     }
 
@@ -95,7 +98,9 @@ public:
     [[nodiscard]] constexpr XgHandle value() const noexcept { return h_; }
 
     /// 是否为空句柄。
-    [[nodiscard]] constexpr bool isNull() const noexcept { return XgHandle_IsNull(h_); }
+    /// ⚠ 直接比较而非调用 `XgHandle_IsNull`：C 函数不是 constexpr，
+    ///   在 constexpr 上下文里调用它是非法的。位比较是等价的纯运算。
+    [[nodiscard]] constexpr bool isNull() const noexcept { return h_ == XG_HANDLE_NULL; }
 
     /// 显式转 bool（刻意 explicit：避免 `if (h)` 这类含混写法）。
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return !isNull(); }

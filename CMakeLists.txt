@@ -164,6 +164,58 @@ if(TARGET xgui_core)
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 公共头自足性检查（Header Self-Containment）
+#
+#  为**每个**公共头生成一个只 include 该头的 .cpp 并单独编译。
+#  理由：缺 include 的头在"被别人先 include"时能蒙混过关，只在**自己被
+#  第一个 include** 时才暴露——而那个报错点离错误现场很远。
+#  工业级 C 库的硬要求：每个头能独立编译。
+#
+#  这条检查抓到过真实缺陷：Shell/Notify.h 用了 XgApplication 却没 include
+#  Application.h；Shell/Tray.h 用了 XgMenu 却没 include Menu.h。
+#  （lint 查不出——它不做语义分析；只有编译器能。）
+# ─────────────────────────────────────────────────────────────────────────────
+file(GLOB_RECURSE XGUI_PUBLIC_HEADERS
+     "${XGUI_INCLUDE_DIR}/XGUI/*.h" "${XGUI_INCLUDE_DIR}/XGUI/*.hpp")
+if(XGUI_PUBLIC_HEADERS)
+    set(XGUI_SELFTEST_SRCS "")
+    set(_self_idx 0)
+    foreach(hdr IN LISTS XGUI_PUBLIC_HEADERS)
+        set(_gen "${CMAKE_CURRENT_BINARY_DIR}/selftest/header_${_self_idx}.cpp")
+        file(WRITE "${_gen}"
+             "/* 自动生成：公共头自足性检查（每头一个 TU） */\n"
+             "#include \"${hdr}\"\n"
+             "int xgui_header_selftest_${_self_idx}(void) { return 0; }\n")
+        list(APPEND XGUI_SELFTEST_SRCS "${_gen}")
+        math(EXPR _self_idx "${_self_idx}+1")
+    endforeach()
+    add_library(xgui_header_selftest OBJECT ${XGUI_SELFTEST_SRCS})
+    target_link_libraries(xgui_header_selftest PRIVATE xgui_flags)
+    message(STATUS "XGUI: 公共头自足性检查覆盖 ${_self_idx} 个头")
+    # 作为 ctest 条目：编译期失败即门禁失败
+    add_test(NAME xgui_header_selftest
+             COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}"
+                     --target xgui_header_selftest --config $<CONFIG>)
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 骨架期桩实现（由 tools/gen_stubs.py 自动生成）
+#
+#  公共头先冻结、实现按批次推进 ⇒ 冻结与实现之间必然有"已声明未实现"的
+#  窗口期。按 18 篇纪律，这段窗口期里的函数**必须有符号**且返回
+#  XG_NOT_IMPLEMENTED（MILD），否则它们就是"幽灵 API"（门禁 G-幽灵 判红），
+#  且"返回 OK"的假实现会制造"编译过、行为错"的假绿灯。
+#
+#  真实实现落地后重新运行 `python3 tools/gen_stubs.py` 即可自动摘掉对应桩。
+# ─────────────────────────────────────────────────────────────────────────────
+file(GLOB XGUI_STUB_SRCS "${XGUI_SRC_DIR}/Stubs/*.cpp")
+if(XGUI_STUB_SRCS)
+    add_library(xgui_stubs STATIC ${XGUI_STUB_SRCS})
+    target_link_libraries(xgui_stubs PUBLIC xgui_flags)
+    target_include_directories(xgui_stubs PRIVATE "${XGUI_SRC_DIR}")
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 测试
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_TESTS AND EXISTS "${XGUI_TESTS_DIR}/CMakeLists.txt")

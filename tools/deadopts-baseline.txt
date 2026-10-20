@@ -1,0 +1,9 @@
+# XGUI 死选项基线：骨架期已声明未读取的存量登记。
+# 新增项（不在本表内）即为门禁判红对象。
+# 格式：<结构体>.<字段>
+XgStrokeOpts.cap
+XgStrokeOpts.flags
+XgStrokeOpts.join
+XgStrokeOpts.miterLimit
+XgStrokeOpts.structSize
+XgStrokeOpts.widthMode

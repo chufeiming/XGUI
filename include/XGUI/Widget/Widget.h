@@ -1,0 +1,386 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Widget.h
+ *  模块:   widget（L7 控件与样式） / widget（控件对象模型、生命周期与绘制契约）
+ *  职责:   控件种类、生命周期状态、绘制契约与控件树的公开接口
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **控件、绘制项、视图三类对象职责分离**（09 篇 §2.1）：`XgWidget` 是
+ *      **交互与语义的载体**（可交互、可聚焦、进入 a11y 树）；`XgItem` 是
+ *      **纯绘制节点**（无交互、无焦点、默认不进 a11y 树）；`XgView` 是
+ *      **虚拟化数据视图**。分离的意义在于：GTK4 里画一条分隔线也必须造一个
+ *      `GtkWidget`，它自动进入无障碍树、自动参与焦点遍历——**纯装饰被迫承担
+ *      交互语义**。本引擎用 `XgItem` 明确表达"这只是一块像素"，让 a11y
+ *      门禁的判定面从"全部绘制节点"缩到"交互节点"，**门禁成本降一个量级**。
+ *
+ *      **生命周期是显式的状态机**（09 篇 §2.4）：CREATED → ATTACHED →
+ *      MEASURED → ARRANGED → RENDERED，销毁走 DEFERRED_DELETE → DESTROYED。
+ *      状态存在的意义不是好看，而是让**每种状态的不变量可被断言**。
+ *
+ *      **删除是两段式的**（09 篇 §2.5）：**立即摘除**（从父链/焦点链/指针
+ *      捕获/a11y 树摘除，用户看不到已删控件）+ **延迟释放**（在派发栈为空
+ *      且不在绘制回调内的安全点真正释放）。Qt 的 `deleteLater` 全程延迟，
+ *      删除后控件仍参与布局与绘制，表现为"点删除但按钮还闪一下"。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/class、draw/rect、layout/layout、
+ *          widget/style、widget/a11y（仅允许向下依赖）
+ *  导出:   XgWidgetKind、XgWidgetState、XgPaintCtx、XgWidgetPaintFn、
+ *          XgWidgetMeasureFn、XgWidgetArrangeFn、XgWidgetHitFn、XgWidgetHooks、
+ *          XgWidgetStats、XgWidget_*
+ *  不变量: 控件至多一个父；父链无环（深度 <= XG_WIDGET_TREE_DEPTH_MAX）；
+ *          DEFERRED_DELETE 态的控件已不在焦点链/指针捕获/a11y 树中
+ *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *============================================================================*/
+#ifndef XGUI_WIDGET_WIDGET_H
+#define XGUI_WIDGET_WIDGET_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "XGUI/Core/Class.h"
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+#include "XGUI/Draw/Rect.h"
+#include "XGUI/Layout/Layout.h"
+#include "XGUI/Widget/A11y.h"
+#include "XGUI/Widget/Style.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 控件树遍历最大深度（显式栈容量上限）[STABLE]
+#define XG_WIDGET_TREE_DEPTH_MAX 1000
+
+/// 控件种类（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgWidgetKind {
+    XG_WIDGET_KIND_NONE   = 0,  ///< 未指定（不是任何 XgClass 的值）
+    XG_WIDGET_KIND_CUSTOM = 1,  ///< 上层自定义控件
+    XG_WIDGET_KIND_LABEL  = 2,  ///< 文本标签
+    XG_WIDGET_KIND_BUTTON = 3,  ///< 按钮
+    XG_WIDGET_KIND_EDIT   = 4,  ///< 多行文本编辑
+    XG_WIDGET_KIND_IMAGE  = 5,  ///< 静态图像
+    XG_WIDGET_KIND_PANEL  = 6,  ///< 容器：只做布局，不产生交互事件
+    XG_WIDGET_KIND_SCROLL = 7,  ///< 滚动容器
+    XG_WIDGET_KIND_SLIDER = 8,  ///< 滑块
+    XG_WIDGET_KIND_TOGGLE = 9,  ///< 开关/复选/单选
+    XG_WIDGET_KIND_TEXT   = 10, ///< 单行文本输入
+    XG_WIDGET_KIND_VIEW   = 11, ///< 虚拟化数据视图
+    XG_WIDGET_KIND_IMMUTABLE = 12 ///< 种类不可更改（锁定后的控件）
+} XgWidgetKind;
+
+/// 控件生命周期状态（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgWidgetState {
+    XG_WIDGET_STATE_CREATED         = 0,  ///< 已创建未挂载：无父、无尺寸、未参与任何遍历
+    XG_WIDGET_STATE_ATTACHED        = 1,  ///< 已挂载：在树上，参与布局/命中/焦点链/a11y 树
+    XG_WIDGET_STATE_MEASURED        = 2,  ///< 已测量：产出 min/natural 尺寸
+    XG_WIDGET_STATE_ARRANGED        = 3,  ///< 已分配几何：bounds 有效且非负
+    XG_WIDGET_STATE_RENDERED        = 4,  ///< 已向渲染层提交过绘制内容
+    XG_WIDGET_STATE_DEFERRED_DELETE = 5,  ///< 已摘除待释放：已离开焦点链/捕获/a11y 树
+    XG_WIDGET_STATE_DESTROYED       = 6   ///< 终态：槽位已释放
+} XgWidgetState;
+
+/// 绘制上下文（绘制回调的只读视图 + 追加能力）[STABLE]
+typedef struct XgPaintCtx {
+    int32_t        structSize;  ///< 结构大小（向前兼容守卫）
+    void*          cmdSink;     ///< L4 绘制命令接收器（不透明句柄；类型由 07 篇收敛）
+    const XgRectF* clip;        ///< 当前裁剪矩形（逻辑像素；借用视图）
+    const XgStyleTable* style;  ///< 本控件编译后的样式属性表（借用视图）
+    float          scale;       ///< 设备缩放（分数缩放时非整数）
+    float          deviceScale; ///< 设备像素缩放（供像素对齐用）
+} XgPaintCtx;
+
+/**
+ * @brief 控件绘制回调类型。[STABLE]
+ * @param[in]  w    被绘制的控件句柄。
+ * @param[out] ctx  绘制上下文（只读视图 + 追加能力）。
+ * @param[in]  user 注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_WIDGET_STATE_MUTATED 绘制回调内尝试修改状态（修改未生效）。
+ * @note 回调在渲染层的绘制阶段被调用；它**不得**修改控件状态。
+ * @see XgWidget_SetPaintHandler()
+ */
+typedef XgStatus (*XgWidgetPaintFn)(XgWidget w, XgPaintCtx* ctx, void* user);
+
+/**
+ * @brief 控件测量回调类型。[STABLE]
+ * @param[in]  w            被测量的控件句柄。
+ * @param[in]  availWidth   可用宽度（逻辑像素；负值表示无界）。
+ * @param[in]  availHeight  可用高度（逻辑像素；负值表示无界）。
+ * @param[in]  mode         度量模式（首选 / 最小）。
+ * @param[out] out          度量结果（失败时不写）。
+ * @param[in]  user         注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @note 回调在布局的 Measure 阶段被调用；它**不得**修改控件状态。
+ * @see XgWidget_SetHooks()
+ */
+typedef XgStatus (*XgWidgetMeasureFn)(XgWidget w, float availWidth, float availHeight,
+                                       XgMeasureMode mode, XgMeasureResult* out,
+                                       void* user);
+
+/**
+ * @brief 控件布置回调类型。[STABLE]
+ * @param[in] w    被布置的控件句柄。
+ * @param[in] rect 最终矩形（父坐标系）。
+ * @param[in] user 注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM rect 为空。
+ * @note 回调在布局的 Arrange 阶段被调用；它**不得**修改控件状态。
+ * @see XgWidget_SetHooks()
+ */
+typedef XgStatus (*XgWidgetArrangeFn)(XgWidget w, const XgRectF* rect, void* user);
+
+/**
+ * @brief 控件命中测试回调类型。[STABLE]
+ * @param[in]  w    被命中的控件句柄。
+ * @param[in]  x    命中点 X（控件局部坐标，逻辑像素）。
+ * @param[in]  y    命中点 Y（控件局部坐标，逻辑像素）。
+ * @param[in]  user 注册时传入的用户数据。
+ * @return true 表示命中。
+ * @note 未注册命中回调时使用矩形命中（边界按闭区间处理）。
+ * @see XgWidget_SetHooks()
+ */
+typedef bool (*XgWidgetHitFn)(XgWidget w, float x, float y, void* user);
+
+/// 控件钩子表（子类化扩展点；字段只追加）[STABLE]
+typedef struct XgWidgetHooks {
+    int32_t           structSize;   ///< 结构大小（向前兼容守卫）
+    XgWidgetPaintFn   paint;        ///< 绘制回调（可空 ⇒ 用 kind 默认实现）
+    XgWidgetMeasureFn measure;      ///< 测量回调（可空 ⇒ 用 kind 默认实现）
+    XgWidgetArrangeFn arrange;      ///< 布置回调（可空 ⇒ 用 kind 默认实现）
+    XgWidgetHitFn     hitTest;      ///< 命中回调（可空 ⇒ 用矩形命中）
+    XgA11yDescribeFn  a11yDescribe; ///< 无障碍描述回调（可空 ⇒ 用 kind 默认角色）
+} XgWidgetHooks;
+
+/// 控件统计（可观测性）[STABLE]
+typedef struct XgWidgetStats {
+    int64_t createdCount;    ///< 累计创建控件数
+    int64_t destroyedCount;  ///< 累计销毁控件数
+    int64_t pendingDelete;   ///< 当前待释放（DEFERRED_DELETE）控件数
+    int64_t paintedCount;    ///< 累计绘制回调调用次数
+    int64_t mutatedCount;    ///< 累计"绘制期内状态修改被拒"次数
+    int64_t maxTreeDepth;    ///< 观测到的最大控件树深度
+} XgWidgetStats;
+
+/**
+ * @brief 创建一个控件。[STABLE]
+ * @param[in]  kind   控件种类。
+ * @param[in]  parent 父控件句柄（XG_HANDLE_NULL 表示先创建为游离控件）。
+ * @param[out] out    新建控件句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   out 为空或 kind 非法。
+ * @retval XG_OOM         内存不足或超出 Arena 配额。
+ * @retval XG_STALE_HANDLE 父句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 父控件不属于当前线程。
+ * @note 新建控件处于 CREATED 态；挂载后进入 ATTACHED 态。
+ * @see XgWidget_SetParent()
+ */
+XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out);
+
+/**
+ * @brief 请求销毁控件（两段式删除的"摘除"段）。[STABLE]
+ * @param[in] w 控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 幂等：重复调用返回 XG_OK。立即从父链/焦点链/指针捕获/a11y 树摘除；
+ *       真正的槽位释放在安全点（派发栈为空且不在绘制回调内）进行。
+ * @see XgWidget_DestroyNow()
+ */
+XgStatus XgWidget_RequestDestroy(XgWidget w);
+
+/**
+ * @brief 立即销毁控件（逃生口；通常不应使用）。[STABLE]
+ * @param[in] w 控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_WIDGET_BUSY  控件正在被使用（处于派发栈或绘制回调内）。
+ * @note 仅供崩溃恢复等明确场景使用；正常路径请用 XgWidget_RequestDestroy()。
+ * @see XgWidget_RequestDestroy()
+ */
+XgStatus XgWidget_DestroyNow(XgWidget w);
+
+/**
+ * @brief 查询控件的生命周期状态。[STABLE]
+ * @param[in]  w   控件句柄。
+ * @param[out] out 状态（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 out 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgWidgetState
+ */
+XgStatus XgWidget_AskState(XgWidget w, XgWidgetState* out);
+
+/**
+ * @brief 设置控件的父控件（挂载或摘除）。[STABLE]
+ * @param[in] w      控件句柄。
+ * @param[in] parent 新的父控件句柄（XG_HANDLE_NULL 表示摘除为游离状态）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 parent 与 w 构成环。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_IN_USE       控件处于 DEFERRED_DELETE 态，不可重新挂载。
+ * @note 换父时旧父与新父各自触发子树级失效与重排。
+ * @see XgWidget_AskParent()
+ */
+XgStatus XgWidget_SetParent(XgWidget w, XgHandle parent);
+
+/**
+ * @brief 查询控件的父控件。[STABLE]
+ * @param[in]  w   控件句柄。
+ * @param[out] out 父控件句柄（游离时为 XG_HANDLE_NULL）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 out 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgWidget_SetParent()
+ */
+XgStatus XgWidget_AskParent(XgWidget w, XgHandle* out);
+
+/**
+ * @brief 列出控件的直接子节点。[STABLE]
+ * @param[in]  w   控件句柄。
+ * @param[out] buf 接收子节点句柄的缓冲区（可空，仅查询数量）。
+ * @param[in]  cap 缓冲区容量（元素个数）。
+ * @param[out] count 子节点数量。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 count 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_OVERFLOW    容量不足（**已写入需求数**；buf 内容不可依赖）。
+ * @note 两段式查询：buf 传 NULL 且 cap 传 0 可只取数量。
+ * @see XgWidget_SetParent()
+ */
+XgStatus XgWidget_AskChildren(XgWidget w, XgHandle* buf, int32_t cap, int32_t* count);
+
+/**
+ * @brief 查询控件种类。[STABLE]
+ * @param[in]  w   控件句柄。
+ * @param[out] out 种类（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 out 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgWidgetKind
+ */
+XgStatus XgWidget_AskKind(XgWidget w, XgWidgetKind* out);
+
+/**
+ * @brief 设置控件种类（仅 CREATED 态可改）。[STABLE]
+ * @param[in] w    控件句柄。
+ * @param[in] kind 新的种类。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 kind 非法。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_WIDGET_KIND_LOCKED 控件已挂载，种类已锁定。
+ * @note 改种类会改变默认 a11y 角色与默认绘制实现。
+ * @see XgWidget_AskKind()
+ */
+XgStatus XgWidget_SetKind(XgWidget w, XgWidgetKind kind);
+
+/**
+ * @brief 查询控件的分配矩形。[STABLE]
+ * @param[in]  w   控件句柄。
+ * @param[out] out 分配矩形（父坐标系；未分配时为空矩形）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 out 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 矩形单位为 widget 单位（逻辑像素），不是设备像素。
+ * @see XgWidget_QueueRelayout()
+ */
+XgStatus XgWidget_AskBounds(XgWidget w, XgRectF* out);
+
+/**
+ * @brief 请求重排（几何类失效）。[STABLE]
+ * @param[in] w 控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 触发该控件到根的路径上的子树级失效；下一帧的布局阶段统一求解。
+ * @see XgWidget_QueueRepaint()
+ */
+XgStatus XgWidget_QueueRelayout(XgWidget w);
+
+/**
+ * @brief 请求重绘（外观类失效）。[STABLE]
+ * @param[in] w 控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 只影响绘制，不触发重排——几何与外观是**两条正交的失效通路**。
+ * @see XgWidget_QueueRelayout()
+ */
+XgStatus XgWidget_QueueRepaint(XgWidget w);
+
+/**
+ * @brief 注册控件的绘制回调（自定义绘制扩展点 E3）。[STABLE]
+ * @param[in] w    控件句柄。
+ * @param[in] fn   绘制回调（可空 ⇒ 清除回调，恢复 kind 默认实现）。
+ * @param[in] user 用户数据（回调时原样回传）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 绘制回调内**禁止**修改控件状态（返回 XG_WIDGET_STATE_MUTATED）——否则会产生半更新画面。
+ * @see XgWidget_SetHooks()
+ */
+XgStatus XgWidget_SetPaintHandler(XgWidget w, XgWidgetPaintFn fn, void* user);
+
+/**
+ * @brief 注册控件的钩子表（子类化扩展点 E4）。[STABLE]
+ * @param[in] w     控件句柄。
+ * @param[in] hooks 钩子表（可空 ⇒ 清除全部钩子）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   w 无效或 hooks 的 structSize 与本头不符。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_WIDGET_HOOK_CONFLICT 该控件已注册钩子表。
+ * @note 钩子表以**函数指针表**替代 C++ 虚表：ABI 稳定，代价是失去编译期分派。
+ * @see XgWidget_SetPaintHandler()
+ */
+XgStatus XgWidget_SetHooks(XgWidget w, const XgWidgetHooks* hooks);
+
+/**
+ * @brief 取控件种类的默认样式属性值（优先级 0，兜底）。[STABLE]
+ * @param[in]  kind 控件种类。
+ * @param[in]  prop 属性标识。
+ * @param[out] out  默认值（该种类无此默认属性时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_NOT_FOUND 该种类无此属性的默认值。
+ * @note 优先级链：应用(100) > 用户(90) > 主题(80) > 控件默认(0)。
+ * @note 本接口放在本头而非 Style.h，因为**参数类型是 `XgWidgetKind`**——
+ *       而 `XgWidgetKind` 由本头定义（Style.h 若反向包含本头会成环）。
+ * @see XgStyleTable_Get()
+ */
+XgStatus XgStyle_AskDefault(XgWidgetKind kind, XgStylePropId prop, XgStyleValue* out);
+
+/**
+ * @brief 查询控件统计。[STABLE]
+ * @param[out] out 统计快照（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @note 纯查询，无副作用；用于 13 篇基准与诊断。
+ * @see XgWidgetStats
+ */
+XgStatus XgWidget_AskStats(XgWidgetStats* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_WIDGET_WIDGET_H */

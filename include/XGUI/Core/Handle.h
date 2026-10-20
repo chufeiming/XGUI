@@ -73,6 +73,7 @@ typedef XgHandle XgApplication;///< 应用实例句柄
 typedef XgHandle XgCursor;     ///< 光标句柄
 typedef XgHandle XgImeContext; ///< 输入法上下文句柄
 typedef XgHandle XgAccessible; ///< 可访问对象句柄
+typedef XgHandle XgApplication;///< 应用实例句柄（L9；别名置于此处以免下层反向依赖 L9）
 
 /**
  * @brief 组装对象句柄（按 partition|slot|gen 位布局）。[INTERNAL]
