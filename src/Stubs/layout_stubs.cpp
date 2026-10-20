@@ -34,7 +34,6 @@
 #include "XGUI/Layout/Grid.h"
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
-#include "XGUI/Layout/Scroll.h"
 #include "XGUI/Layout/Stack.h"
 
 #include "XGUI/Core/Status.h"
@@ -283,72 +282,6 @@ XgStatus XgLayoutMgr_ListKinds(XgLayoutKind* buf, int32_t cap, int32_t* outCount
 XgStatus XgLayoutMgr_SetLayout(XgHandle widget, XgLayout layout) {
     (void)widget;
     (void)layout;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_AskAnchor(XgHandle scroll, XgScrollAnchor* out) {
-    if (out != NULL) { memset(out, 0, sizeof(*out)); }
-    (void)scroll;
-    (void)out;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_AskOffset(XgHandle scroll, XgScrollAxis axis, float* out) {
-    if (out != NULL) { *out = 0; }
-    (void)scroll;
-    (void)axis;
-    (void)out;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_AskRange(XgHandle scroll, XgScrollAxis axis, float* outMin, float* outMax) {
-    if (outMin != NULL) { *outMin = 0; }
-    if (outMax != NULL) { *outMax = 0; }
-    (void)scroll;
-    (void)axis;
-    (void)outMin;
-    (void)outMax;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_RestoreAnchor(XgHandle scroll, const XgScrollAnchor* anchor) {
-    (void)scroll;
-    (void)anchor;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_SetOffset(XgHandle scroll, XgScrollAxis axis, float offset) {
-    (void)scroll;
-    (void)axis;
-    (void)offset;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_SetOverscan(XgHandle scroll, int32_t overscan) {
-    (void)scroll;
-    (void)overscan;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_SetRange(XgHandle scroll, XgScrollAxis axis, float min, float max) {
-    (void)scroll;
-    (void)axis;
-    (void)min;
-    (void)max;
-    return XG_NOT_IMPLEMENTED;
-}
-
-/* XGUI/Layout/Scroll.h */
-XgStatus XgScroll_SetStrategy(XgHandle scroll, XgScrollStrategy strategy) {
-    (void)scroll;
-    (void)strategy;
     return XG_NOT_IMPLEMENTED;
 }
 
