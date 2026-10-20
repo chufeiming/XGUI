@@ -15,7 +15,7 @@
  *      LEAVE 再给新对象发 ENTER——顺序反了会让控件的悬停态闪烁。
  *      内核维护悬停对象，使"发送顺序"由内核裁决而非由调用方自觉。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、draw/rect、input/event
+ *  依赖:   core/status、core/handle、input/event
  *  导出:   XgPointerButton、XgPointer_*
  *  不变量: 同一时刻至多一个捕获目标；同一时刻至多一个悬停对象
  *  线程:   ctx-confined（指针状态归属 UI 线程）
@@ -30,7 +30,6 @@
 
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
-#include "XGUI/Draw/Rect.h"
 #include "XGUI/Input/Event.h"
 
 #ifdef __cplusplus
@@ -58,12 +57,13 @@ XgStatus XgPointer_AskButtons(uint32_t* mask);
 
 /**
  * @brief 查询指针当前位置。[STABLE]
- * @param[out] out 位置输出（逻辑像素；失败时不写）。
+ * @param[out] outX 位置 x（逻辑像素；失败时不写）。
+ * @param[out] outY 位置 y（逻辑像素；失败时不写）。
  * @return XgStatus 成功返回 XG_OK。
- * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_BAD_PARAM 任一出参为空。
  * @note 坐标为**逻辑像素**（已按窗口缩放折算），不是物理像素。
  */
-XgStatus XgPointer_AskPosition(XgPointF* out);
+XgStatus XgPointer_AskPosition(float* outX, float* outY);
 
 /**
  * @brief 设置指针捕获目标。[STABLE]

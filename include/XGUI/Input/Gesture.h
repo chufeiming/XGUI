@@ -52,6 +52,12 @@ typedef enum XgGestureKind {
     XG_GESTURE_PAN         = 6   ///< 面板式平移（带边界橡皮筋）
 } XgGestureKind;
 
+/* ── 手势默认阈值（识别器可用自己的 threshold 覆盖；<= 0 时取本默认） ── */
+#define XG_GESTURE_SLOP          4     ///< 触发跟踪的最小位移（逻辑像素）
+#define XG_GESTURE_THRESHOLD     8     ///< 触发认领的最小位移（逻辑像素）
+#define XG_GESTURE_LONG_PRESS_MS 500   ///< 长按判定时长（毫秒）
+#define XG_GESTURE_MAX_DURATION  10000 ///< 单次手势最长时长（毫秒，超时强制取消）
+
 /// 手势识别器描述 [STABLE]
 typedef struct XgGestureRecognizerDesc {
     int32_t structSize;        ///< **必须** = sizeof(XgGestureRecognizerDesc)

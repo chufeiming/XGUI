@@ -354,9 +354,11 @@ XgStatus XgPointer_AskHovered(XgHandle* out) {
 }
 
 /* XGUI/Input/Pointer.h */
-XgStatus XgPointer_AskPosition(XgPointF* out) {
-    if (out != NULL) { memset(out, 0, sizeof(*out)); }
-    (void)out;
+XgStatus XgPointer_AskPosition(float* outX, float* outY) {
+    if (outX != NULL) { *outX = 0; }
+    if (outY != NULL) { *outY = 0; }
+    (void)outX;
+    (void)outY;
     return XG_NOT_IMPLEMENTED;
 }
 

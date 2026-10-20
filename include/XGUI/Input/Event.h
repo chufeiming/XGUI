@@ -22,7 +22,7 @@
  *      **侧表三条生命周期**：① 随事件一起生死；② 派发期间有效、派发后立即
  *      失效（处理器要持有必须复制）；③ 合并时可能共享（引用计数）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/thread、draw/rect
+ *  依赖:   core/status、core/handle、core/thread
  *  导出:   XgEventType、XgEventFlags、XgPointerPhase、XgKeyPhase、
  *          XgTouchPhase、XgMergePolicy、XgDispatchPhase、XgDispatchResult、
  *          XgPointerEvent、XgKeyEvent、XgTouchPoint、XgTouchEvent、
@@ -45,7 +45,6 @@
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
 #include "XGUI/Core/Thread.h"
-#include "XGUI/Draw/Rect.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -188,8 +187,10 @@ typedef enum XgDispatchResult {
 
 /// 指针事件载荷 [STABLE]
 typedef struct XgPointerEvent {
-    XgPointF position;       ///< 相对目标的局部坐标（逻辑像素）
-    XgPointF screenPosition; ///< 屏幕坐标（逻辑像素）
+    float    positionX;      ///< 相对目标的局部坐标 x（逻辑像素）
+    float    positionY;      ///< 相对目标的局部坐标 y（逻辑像素）
+    float    screenX;        ///< 屏幕坐标 x（逻辑像素）
+    float    screenY;        ///< 屏幕坐标 y（逻辑像素）
     uint32_t button;         ///< 本次涉及的按钮掩码（bit0 左 bit1 右 bit2 中 bit3 后）
     uint32_t buttons;        ///< 按下时的按钮掩码（DOWN 时有效）
     int16_t  wheelDeltaX;    ///< 滚轮横向增量
@@ -214,14 +215,15 @@ typedef struct XgKeyEvent {
 
 /// 触摸点 [STABLE]
 typedef struct XgTouchPoint {
-    XgPointF position;  ///< 位置（逻辑像素）
-    float    pressure;  ///< 压力 0..1；无压感恒 1.0
-    float    tiltX;     ///< 笔倾斜 X；无倾斜恒 0
-    float    tiltY;     ///< 笔倾斜 Y；无倾斜恒 0
-    uint32_t id;        ///< 触摸点 id（跨帧稳定）
-    uint8_t  isPrimary; ///< 是否主触点
-    uint8_t  phase;     ///< XgTouchPhase
-    uint16_t reserved;  ///< 填充
+    float    positionX;  ///< 位置 x（逻辑像素）
+    float    positionY;  ///< 位置 y（逻辑像素）
+    float    pressure;   ///< 压力 0..1；无压感恒 1.0
+    float    tiltX;      ///< 笔倾斜 X；无倾斜恒 0
+    float    tiltY;      ///< 笔倾斜 Y；无倾斜恒 0
+    uint32_t id;         ///< 触摸点 id（跨帧稳定）
+    uint8_t  isPrimary;  ///< 是否主触点
+    uint8_t  phase;      ///< XgTouchPhase
+    uint16_t reserved;   ///< 填充
 } XgTouchPoint;
 
 /// 触摸事件载荷 [STABLE]
