@@ -46,6 +46,7 @@
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
+#include "Widget/Internal/Controls/ResetRegistry.h"
 #include "Widget/Internal/DefaultPaint.h"
 #include "Widget/Internal/WidgetCore.h"
 
@@ -63,6 +64,21 @@ namespace {
 
 /* ── 进程级 L7 对象表 ────────────────────────────────────────────────────── */
 struct WidgetTable {
+    ~WidgetTable() {
+        /* 控件节点是 XgMem 分配的 ⇒ 进程退出时必须逐个释放（否则 ASan 报泄漏）。
+         * ⚠ 静态析构期间不能再走任何"加锁 + 取表"的路径（表正在析构）⇒ 这里
+         *   直接操作成员。 */
+        for (XgWNode* node : slots) {
+            if (node != nullptr) {
+                node->~XgWNode();
+                XgMem_Free(node);
+            }
+        }
+        slots.clear();
+        slotGen.clear();
+        freeSlots.clear();
+        pending.clear();
+    }
     std::mutex            mutex;      ///< 保护槽位表与待释放队列
     std::vector<XgWNode*> slots;      ///< 槽位 → 活节点（NULL = 空闲）
     std::vector<uint16_t> slotGen;    ///< 槽位 → 下一世代号（饱和即换槽）
@@ -675,6 +691,9 @@ XgStatus XgWidgetCore_Shutdown(void) {
     if (coreBusy()) {
         return XG_WIDGET_BUSY;
     }
+    /* 先清控件注册表（13 个行为型控件 + 视图）：它们的状态按句柄索引存放，
+     * 控件表释放后那些状态就成了悬空的引用。 */
+    (void)XgIWidget_ResetControlRegistries();
     WidgetTable& table = widgetTable();
     {
         std::lock_guard<std::mutex> lock(table.mutex);

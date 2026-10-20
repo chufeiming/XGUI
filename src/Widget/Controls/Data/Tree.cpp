@@ -56,6 +56,7 @@
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/TreeImpl.h"
 
+#include "Widget/Internal/Controls/ResetRegistry.h"
 #include <string.h>
 
 #include <cmath>
@@ -156,6 +157,7 @@ struct TreeState {
 /// **节点槽位仍是指针表**：节点要单独回收（子树移除 ⇒ 槽位归还），故节点
 /// 走 XgMem 分配 + 显式构造/析构。
 struct TreeRegistry {
+    ~TreeRegistry();  ///< 进程退出时的兜底清扫（节点是裸指针，必须显式释放）
     std::mutex mutex;                                          ///< 保护 slots/gens/trees
     std::vector<TreeNode*> slots;                              ///< 节点槽位表
     std::vector<uint8_t>   gens;                               ///< 每槽世代号
@@ -1075,3 +1077,51 @@ XgStatus XgITree_AskNodeCount(XgTree tree, int32_t* out) {
 }
 
 }  // extern "C"
+
+/* ── 注册表清扫（退出时由 L7 关闭流程调用） ──────────────────────────── */
+
+XgStatus XgITree_ResetRegistry(void) {
+    TreeRegistry& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    /* 节点槽位是**指针表**（节点走 XgMem 分配）⇒ 状态表清空不会释放它们，
+     * 必须逐个析构释放（与树自身的节点释放路径同一套做法）。 */
+    for (TreeNode* node : reg.slots) {
+        if (node != nullptr) {
+            node->~TreeNode();
+            XgMem_Free(node);
+        }
+    }
+    /* 树状态按值存放 ⇒ 只须显式销毁其画刷 Arena（裸指针）。 */
+    for (auto& kv : reg.trees) {
+        XgArena_Destroy(kv.second.brushes.arena);
+    }
+    reg.slots.clear();
+    reg.gens.clear();
+    reg.freeList.clear();
+    reg.trees.clear();
+    return XG_OK;
+}
+
+/* ── 注册表的兜底清扫（进程退出时） ──────────────────────────────────────
+ *
+ * ⚠ **不能在这里调用本控件的 ResetRegistry**：那会经 registry() 重新取到
+ *   **正在析构**的静态对象 ⇒ 未定义行为。静态析构与清扫必须是同一件事。
+ */
+TreeRegistry::~TreeRegistry() {
+    /* 节点槽位是**指针表**（节点走 XgMem 分配）⇒ 必须逐个析构释放。 */
+    for (TreeNode* node : slots) {
+        if (node != nullptr) {
+            node->~TreeNode();
+            XgMem_Free(node);
+        }
+    }
+    slots.clear();
+    gens.clear();
+    freeList.clear();
+    /* 树状态按值存放（其析构自动释放成员）⇒ 只须显式销毁其画刷 Arena
+     * （arena 是裸指针，不会随状态析构而释放）。 */
+    for (auto& kv : trees) {
+        XgArena_Destroy(kv.second.brushes.arena);
+    }
+    trees.clear();
+}

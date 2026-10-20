@@ -47,6 +47,7 @@
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/ListImpl.h"
 
+#include "Widget/Internal/Controls/ResetRegistry.h"
 #include <string.h>
 
 #include <cmath>
@@ -126,6 +127,7 @@ struct ListState {
 /// 其它元素时**保持有效**，故取出的状态指针在整个调用期间有效；同时免去
 /// 手工分配与释放（内核的一切分配走 XgMem/Arena，17 篇 §4）。
 struct ListRegistry {
+    ~ListRegistry();  ///< 进程退出时的兜底清扫（裸指针状态必须显式释放）
     std::mutex mutex;                                ///< 保护 states
     std::unordered_map<XgHandle, ListState> states;  ///< 控件句柄 → 状态
 };
@@ -773,3 +775,31 @@ XgStatus XgIList_AskItemWidget(XgList list, int32_t index, XgWidget* out) {
 }
 
 }  // extern "C"
+
+/* ── 注册表清扫（退出时由 L7 关闭流程调用） ──────────────────────────── */
+
+XgStatus XgIList_ResetRegistry(void) {
+    ListRegistry& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    /* 状态**按值**存放（map 析构自动释放其成员）⇒ 只须显式销毁其画刷
+     * Arena（arena 是裸指针，不会随状态析构而释放）。 */
+    for (auto& kv : reg.states) {
+        XgArena_Destroy(kv.second.brushes.arena);
+    }
+    reg.states.clear();
+    return XG_OK;
+}
+
+/* ── 注册表的兜底清扫（进程退出时） ──────────────────────────────────────
+ *
+ * ⚠ **不能在这里调用本控件的 ResetRegistry**：那会经 registry() 重新取到
+ *   **正在析构**的静态对象 ⇒ 未定义行为。静态析构与清扫必须是同一件事。
+ */
+ListRegistry::~ListRegistry() {
+    /* 状态**按值**存放（map 析构自动释放其成员）⇒ 只须显式销毁其画刷
+     * Arena（arena 是裸指针，不会随状态析构而释放）。 */
+    for (auto& kv : states) {
+        XgArena_Destroy(kv.second.brushes.arena);
+    }
+    states.clear();
+}

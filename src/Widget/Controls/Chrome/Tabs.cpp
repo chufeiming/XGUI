@@ -143,6 +143,7 @@ struct TabsState {
 /// 会**移动**元素，指向元素内部的指针随之失效——按值存放会让"取到状态指针"
 /// 变成一颗定时炸弹（扩容瞬间静默丢状态）。独立分配 ⇒ 地址终身稳定。
 struct TabsRegistry {
+    ~TabsRegistry();  ///< 进程退出时的兜底清扫（裸指针状态必须显式释放）
     std::mutex                                mutex;  ///< 保护 states
     std::unordered_map<XgHandle, TabsState*>  states; ///< 控件句柄 → 状态
 };
@@ -906,3 +907,19 @@ XgStatus XgITabs_ResetRegistry(void) {
 }
 
 }  // extern "C"
+
+/* ── 注册表的兜底清扫（进程退出时） ──────────────────────────────────────
+ *
+ * ⚠ **不能在这里调用本控件的 ResetRegistry**：那会经 registry() 重新取到
+ *   **正在析构**的静态对象 ⇒ 未定义行为。静态析构与清扫必须是同一件事。
+ */
+TabsRegistry::~TabsRegistry() {
+    /* 状态是**裸指针**（XgMem 分配）⇒ 必须逐个析构 + 释放；
+     * 其画刷 Arena 是裸指针，不会随状态析构而释放 ⇒ 也要显式销毁。 */
+    for (auto& kv : states) {
+        XgArena_Destroy(kv.second->brushes.arena);
+        kv.second->~TabsState();
+        XgMem_Free(kv.second);
+    }
+    states.clear();
+}

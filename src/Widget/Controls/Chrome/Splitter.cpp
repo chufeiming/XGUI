@@ -123,6 +123,7 @@ struct SplitterState {
 
 /// 分割器状态注册表（进程级；互斥量保护表结构，状态本身由亲和线程独占）。
 struct SplitterRegistry {
+    ~SplitterRegistry();  ///< 进程退出时的兜底清扫（裸指针状态必须显式释放）
     std::mutex                                  mutex;  ///< 保护 states
     std::unordered_map<XgHandle, SplitterState*>states; ///< 控件句柄 → 状态
 };
@@ -796,3 +797,19 @@ XgStatus XgISplitter_ResetRegistry(void) {
 }
 
 }  // extern "C"
+
+/* ── 注册表的兜底清扫（进程退出时） ──────────────────────────────────────
+ *
+ * ⚠ **不能在这里调用本控件的 ResetRegistry**：那会经 registry() 重新取到
+ *   **正在析构**的静态对象 ⇒ 未定义行为。静态析构与清扫必须是同一件事。
+ */
+SplitterRegistry::~SplitterRegistry() {
+    /* 状态是**裸指针**（XgMem 分配）⇒ 必须逐个析构 + 释放；
+     * 其画刷 Arena 是裸指针，不会随状态析构而释放 ⇒ 也要显式销毁。 */
+    for (auto& kv : states) {
+        XgArena_Destroy(kv.second->brushes.arena);
+        kv.second->~SplitterState();
+        XgMem_Free(kv.second);
+    }
+    states.clear();
+}

@@ -20,7 +20,16 @@
  *============================================================================*/
 #include "Framework/Runner.h"
 
+#include "XGUI/Widget/Widget.h"
+
 int main() {
     const int failed = xgtest::RunAll();
+    /* 退出前显式调一次引擎的关闭清扫。
+     *
+     * ⚠ **为什么不能只靠静态析构兜底**：ASan 的**泄漏检查发生在静态析构之前**
+     *   ⇒ 各注册表析构里的兜底清扫**来不及执行**，泄漏仍会被报出来。
+     *   ⇒ 必须在 `main` 返回**之前**清一次。真实应用由宿主在退出前调用同一入口
+     *   （`XgWidget_Shutdown()`，见 Widget.h 的 @note）。 */
+    (void)XgWidget_Shutdown();
     return failed == 0 ? 0 : 1;
 }
