@@ -31,6 +31,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
+ *      2026-10-20  rev2  补"行前导空隙"回归用例（填充/描边各一）
  *============================================================================*/
 #include <string.h>
 
@@ -544,6 +545,85 @@ XG_TEST(Render, RasterStrokeKnownPixels) {
     /* 平头端帽之外不覆盖（端点外侧一列）。 */
     XgRasterColor cap = pixelAt(&target, 1, 4);
     CHECK_EQ(cap.r, 0);
+    XgRasterScratch_Release(&scratch);
+}
+
+XG_TEST(Render, RasterFillRowLeadingGap) {
+    /* 回归：**行内覆盖不贴着行首**时，覆盖必须落在正确的 X 上。
+     *
+     * 游程编码存的是 (覆盖长度, 间隙长度) 的**相对量**，**不含行首空隙**——
+     * 编码的总和恒等于"本行覆盖范围宽度"（覆盖缓冲不变式）。因此混合循环
+     * 必须从**首个覆盖像素**起步；若从 colBegin 起步，整行覆盖会左移
+     * 「首个覆盖像素的偏移」，且行尾覆盖被截断。
+     *
+     * 实测症状（修复前）：圆的填充只剩左缘 4px、三角描边只剩顶端短钩。
+     *
+     * 形状：直角三角形 (0,0)→(12,0)→(12,12)，斜边为 y=x ⇒ 第 6 行的覆盖
+     * 从 x=6 起，而行首 x=0 无覆盖 ⇒ 正是"前导空隙非零"的场景。 */
+    TestTarget target;
+    initTarget(&target);
+    XgRasterScratch scratch;
+    CHECK_EQ(XgRasterScratch_Init(&scratch), XG_OK);
+
+    XgRasterPathBuilder builder;
+    CHECK_EQ(XgRasterPathBuilder_Init(&builder, &scratch, 16u), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_MoveTo(&builder, 0.0f, 0.0f), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_LineTo(&builder, 12.0f, 0.0f), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_LineTo(&builder, 12.0f, 12.0f), XG_OK);
+    XgRasterPathView view;
+    CHECK_EQ(XgRasterPathBuilder_Finish(&builder, &view), XG_OK);
+
+    const XgRasterPaint paint = solidPaint(255u, 255u, 255u, 255u);
+    CHECK_EQ(XgRaster_FillPath(&target.pixmap, &view, &paint, XG_BLEND_SOURCE_OVER,
+                               nullptr, &scratch, nullptr), XG_OK);
+
+    /* 第 6 行的覆盖区间是 x ∈ [6,12)：内部像素完全覆盖。 */
+    XgRasterColor inside = pixelAt(&target, 8, 6);
+    CHECK_EQ(inside.a, 255);
+    XgRasterColor rightEdge = pixelAt(&target, 11, 6);
+    CHECK_EQ(rightEdge.a, 255);
+    /* 斜边外侧：完全不覆盖。 */
+    XgRasterColor outside = pixelAt(&target, 5, 6);
+    CHECK_EQ(outside.a, 0);
+    /* 行首必须保持空：覆盖**不得**被搬到行首（前导空隙不得丢失）。 */
+    XgRasterColor leading = pixelAt(&target, 0, 6);
+    CHECK_EQ(leading.a, 0);
+    XgRasterScratch_Release(&scratch);
+}
+
+XG_TEST(Render, RasterStrokeRowLeadingGap) {
+    /* 回归（描边路径）：描边带在不贴行首时也必须落在正确的 X 上。
+     * 闭合三角形 (0,0)→(12,0)→(12,12)→闭合，线宽 2 ⇒ 斜边 (12,12)→(0,0) 的
+     * 描边带在第 6 行约覆盖 x ∈ [4.6, 8.4]，行首 x=0 无覆盖 ⇒ 触发
+     * "前导空隙非零"的路径。
+     * ⚠ 必须**闭合**：开路径不描闭合边，斜边就没有描边带。 */
+    TestTarget target;
+    initTarget(&target);
+    XgRasterScratch scratch;
+    CHECK_EQ(XgRasterScratch_Init(&scratch), XG_OK);
+
+    XgRasterPathBuilder builder;
+    CHECK_EQ(XgRasterPathBuilder_Init(&builder, &scratch, 16u), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_MoveTo(&builder, 0.0f, 0.0f), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_LineTo(&builder, 12.0f, 0.0f), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_LineTo(&builder, 12.0f, 12.0f), XG_OK);
+    CHECK_EQ(XgRasterPathBuilder_Close(&builder), XG_OK);
+    XgRasterPathView view;
+    CHECK_EQ(XgRasterPathBuilder_Finish(&builder, &view), XG_OK);
+
+    const XgRasterPaint paint = solidPaint(255u, 255u, 255u, 255u);
+    CHECK_EQ(XgRaster_StrokePath(&target.pixmap, &view, 2.0f, &paint, XG_BLEND_SOURCE_OVER,
+                                 nullptr, &scratch, nullptr), XG_OK);
+
+    /* 斜边描边带中心：完全覆盖。 */
+    XgRasterColor band = pixelAt(&target, 6, 6);
+    CHECK_EQ(band.a, 255);
+    /* 远离描边带：完全不覆盖。 */
+    XgRasterColor far = pixelAt(&target, 2, 6);
+    CHECK_EQ(far.a, 0);
+    /* 行首必须保持空。 */
+    XgRasterColor leading = pixelAt(&target, 0, 6);
+    CHECK_EQ(leading.a, 0);
     XgRasterScratch_Release(&scratch);
 }
 

@@ -928,12 +928,22 @@ XgStatus blitRow(XgPixmap* target, XgRasterScratch* s, const XgRasterPaint* pain
 
     uint32_t out = 0u;
     uint32_t pos = 0u;
+    /* 首个覆盖段相对 colBegin 的偏移。
+     * ⚠ 游程编码只存 (覆盖长度, 间隙长度) 的**相对量**，**不含行首空隙**——
+     *   编码的总和恒等于"本行覆盖范围宽度"（覆盖缓冲不变式），所以混合时
+     *   **必须**从首个覆盖像素起步，不能从 colBegin 起步。
+     *   否则整行覆盖会左移「首个覆盖像素的偏移」：形状被整体搬走，且行尾
+     *   的覆盖被截断（实测：圆的填充只剩左缘 4px、三角描边只剩顶端短钩）。 */
+    uint32_t firstStart = 0u;
     while (pos < len) {
         while (pos < len && s->alpha[base + pos] == 0u) {
             ++pos;
         }
         if (pos >= len) {
             break;
+        }
+        if (out == 0u) {
+            firstStart = pos;
         }
         const uint32_t start = pos;
         while (pos < len && s->alpha[base + pos] != 0u) {
@@ -953,9 +963,9 @@ XgStatus blitRow(XgPixmap* target, XgRasterScratch* s, const XgRasterPaint* pain
     }
     s->runs[out] = 0u;  /* 终止符 */
 
-    /* 按游程混合。 */
+    /* 按游程混合（起点 = 首个覆盖像素，见 firstStart 处的说明）。 */
     uint32_t idx = 0u;
-    uint32_t x = static_cast<uint32_t>(colBegin);
+    uint32_t x = static_cast<uint32_t>(colBegin) + firstStart;
     while (idx < out) {
         const uint32_t runLen = s->runs[idx];
         const uint32_t gap = s->runs[idx + 1u];
