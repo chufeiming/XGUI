@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# =============================================================================
+#  XGUI — 门禁总入口
+#
+#  依次执行全部静态门禁并汇总。任一门禁判红 ⇒ 退出码非 0。
+#  门禁清单见 txt/XGUI/01_工程与代码规范.md §2。
+#
+#  用法：python3 tools/gates.py
+# =============================================================================
+"""XGUI 门禁总入口。"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLS = os.path.join(REPO, "tools")
+
+# (门号, 脚本, 说明)
+GATES = [
+    ("G3", "lint.py", "静态检查（命名/行宽/裸分配/异常/递归/盒式头/Doxygen/公共头C纯净性/位打包）"),
+    ("G4", "depscan.py", "依赖只向下"),
+    ("G4", "plancheck.py", "结构（盒式头字段与形状/include 守卫/目录扇出）"),
+    ("G5", "abi.py", "ABI 快照冻结（--check）"),
+    ("G-幽灵", "ghostapi.py", "公共头有声明、src 无实现"),
+    ("G-死选项", "deadopts.py", "选项字段写了从不读"),
+    ("G-a11y", "a11y_gate.py", "无障碍角色映射与树接口"),
+]
+
+
+def main() -> int:
+    failed = []
+    skipped = []
+    print("=" * 68)
+    print("XGUI 静态门禁")
+    print("=" * 68)
+    for code, script, desc in GATES:
+        path = os.path.join(TOOLS, script)
+        args = [sys.executable, path]
+        if script == "abi.py":
+            args.append("--check")
+        print(f"\n>>> [{code}] {script} — {desc}")
+        try:
+            proc = subprocess.run(args, cwd=REPO, capture_output=True, text=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"    ERROR: {exc}", file=sys.stderr)
+            failed.append((code, script))
+            continue
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        if out:
+            for ln in out.splitlines():
+                print(f"    {ln}")
+        if proc.returncode != 0:
+            if err:
+                for ln in err.splitlines():
+                    print(f"    {ln}", file=sys.stderr)
+            failed.append((code, script))
+            print(f"    => RED")
+        else:
+            if "SKIPPED" in out or "SKIPPED" in err:
+                skipped.append((code, script))
+                print("    => SKIPPED（已如实登记，不得视为通过）")
+            else:
+                print("    => GREEN")
+
+    print("\n" + "=" * 68)
+    if failed:
+        print(f"门禁结果：{len(failed)} 项判红 —— "
+              + ", ".join(f"[{c}] {s}" for c, s in failed))
+        print("=" * 68)
+        return 1
+    if skipped:
+        print(f"门禁结果：全绿，但 {len(skipped)} 项 SKIPPED —— "
+              + ", ".join(f"[{c}] {s}" for c, s in skipped))
+        print("⚠ SKIPPED 项是**已登记的门禁空洞**，不得当作通过。")
+    else:
+        print("门禁结果：全绿")
+    print("=" * 68)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

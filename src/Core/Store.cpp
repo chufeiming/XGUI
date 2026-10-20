@@ -31,6 +31,7 @@
 #include <mutex>
 
 #include "XGUI/Core/Diag.h"
+#include "XGUI/Core/Mem.h"
 
 namespace {
 
@@ -53,10 +54,11 @@ XgStatus storeEnsureCapacityLocked(uint32_t need) {
     while (newCap < need) {
         newCap *= 2u;
     }
-    XgSlot* newSlots = static_cast<XgSlot*>(realloc(gStore.slots, sizeof(XgSlot) * newCap));
-    if (newSlots == nullptr) {
-        return XG_OOM;
-    }
+    /* 槽位表走 XgMem（注入分配器）——裸 realloc 会绕过宿主内存池，
+     * 违反"宿主池无旁路"的契约（01 篇 §5）。 */
+    XgSlot* newSlots = nullptr;
+    XG_PROPAGATE(XgMem_Realloc(gStore.slots, sizeof(XgSlot) * newCap,
+                               reinterpret_cast<void**>(&newSlots)));
     memset(newSlots + gStore.capacity, 0, sizeof(XgSlot) * (newCap - gStore.capacity));
     gStore.slots = newSlots;
     gStore.capacity = newCap;
@@ -71,10 +73,9 @@ XgStatus storeEnsureFreeCapacityLocked(uint32_t need) {
     while (newCap < need) {
         newCap *= 2u;
     }
-    uint32_t* newFree = static_cast<uint32_t*>(realloc(gStore.freeList, sizeof(uint32_t) * newCap));
-    if (newFree == nullptr) {
-        return XG_OOM;
-    }
+    uint32_t* newFree = nullptr;
+    XG_PROPAGATE(XgMem_Realloc(gStore.freeList, sizeof(uint32_t) * newCap,
+                               reinterpret_cast<void**>(&newFree)));
     gStore.freeList = newFree;
     gStore.freeCapacity = newCap;
     return XG_OK;
@@ -106,8 +107,8 @@ XgStatus XgStore_Init(void) {
 
 XgStatus XgStore_Shutdown(void) {
     std::lock_guard<std::mutex> lock(storeMutex());
-    free(gStore.slots);
-    free(gStore.freeList);
+    XgMem_Free(gStore.slots);
+    XgMem_Free(gStore.freeList);
     memset(&gStore, 0, sizeof(gStore));
     gStoreReady = false;
     return XG_OK;

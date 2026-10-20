@@ -32,17 +32,22 @@ esac
 
 cmd="${1:-build}"
 
+# ⚠ **必须显式清空 XGUI_SANITIZE**：CMake 缓存会保留上一次 asan/ubsan/tsan 写入
+#   的值，切回普通构型时不清空则编译仍带消毒器旗串、而链接找不到 libasan，
+#   表现为 "cannot find -lasan"。这与 XK 的 dev 预设描述同源。
+SANITIZE_FLAG="-DXGUI_SANITIZE="
+
 case "${cmd}" in
     build)
         cmake -S . -B "${BIN_DIR}" -G Ninja \
               -DCMAKE_BUILD_TYPE="$( [ "${PRESET}" = release ] && echo Release || echo Debug )" \
-              -DXGUI_WITH_GTEST=OFF
+              -DXGUI_WITH_GTEST=OFF ${SANITIZE_FLAG}
         cmake --build "${BIN_DIR}"
         ;;
     test)
         cmake -S . -B "${BIN_DIR}" -G Ninja \
               -DCMAKE_BUILD_TYPE="$( [ "${PRESET}" = release ] && echo Release || echo Debug )" \
-              -DXGUI_WITH_GTEST=OFF
+              -DXGUI_WITH_GTEST=OFF ${SANITIZE_FLAG}
         cmake --build "${BIN_DIR}"
         ctest --test-dir "${BIN_DIR}" --output-on-failure
         ;;

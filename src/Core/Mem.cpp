@@ -79,6 +79,44 @@ size_t alignUp(size_t v) {
     return (v + (kAlign - 1u)) & ~(kAlign - 1u);
 }
 
+/* ── 内部原始分配入口（一律走注入分配器） ─────────────────────────────────
+ * ⚠ **Arena 曾绕过注入分配器直连 malloc**——那意味着宿主注入了内存池之后，
+ *   Arena 仍然从系统堆上拿块，"宿主池无旁路"的契约是假的（本次实测发现）。
+ *   故 Arena 的所有块分配/释放都改走这里。
+ * ---------------------------------------------------------------------- */
+void* memRawAlloc(size_t size) {
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    return fn(nullptr, size, user);
+}
+
+void* memRawRealloc(void* ptr, size_t size) {
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    return fn(ptr, size, user);
+}
+
+void memRawFree(void* ptr) {
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    fn(ptr, 0, user);
+}
+
 } // namespace
 
 /* ── Arena 的具体布局（头文件对外不透明） ───────────────────────────────── */
@@ -116,7 +154,7 @@ bool arenaGrow(XgArena* arena, size_t need) {
         gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    ArenaBlock* block = static_cast<ArenaBlock*>(malloc(sizeof(ArenaBlock) + want));
+    ArenaBlock* block = static_cast<ArenaBlock*>(memRawAlloc(sizeof(ArenaBlock) + want));
     if (block == nullptr) {
         gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -156,14 +194,7 @@ XgStatus XgMem_Alloc(size_t size, void** out) {
         *out = nullptr;
         return XG_OK;
     }
-    XgAllocFn fn;
-    void* user;
-    {
-        std::lock_guard<std::mutex> lock(allocMutex());
-        fn = gAllocFn;
-        user = gAllocUser;
-    }
-    void* p = fn(nullptr, size, user);
+    void* p = memRawAlloc(size);
     if (p == nullptr) {
         return XG_OOM;
     }
@@ -187,14 +218,7 @@ XgStatus XgMem_Realloc(void* ptr, size_t size, void** out) {
         *out = nullptr;
         return XG_OK;
     }
-    XgAllocFn fn;
-    void* user;
-    {
-        std::lock_guard<std::mutex> lock(allocMutex());
-        fn = gAllocFn;
-        user = gAllocUser;
-    }
-    void* p = fn(ptr, size, user);
+    void* p = memRawRealloc(ptr, size);
     if (p == nullptr) {
         /* 原块保持有效（Realloc 失败语义） */
         return XG_OOM;
@@ -209,14 +233,7 @@ void XgMem_Free(void* ptr) {
     if (ptr == nullptr) {
         return;
     }
-    XgAllocFn fn;
-    void* user;
-    {
-        std::lock_guard<std::mutex> lock(allocMutex());
-        fn = gAllocFn;
-        user = gAllocUser;
-    }
-    fn(ptr, 0, user);
+    memRawFree(ptr);
     gFreeCount.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -249,10 +266,11 @@ XgStatus XgArena_Create(size_t capacity, XgArena** out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    XgArena* arena = static_cast<XgArena*>(calloc(1, sizeof(XgArena)));
+    XgArena* arena = static_cast<XgArena*>(memRawAlloc(sizeof(XgArena)));
     if (arena == nullptr) {
         return XG_OOM;
     }
+    memset(arena, 0, sizeof(XgArena));
     arena->capacity = capacity;
     arena->blockSize = 0;
     gArenaCount.fetch_add(1, std::memory_order_relaxed);
@@ -268,11 +286,11 @@ void XgArena_Destroy(XgArena* arena) {
     while (block != nullptr) {
         ArenaBlock* next = block->next;
         gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
-        free(block);
+        memRawFree(block);
         block = next;
     }
     gArenaCount.fetch_sub(1, std::memory_order_relaxed);
-    free(arena);
+    memRawFree(arena);
 }
 
 XgStatus XgArena_Alloc(XgArena* arena, size_t size, void** out) {
@@ -309,7 +327,7 @@ void XgArena_Reset(XgArena* arena) {
         while (block != nullptr) {
             ArenaBlock* next = block->next;
             gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
-            free(block);
+            memRawFree(block);
             block = next;
         }
         arena->first->next = nullptr;

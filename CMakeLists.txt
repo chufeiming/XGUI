@@ -188,8 +188,20 @@ endif()
 #                    G6 性能 / G7 内存安全 / 幽灵 API / 死选项 / 无障碍
 # ─────────────────────────────────────────────────────────────────────────────
 find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_FOUND AND EXISTS "${XGUI_TOOLS_DIR}/abi.py")
-    add_test(NAME xgui_abi_check
-             COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
-             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+if(Python3_FOUND)
+    # 把静态门禁注册成 ctest 条目——`ctest` 一次跑完全部门禁，
+    # 避免"人记得跑门禁"这种依赖自觉的流程。
+    set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py a11y_gate.py)
+    foreach(script IN LISTS XGUI_GATE_SCRIPTS)
+        if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
+            add_test(NAME "xgui_gate_${script}"
+                     COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/${script}"
+                     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
+    endforeach()
+    if(EXISTS "${XGUI_TOOLS_DIR}/abi.py")
+        add_test(NAME xgui_abi_check
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
 endif()

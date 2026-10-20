@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+# =============================================================================
+#  XGUI — 门禁 G5：ABI 快照
+#
+#  用途：从 include/XGUI 提取四类契约生成快照，与基线逐字节比对，漂移即红。
+#
+#  契约四类（注释**不进快照**——避免无关文字改动造成假失败）：
+#      MACRO   XG_ 前缀的常量宏
+#      ENUM    枚举名 + 枚举值（值即 ABI）
+#      STRUCT  结构体名 + 字段名 + 字段偏移
+#      FUNC    函数名 + 完整签名
+#
+#  基线路径由 XGUI_VERSION_* 宏推导，不手写——手写的基线路径会与版本漂移，
+#  而漂移的基线等于没有基线。
+#
+#  用法：
+#      python3 tools/abi.py --snapshot     # 生成基线（入库）
+#      python3 tools/abi.py --check        # 与基线比对（门禁）
+# =============================================================================
+"""XGUI ABI 快照门禁。"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INC = os.path.join(REPO, "include")
+ABI_DIR = os.path.join(REPO, "docs", "ABI")
+
+
+# ── 版本号推导（与 XGUI.h 的宏保持同步） ──────────────────────────────────
+def read_version() -> tuple[int, int, int]:
+    hdr = os.path.join(INC, "XGUI", "XGUI.h")
+    out = [0, 0, 0]
+    with open(hdr, encoding="utf-8") as f:
+        text = f.read()
+    for i, key in enumerate(("MAJOR", "MINOR", "PATCH")):
+        m = re.search(r"#define\s+XGUI_VERSION_%s\s+(\d+)" % key, text)
+        if m:
+            out[i] = int(m.group(1))
+    return out[0], out[1], out[2]
+
+
+def public_headers() -> list[str]:
+    result = []
+    for root, _dirs, files in os.walk(INC):
+        for fn in files:
+            if fn.endswith((".h", ".hpp")):
+                result.append(os.path.join(root, fn))
+    return sorted(result)
+
+
+# ── 提取器 ────────────────────────────────────────────────────────────────
+def strip_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    return text
+
+
+def extract_macros(text: str) -> list[str]:
+    out = []
+    for m in re.finditer(r"^\s*#define\s+(XG_[A-Za-z0-9_]+)([^\n]*)", text, flags=re.M):
+        name, body = m.group(1), " ".join(m.group(2).split())
+        # 守卫宏（_H 结尾）与函数宏的展开体不计入 ABI
+        if name.endswith("_H"):
+            continue
+        out.append(f"MACRO\t{name}\t{body}")
+    return out
+
+
+def extract_enums(text: str) -> list[str]:
+    out = []
+    for m in re.finditer(r"typedef\s+enum\s+([A-Za-z0-9_]+)?\s*\{(.*?)\}\s*([A-Za-z0-9_]+)?\s*;",
+                         text, flags=re.S):
+        name = m.group(1) or m.group(3) or "<anonymous>"
+        body = m.group(2)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        for em in re.finditer(r"([A-Za-z0-9_]+)\s*=\s*([^,}\n]+)", body):
+            val = em.group(2).strip()
+            val = re.sub(r"\(.*\)", "", val).strip()  # 去掉 XG_MAKE_STATUS(...) 展开
+            out.append(f"ENUM\t{name}\t{em.group(1)}\t{val}")
+    return out
+
+
+def extract_structs(text: str) -> list[str]:
+    out = []
+    for m in re.finditer(r"typedef\s+struct\s+([A-Za-z0-9_]+)?\s*\{(.*?)\}\s*([A-Za-z0-9_]+)?\s*;",
+                         text, flags=re.S):
+        name = m.group(3) or m.group(1) or "<anonymous>"
+        body = m.group(2)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        for fm in re.finditer(r"([A-Za-z0-9_]+)\s+([A-Za-z0-9_*\s]+?)\s*;", body):
+            ftype = " ".join(fm.group(2).split())
+            if ftype in ("struct", "union"):
+                continue
+            out.append(f"STRUCT\t{name}\t{fm.group(1)}\t{ftype}")
+    return out
+
+
+def extract_funcs(text: str) -> list[str]:
+    out = []
+    # 只取 extern "C" 块内的声明（公共 ABI 面）；Cxx/ 目录另行跳过
+    for m in re.finditer(r"extern\s+\"C\"\s*\{(.*?)\n\}", text, flags=re.S):
+        block = m.group(1)
+        for fm in re.finditer(r"^[A-Za-z_][A-Za-z0-9_ \*]*?\b(Xg[A-Za-z0-9_]+)\s*\(([^;]*?)\)\s*;",
+                              block, flags=re.M | re.S):
+            ret = " ".join(fm.group(0).split())
+            args = " ".join(fm.group(2).split())
+            out.append(f"FUNC\t{fm.group(1)}\t{args}")
+    return out
+
+
+def build_snapshot() -> list[str]:
+    lines: list[str] = []
+    for path in public_headers():
+        rel = os.path.relpath(path, INC).replace("\\", "/")
+        if rel.startswith("XGUI/Cxx/"):
+            # C++ 封装层**不在**冻结面内（它可以自由演进）
+            continue
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+        clean = strip_comments(raw)
+        for item in (extract_macros(clean) + extract_enums(clean)
+                     + extract_structs(clean) + extract_funcs(clean)):
+            lines.append(f"{rel}\t{item}")
+    return sorted(lines)
+
+
+def baseline_path() -> str:
+    major, minor, _patch = read_version()
+    return os.path.join(ABI_DIR, f"XGUI_{major}.{minor}.0-abi.txt")
+
+
+def write_snapshot(lines: list[str]) -> None:
+    os.makedirs(ABI_DIR, exist_ok=True)
+    path = baseline_path()
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines))
+        f.write("\n")
+    print(f"[abi] snapshot written: {path} ({len(lines)} entries)")
+
+
+def check_snapshot(lines: list[str]) -> int:
+    path = baseline_path()
+    if not os.path.exists(path):
+        print(f"[abi] FAIL: baseline not found: {path}", file=sys.stderr)
+        print("[abi] hint: run `python3 tools/abi.py --snapshot` once to create it",
+              file=sys.stderr)
+        return 1
+    with open(path, encoding="utf-8") as f:
+        old = [ln.rstrip("\n") for ln in f if ln.strip()]
+    new = [ln for ln in lines]
+
+    old_set, new_set = set(old), set(new)
+    added = sorted(new_set - old_set)
+    removed = sorted(old_set - new_set)
+
+    if added or removed:
+        print(f"[abi] FAIL: ABI drift detected "
+              f"(+{len(added)} / -{len(removed)}) against {os.path.basename(path)}",
+              file=sys.stderr)
+        for ln in removed:
+            print(f"  - {ln}", file=sys.stderr)
+        for ln in added:
+            print(f"  + {ln}", file=sys.stderr)
+        print("[abi] 破坏性 ABI 变更须走 api-review 标签并同步提升 minor 版本。",
+              file=sys.stderr)
+        return 1
+
+    print(f"[abi] OK: no ABI drift ({len(new)} entries)")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="XGUI ABI snapshot gate (G5)")
+    ap.add_argument("--snapshot", action="store_true", help="write baseline")
+    ap.add_argument("--check", action="store_true", help="compare against baseline")
+    args = ap.parse_args()
+
+    lines = build_snapshot()
+    if args.snapshot:
+        write_snapshot(lines)
+        return 0
+    if args.check:
+        return check_snapshot(lines)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
