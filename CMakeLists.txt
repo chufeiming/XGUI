@@ -269,7 +269,7 @@ if(Python3_FOUND)
     # 把静态门禁注册成 ctest 条目——`ctest` 一次跑完全部门禁，
     # 避免"人记得跑门禁"这种依赖自觉的流程。
     set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py
-                         a11y_gate.py doc/indexcheck.py)
+                         a11y_gate.py golden.py doc/indexcheck.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"
@@ -281,5 +281,13 @@ if(Python3_FOUND)
         add_test(NAME xgui_abi_check
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # 门禁自检（负例验证）：每个门禁都必须**能判红**。
+    # 一个坏掉的门禁比没有门禁更危险——它不报红，看起来"全绿"，实际什么都没查。
+    if(EXISTS "${XGUI_TOOLS_DIR}/selftest.py")
+        add_test(NAME xgui_gate_selftest
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/selftest.py"
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 300)
     endif()
 endif()

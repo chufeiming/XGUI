@@ -28,6 +28,7 @@ GATES = [
     ("G-死选项", "deadopts.py", "选项字段写了从不读"),
     ("G-a11y", "a11y_gate.py", "无障碍角色映射与树接口"),
     ("G6", "benchgate.py", "性能基线比对（回退 > 15% 判红）"),
+    ("G-快照", "golden.py", "黄金快照逐像素比对（容差分档；基线缺失如实报 SKIPPED）"),
     ("G-接口", "ifacecheck.py", "设计文档标识符可解析 + 同名不同值冲突"),
     ("G-文档", "doc/indexcheck.py", "设计篇索引一致 + 章节号连续"),
 ]
@@ -45,6 +46,8 @@ def main() -> int:
         if script == "abi.py":
             args.append("--check")
         elif script == "benchgate.py":
+            args.append("--check")
+        elif script == "golden.py":
             args.append("--check")
         print(f"\n>>> [{code}] {script} — {desc}")
         try:

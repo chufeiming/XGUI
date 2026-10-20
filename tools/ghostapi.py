@@ -21,6 +21,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdecl  # noqa: E402  公共头解析共享库（extern "C" 块的配平扫描）
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INC = os.path.join(REPO, "include")
 SRC = os.path.join(REPO, "src")
@@ -43,18 +46,18 @@ def declared() -> set[str]:
                 continue
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            for m in re.finditer(r'extern\s+"C"\s*\{(.*?)\n\}', text, flags=re.S):
-                block = m.group(1)
-                for dm in DECL_RE.finditer(block):
-                    name = dm.group(1)
-                    if name.startswith("XgI"):
-                        continue
-                    # 取声明所在的整段（用于判断 inline）
-                    start = block.rfind(";", 0, dm.start()) + 1
-                    seg = block[start:dm.end()]
-                    if INLINE_MARK.search(seg):
-                        continue
-                    out.add(name)
+            # ⚠ **必须用配平扫描**（tools/cdecl.py）：旧的正则 `\n\}` 收尾会在
+            # 块内**第一个结构体的闭合花括号**处截断 —— 而那个 `}` 就在行首
+            # （`} XgAppConfig;`）。后果：本门禁长期只识别到 38 个声明，
+            # **幽灵 API 检测形同虚设**且因"从不报红"而无人察觉。
+            # cdecl.decls_in_blocks 还顺带排除了**函数指针 typedef**
+            # （`typedef XgStatus (*XgFn)(...)`）——它不是函数，没有符号。
+            for ret, name, args in cdecl.decls_in_blocks(text):
+                if name.startswith("XgI"):
+                    continue
+                if INLINE_MARK.search(ret + " " + name + "(" + args + ")"):
+                    continue
+                out.add(name)
     return out
 
 

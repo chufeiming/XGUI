@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+# =============================================================================
+#  XGUI — 门禁：黄金快照比对（像素级回归）
+#
+#  职责：把"引擎渲染出的 PNG"与"入库的基线 PNG"逐像素比对，输出**差异统计**，
+#        并按**场景显式声明**的容差档位判定红/绿。
+#
+#  三条纪律（16 篇 §2 / 26 篇 Q5）：
+#    1. **容差分档固定，不得为了绿而放宽**：三档由场景在清单里显式声明，
+#       比对时**不得**临时放宽，也不得"先看差异再挑档"。
+#    2. **必须报差异统计**：只报"通过/失败"是不合格的——差异像素数、最大通道差、
+#       差异分布（直方图）与样例坐标都是定位问题所必需。
+#    3. **基线缺失 = SKIPPED，不是通过**：基线尚未生成时如实报 SKIPPED，
+#       绝不静默放行（与 tools/a11y_gate.py 同一纪律：门禁空洞不得当绿灯）。
+#
+#  PNG 口径（与 examples/Support/ImageIO.* 一致）：
+#    · **唯一的 PNG 产出者是引擎自己的 ImageIO.PngEncode**（自研 inflate/deflate，
+#      无 zlib 依赖）；本工具**不重新编码**，--record 只做**字节级复制**。
+#    · 本工具的读回是 ImageIO 解码子集的**只读镜像**（8 位、非隔行、
+#      色彩类型 0/2/3/4/6）；两者的一致性由 tests/Golden/GoldenTest.cpp
+#      用引擎写出的 PNG **交叉验证**（不是靠"两边各写各的"蒙混）。
+#
+#  用法：
+#      python3 tools/golden.py --help
+#      python3 tools/golden.py --record                  # 生成/更新基线
+#      python3 tools/golden.py --check                   # 门禁比对（判红）
+#      python3 tools/golden.py --report                  # 只报告，不判红
+#      python3 tools/golden.py --check --baseline a.png --current b.png \
+#                            --tolerance gray-aa        # 单对文件模式
+#
+#  退出码：0 = 通过（或如实 SKIPPED）；1 = 判红；2 = 用法错误。
+# =============================================================================
+"""XGUI 黄金快照比对器。"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import struct
+import sys
+import zlib
+from dataclasses import dataclass, field
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_MANIFEST = os.path.join(REPO, "tests", "Golden", "manifest.txt")
+# 当前渲染的默认落点：可用环境变量 XGUI_GOLDEN_CURRENT_DIR 覆盖
+# （不同构建目录 / 不同机器的产物路径不同，清单里也可逐场景覆盖）。
+DEFAULT_CURRENT_DIR = os.environ.get(
+    "XGUI_GOLDEN_CURRENT_DIR", os.path.join(REPO, "build", "golden"))
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+# 解码限额：与 ImageIO 的 kMaxImagePixels 同量级，防止"声明 1e9×1e9 的 PNG"
+# 在校验前就 OOM（12 篇 §2.2 / 13 篇 §5 图像对抗）。
+MAX_PIXELS = 64 * 1024 * 1024
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 容差分档（固定三档）
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class Tolerance:
+    """一个容差档位。"""
+
+    name: str
+    channel: int              # 每通道绝对容差
+    allow_color_swap: bool    # 是否允许 R/B 色序互换（子像素抗锯齿的典型症状）
+    desc: str
+
+
+TOLERANCES: dict[str, Tolerance] = {
+    "none": Tolerance(
+        "none", 0, False,
+        "无抗锯齿：逐通道必须精确相等（矩形/文本/图标等无 AA 的场景）"),
+    "gray-aa": Tolerance(
+        "gray-aa", 1, False,
+        "灰度抗锯齿：每通道 ±1（灰度 AA 的边缘像素允许 1 级灰阶抖动）"),
+    "subpixel-aa": Tolerance(
+        "subpixel-aa", 2, True,
+        "子像素抗锯齿：每通道 ±2，且允许 R/B 色序互换（ClearType 类渲染）"),
+}
+
+# 差异直方图的分桶（上界，含）
+HIST_BUCKETS = (1, 2, 4, 8, 16, 32, 64, 127, 255)
+
+
+def bucket_label(lo: int, hi: int) -> str:
+    return f"Δ{lo}" if lo == hi else f"Δ{lo}-{hi}"
+
+
+def hist_bucket(delta: int) -> int:
+    for b in HIST_BUCKETS:
+        if delta <= b:
+            return b
+    return 256
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PNG 读回（ImageIO 解码子集的只读镜像）
+# ─────────────────────────────────────────────────────────────────────────────
+class PngError(Exception):
+    """PNG 读回失败（结构非法 / 格式不支持 / 超限）。"""
+
+
+@dataclass
+class Image:
+    """解码后的图像：8 位 RGBA，行优先。"""
+
+    width: int
+    height: int
+    rgba: bytes
+
+    def pixel(self, x: int, y: int) -> tuple[int, int, int, int]:
+        off = (y * self.width + x) * 4
+        return (self.rgba[off], self.rgba[off + 1], self.rgba[off + 2], self.rgba[off + 3])
+
+
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter(filt: int, cur: bytearray, prev: bytes, bpp: int) -> None:
+    """反转一行 PNG 滤波器（类型 0–4）。"""
+    n = len(cur)
+    if filt == 0:
+        return
+    if filt == 1:
+        for i in range(bpp, n):
+            cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+    elif filt == 2:
+        for i in range(n):
+            cur[i] = (cur[i] + prev[i]) & 0xFF
+    elif filt == 3:
+        for i in range(n):
+            left = cur[i - bpp] if i >= bpp else 0
+            cur[i] = (cur[i] + ((left + prev[i]) >> 1)) & 0xFF
+    elif filt == 4:
+        for i in range(n):
+            left = cur[i - bpp] if i >= bpp else 0
+            upleft = prev[i - bpp] if i >= bpp else 0
+            cur[i] = (cur[i] + _paeth(left, prev[i], upleft)) & 0xFF
+    else:
+        raise PngError(f"未知的行过滤器类型 {filt}")
+
+
+def decode_png(data: bytes) -> Image:
+    """读回 PNG（8 位、非隔行）。"""
+    if not data.startswith(PNG_SIG):
+        raise PngError("不是 PNG（签名不符）")
+
+    pos = len(PNG_SIG)
+    width = height = bit_depth = color_type = interlace = -1
+    idat = bytearray()
+    palette = b""
+    trns = b""
+    while pos + 8 <= len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        ctype = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if len(body) < length:
+            raise PngError(f"chunk {ctype!r} 截断")
+        pos += 12 + length
+        if ctype == b"IHDR":
+            if length < 13:
+                raise PngError("IHDR 长度非法")
+            (width, height, bit_depth, color_type, comp, filt, interlace) = \
+                struct.unpack(">IIBBBBB", body[:13])
+            if comp != 0 or filt != 0:
+                raise PngError("PNG 压缩/过滤方式非法")
+        elif ctype == b"PLTE":
+            palette = body
+        elif ctype == b"tRNS":
+            trns = body
+        elif ctype == b"IDAT":
+            idat += body
+        elif ctype == b"IEND":
+            break
+
+    if width < 0:
+        raise PngError("缺 IHDR")
+    if interlace != 0:
+        raise PngError("隔行 PNG 不支持（与 ImageIO 同口径）")
+    if bit_depth != 8:
+        raise PngError(f"仅支持 8 位深度（实际 {bit_depth}）")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    if channels is None:
+        raise PngError(f"不支持的色彩类型 {color_type}")
+    if color_type == 3 and len(palette) < 3:
+        raise PngError("调色板 PNG 缺 PLTE")
+    if width <= 0 or height <= 0:
+        raise PngError("尺寸非法")
+    if width * height > MAX_PIXELS:
+        raise PngError(f"超过像素限额 {MAX_PIXELS}")
+
+    try:
+        raw = zlib.decompress(bytes(idat))
+    except zlib.error as exc:
+        raise PngError(f"IDAT 解压失败：{exc}") from exc
+
+    stride = width * channels
+    if len(raw) < (stride + 1) * height:
+        raise PngError("扫描线数据不足")
+
+    out = bytearray(width * height * 4)
+    prev = bytes(stride)
+    for y in range(height):
+        base = y * (stride + 1)
+        filt = raw[base]
+        cur = bytearray(raw[base + 1:base + 1 + stride])
+        _unfilter(filt, cur, prev, channels)
+        row = y * width * 4
+        for x in range(width):
+            px = x * channels
+            if color_type == 0:
+                r = g = b = cur[px]
+                a = 255
+            elif color_type == 2:
+                r, g, b = cur[px], cur[px + 1], cur[px + 2]
+                a = 255
+            elif color_type == 3:
+                idx = cur[px]
+                r = palette[idx * 3]
+                g = palette[idx * 3 + 1]
+                b = palette[idx * 3 + 2]
+                a = trns[idx] if idx < len(trns) else 255
+            elif color_type == 4:
+                r = g = b = cur[px]
+                a = cur[px + 1]
+            else:  # color_type == 6
+                r, g, b, a = cur[px], cur[px + 1], cur[px + 2], cur[px + 3]
+            off = row + x * 4
+            out[off] = r
+            out[off + 1] = g
+            out[off + 2] = b
+            out[off + 3] = a
+        prev = bytes(cur)
+
+    return Image(width, height, bytes(out))
+
+
+def read_png(path: str) -> Image:
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        raise PngError(f"读文件失败：{exc}") from exc
+    return decode_png(data)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 差异统计
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass
+class PixelDiff:
+    """一个超出容差的像素。"""
+
+    x: int
+    y: int
+    base: tuple[int, int, int, int]
+    cur: tuple[int, int, int, int]
+    deltas: tuple[int, int, int, int]
+
+
+@dataclass
+class DiffReport:
+    """一次比对的完整结论。"""
+
+    case: str
+    tier: str
+    verdict: str                     # PASS / FAIL / SIZE-MISMATCH / ERROR / SKIPPED
+    message: str = ""
+    base_size: tuple[int, int] | None = None
+    cur_size: tuple[int, int] | None = None
+    total_pixels: int = 0
+    diff_pixels: int = 0
+    max_delta: int = 0
+    swapped_pixels: int = 0
+    hist: dict[str, int] = field(default_factory=dict)
+    samples: list[PixelDiff] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        return self.verdict in ("FAIL", "SIZE-MISMATCH", "ERROR")
+
+
+def compare_images(case: str, base: Image, cur: Image, tier: Tolerance,
+                   max_samples: int = 10) -> DiffReport:
+    """逐像素比对，产出差异统计。"""
+    report = DiffReport(case=case, tier=tier.name, verdict="PASS")
+    report.base_size = (base.width, base.height)
+    report.cur_size = (cur.width, cur.height)
+
+    if (base.width, base.height) != (cur.width, cur.height):
+        report.verdict = "SIZE-MISMATCH"
+        report.message = (f"尺寸不一致：基线 {base.width}x{base.height} / "
+                          f"当前 {cur.width}x{cur.height}")
+        return report
+
+    report.total_pixels = base.width * base.height
+    hist: dict[int, int] = {}
+    for y in range(base.height):
+        for x in range(base.width):
+            bp = base.pixel(x, y)
+            cp = cur.pixel(x, y)
+            d = (abs(bp[0] - cp[0]), abs(bp[1] - cp[1]),
+                 abs(bp[2] - cp[2]), abs(bp[3] - cp[3]))
+            worst = max(d)
+            if worst <= tier.channel:
+                continue
+            if tier.allow_color_swap:
+                sp = (cp[2], cp[1], cp[0], cp[3])
+                sd = (abs(bp[0] - sp[0]), abs(bp[1] - sp[1]),
+                      abs(bp[2] - sp[2]), abs(bp[3] - sp[3]))
+                if max(sd) <= tier.channel:
+                    report.swapped_pixels += 1
+                    continue
+            report.diff_pixels += 1
+            if worst > report.max_delta:
+                report.max_delta = worst
+            key = hist_bucket(worst)
+            hist[key] = hist.get(key, 0) + 1
+            if len(report.samples) < max_samples:
+                report.samples.append(PixelDiff(x, y, bp, cp, d))
+
+    report.hist = {}
+    prev = 0
+    for b in HIST_BUCKETS:
+        count = hist.get(b, 0)
+        if count:
+            report.hist[bucket_label(prev + 1, b)] = count
+        prev = b
+    if hist.get(256):
+        report.hist["Δ256+"] = hist[256]
+
+    if report.diff_pixels:
+        report.verdict = "FAIL"
+        report.message = (f"{report.diff_pixels} 个像素超出容差"
+                          f"（档位 {tier.name}，逐通道容差 {tier.channel}）")
+    return report
+
+
+def format_report(rep: DiffReport) -> str:
+    """把比对结论格式化成人类可读的报告（**必须含差异统计**）。"""
+    lines: list[str] = []
+    lines.append(f"[golden] case={rep.case}  tier={rep.tier}  verdict={rep.verdict}")
+    if rep.verdict == "RECORDED":
+        lines.append(f"  → {rep.message}")
+        return "\n".join(lines)
+    if rep.verdict == "SKIPPED":
+        lines.append(f"  → 跳过：{rep.message}")
+        return "\n".join(lines)
+    if rep.base_size and rep.cur_size:
+        lines.append(f"  尺寸: 基线 {rep.base_size[0]}x{rep.base_size[1]} / "
+                     f"当前 {rep.cur_size[0]}x{rep.cur_size[1]}")
+    if rep.verdict in ("SIZE-MISMATCH", "ERROR"):
+        lines.append(f"  → 判红：{rep.message}")
+        return "\n".join(lines)
+    ratio = (rep.diff_pixels / rep.total_pixels * 100.0) if rep.total_pixels else 0.0
+    lines.append(f"  像素: 总 {rep.total_pixels}，差异 {rep.diff_pixels} "
+                 f"({ratio:.4f}%)，最大通道差 {rep.max_delta}")
+    if rep.swapped_pixels:
+        lines.append(f"  色序差异（{rep.tier} 档允许 R/B 互换）: {rep.swapped_pixels}")
+    if rep.hist:
+        dist = "  ".join(f"{k}:{v}" for k, v in rep.hist.items())
+        lines.append(f"  差异分布: {dist}")
+    if rep.samples:
+        lines.append(f"  差异像素样例（前 {len(rep.samples)} 个）:")
+        for s in rep.samples:
+            lines.append(f"    ({s.x},{s.y}) 基线={s.base} 当前={s.cur} Δ={s.deltas}")
+    if rep.verdict == "FAIL":
+        lines.append(f"  → 判红：{rep.message}")
+    else:
+        lines.append("  → 通过")
+    return "\n".join(lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 场景清单
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass
+class Case:
+    """一个黄金快照场景。"""
+
+    name: str
+    tier: str
+    baseline: str
+    current: str
+
+
+def parse_manifest(path: str) -> list[Case]:
+    """读场景清单（TSV：name / tier / baseline / current）。"""
+    cases: list[Case] = []
+    base_dir = os.path.dirname(os.path.abspath(path))
+    with open(path, encoding="utf-8") as f:
+        for lineno, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            cols = [c.strip() for c in raw.rstrip("\n").split("\t")]
+            if len(cols) < 2:
+                raise ValueError(f"{path}:{lineno}: 列数不足（至少 name 与 tier）")
+            name = cols[0]
+            tier = cols[1]
+            if tier not in TOLERANCES:
+                raise ValueError(f"{path}:{lineno}: 未知容差档位 '{tier}'"
+                                 f"（可选：{', '.join(sorted(TOLERANCES))}）")
+            baseline = cols[2] if len(cols) > 2 and cols[2] not in ("", "-") else \
+                os.path.join(base_dir, f"{name}.png")
+            current = cols[3] if len(cols) > 3 and cols[3] not in ("", "-") else \
+                os.path.join(DEFAULT_CURRENT_DIR, f"{name}.png")
+            if not os.path.isabs(baseline):
+                baseline = os.path.normpath(os.path.join(base_dir, baseline))
+            if not os.path.isabs(current):
+                current = os.path.normpath(os.path.join(base_dir, current))
+            cases.append(Case(name, tier, baseline, current))
+    return cases
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 三种模式
+# ─────────────────────────────────────────────────────────────────────────────
+def run_case(case: Case, mode: str, max_samples: int) -> DiffReport:
+    """跑一个场景。mode ∈ {record, check, report}。"""
+    tier = TOLERANCES[case.tier]
+
+    if mode == "record":
+        if not os.path.exists(case.current):
+            rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
+            rep.message = f"当前渲染不存在：{case.current}"
+            return rep
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="RECORDED")
+        if os.path.abspath(case.current) == os.path.abspath(case.baseline):
+            # 基线与当前渲染是同一个文件：无需复制（直接复制会抛 SameFileError）。
+            rep.message = f"基线已是当前渲染（同一文件，无需复制）：{case.baseline}"
+            return rep
+        try:
+            base_dir = os.path.dirname(case.baseline)
+            if base_dir:
+                os.makedirs(base_dir, exist_ok=True)
+            # **字节级复制**：不重新编码——基线的唯一产出者是引擎自己的 ImageIO。
+            shutil.copyfile(case.current, case.baseline)
+        except OSError as exc:
+            rep.verdict = "ERROR"
+            rep.message = f"基线写入失败：{exc}"
+            return rep
+        rep.message = f"基线已记录：{case.baseline}"
+        return rep
+
+    # check / report
+    if not os.path.exists(case.baseline):
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
+        rep.message = f"基线尚未生成：{case.baseline}"
+        return rep
+    if not os.path.exists(case.current):
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
+        rep.message = f"当前渲染缺失：{case.current}（回归网没有跑起来）"
+        return rep
+    try:
+        base = read_png(case.baseline)
+    except PngError as exc:
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
+        rep.message = f"基线 PNG 读回失败：{exc}"
+        return rep
+    try:
+        cur = read_png(case.current)
+    except PngError as exc:
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
+        rep.message = f"当前 PNG 读回失败：{exc}"
+        return rep
+    return compare_images(case.name, base, cur, tier, max_samples)
+
+
+def report_verdict(rep: DiffReport) -> str:
+    """把 verdict 翻成一句话结论。"""
+    if rep.verdict == "SKIPPED":
+        return f"SKIPPED: {rep.message}"
+    if rep.verdict == "RECORDED":
+        return f"RECORDED: {rep.message}"
+    if rep.verdict == "ERROR":
+        return f"FAIL: {rep.message}"
+    if rep.verdict == "SIZE-MISMATCH":
+        return f"FAIL: {rep.message}"
+    if rep.verdict == "FAIL":
+        return f"FAIL: {rep.message}"
+    return "PASS"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="golden.py",
+        description="XGUI 黄金快照比对器（逐像素 + 固定容差分档）",
+        epilog="容差档位：none(±0) / gray-aa(±1) / subpixel-aa(±2 且允许 R/B 色序互换)；"
+               "档位由场景清单显式声明，比对时不得放宽。")
+    ap.add_argument("--record", action="store_true", help="把当前渲染记为基线（字节级复制）")
+    ap.add_argument("--check", action="store_true", help="与基线比对，判红返回非 0")
+    ap.add_argument("--report", action="store_true", help="只报告差异统计，不判红")
+    ap.add_argument("--manifest", default=DEFAULT_MANIFEST, help="场景清单路径")
+    ap.add_argument("--case", default=None, help="只跑清单里的某个场景")
+    ap.add_argument("--baseline", default=None, help="单对模式：基线 PNG")
+    ap.add_argument("--current", default=None, help="单对模式：当前 PNG")
+    ap.add_argument("--tolerance", default=None,
+                    choices=sorted(TOLERANCES), help="单对模式：容差档位")
+    ap.add_argument("--max-samples", type=int, default=10,
+                    help="报告里最多列出多少个差异像素样例（默认 10）")
+    ap.add_argument("--dump-pixel", default=None, metavar="X,Y",
+                    help="读回 PNG 并打印某个像素的 RGBA（只读排查用）")
+    args = ap.parse_args()
+
+    # ── 只读排查：打印像素值 ────────────────────────────────────────────────
+    if args.dump_pixel:
+        path = args.current or args.baseline
+        if not path:
+            print("[golden] FAIL: --dump-pixel 需要 --current 或 --baseline 指定文件",
+                  file=sys.stderr)
+            return 2
+        try:
+            x, y = (int(v) for v in args.dump_pixel.split(","))
+            img = read_png(path)
+        except (ValueError, PngError) as exc:
+            print(f"[golden] FAIL: {exc}", file=sys.stderr)
+            return 1
+        if not (0 <= x < img.width and 0 <= y < img.height):
+            print(f"[golden] FAIL: 像素 ({x},{y}) 越界（图像 {img.width}x{img.height}）",
+                  file=sys.stderr)
+            return 1
+        r, g, b, a = img.pixel(x, y)
+        print(f"{r},{g},{b},{a}")
+        return 0
+
+    modes = [m for m, v in (("record", args.record), ("check", args.check),
+                            ("report", args.report)) if v]
+    if len(modes) != 1:
+        ap.error("必须且只能指定一种模式：--record / --check / --report")
+    mode = modes[0]
+
+    # ── 单对模式 ────────────────────────────────────────────────────────────
+    if args.baseline or args.current:
+        if not (args.baseline and args.current):
+            ap.error("单对模式需要同时给 --baseline 与 --current")
+        tier_name = args.tolerance or "none"
+        case = Case("adhoc", tier_name, os.path.abspath(args.baseline),
+                    os.path.abspath(args.current))
+        rep = run_case(case, mode, args.max_samples)
+        print(format_report(rep))
+        print(report_verdict(rep))
+        if mode == "report":
+            return 0
+        if rep.verdict == "SKIPPED":
+            print("[golden] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
+            return 0
+        return 1 if rep.failed else 0
+
+    # ── 清单模式 ────────────────────────────────────────────────────────────
+    if not os.path.exists(args.manifest):
+        print(f"[golden] SKIPPED: 场景清单不存在：{args.manifest}")
+        print("[golden] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
+        return 0
+    try:
+        cases = parse_manifest(args.manifest)
+    except (OSError, ValueError) as exc:
+        print(f"[golden] FAIL: 场景清单解析失败：{exc}", file=sys.stderr)
+        return 1
+    if args.case:
+        cases = [c for c in cases if c.name == args.case]
+        if not cases:
+            print(f"[golden] FAIL: 清单里没有场景 '{args.case}'", file=sys.stderr)
+            return 1
+    if not cases:
+        print(f"[golden] SKIPPED: 场景清单为空：{args.manifest}（基线尚未生成）")
+        print("[golden] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
+        return 0
+
+    n_pass = n_fail = n_skip = 0
+    for case in cases:
+        try:
+            rep = run_case(case, mode, args.max_samples)
+        except OSError as exc:
+            # 任何 I/O 意外都必须**变成结论**，而不是抛栈（栈不是诊断，是噪音）。
+            rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
+            rep.message = f"比对过程失败：{exc}"
+        print(format_report(rep))
+        verdict_line = report_verdict(rep)
+        print(verdict_line)
+        if rep.verdict == "SKIPPED":
+            n_skip += 1
+        elif rep.failed:
+            n_fail += 1
+        else:
+            n_pass += 1
+
+    print(f"[golden] 汇总: 共 {len(cases)} 例，通过 {n_pass}，判红 {n_fail}，跳过 {n_skip}")
+    if n_skip:
+        print("[golden] ⚠ SKIPPED 项是**已登记的门禁空洞**，不得视为通过。")
+    if mode == "report":
+        return 0
+    if n_fail:
+        print(f"[golden] FAIL: {n_fail} 个场景与基线不符", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

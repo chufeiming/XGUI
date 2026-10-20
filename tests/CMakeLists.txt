@@ -39,3 +39,39 @@ if(xgui_integration_srcs)
     endif()
     add_test(NAME xgui_integration COMMAND xgui_integration_tests)
 endif()
+
+# ── 黄金快照门禁自测（tests/Golden/GoldenTest.cpp） ───────────────────────
+#
+#  夹具由**引擎自己的 PNG 编码器**产出（examples/Support/ImageIO），比对由
+#  tools/golden.py 执行——于是一份夹具同时验证"比对器判定语义"与
+#  "PNG 读回与引擎写出的语义一致"。
+#
+#  ⚠ examples/Support/ImageIO.cpp 在此**只读引用**：黄金快照的 PNG 编解码
+#     全仓只有这一份实现，快照门禁不得另写一套（写两套必然漂移）。
+#
+#  ⚠ 直接编译 Framework/Runner.cpp 而不链接 xgui_testframework：后者带自己的
+#     main()，而本目标需要自己的入口（无 Python 解释器时返回 77 = SKIPPED，
+#     如实登记为"跳过"，不得当通过）。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Golden/GoldenTest.cpp")
+    add_executable(xgui_golden_tests
+        Golden/GoldenTest.cpp
+        Framework/Runner.cpp
+        "${CMAKE_SOURCE_DIR}/examples/Support/ImageIO.cpp")
+    target_include_directories(xgui_golden_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_SOURCE_DIR}/examples/Support")
+    target_link_libraries(xgui_golden_tests PRIVATE xgui_flags)
+    # 路径里的反斜杠会落进 C 字符串字面量变成转义序列 ⇒ 统一转正斜杠。
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}" _golden_root)
+    if(Python3_EXECUTABLE)
+        file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" _golden_python)
+    else()
+        set(_golden_python "")
+    endif()
+    target_compile_definitions(xgui_golden_tests PRIVATE
+        XGUI_GOLDEN_REPO_ROOT="${_golden_root}"
+        XGUI_GOLDEN_PYTHON="${_golden_python}")
+    add_test(NAME xgui_golden COMMAND xgui_golden_tests)
+    set_tests_properties(xgui_golden PROPERTIES SKIP_RETURN_CODE 77)
+endif()

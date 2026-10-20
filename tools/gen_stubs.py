@@ -29,6 +29,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdecl  # noqa: E402  公共头解析共享库（extern "C" 块的配平扫描）
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INC = os.path.join(REPO, "include")
 SRC = os.path.join(REPO, "src")
@@ -208,25 +211,10 @@ def collect_decls() -> dict[str, list[tuple[str, str, str, str]]]:
                 continue  # C++ 封装层是纯头内联，不产生符号
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-            text = re.sub(r"//[^\n]*", "", text)
             found: list[tuple[str, str, str, str]] = []
-            for blk in extern_c_blocks(text):
-                for dm in DECL.finditer(blk):
-                    decl = " ".join(dm.group(0).split())
-                    # 过滤**函数指针 typedef**：形如
-                    # `typedef XgDispatchResult (*XgEventHandlerFn)(XgEvent*, void*);`
-                    # 会被上面的正则误判成一个名为 XgEventHandlerFn 的函数——
-                    # 它是**类型定义**，没有符号，不该生成桩。
-                    if "typedef" in decl:
-                        continue
-                    name = dm.group(1)
-                    args = " ".join(dm.group(2).split())
-                    # 返回类型 = 声明中函数名之前的那一段
-                    head = decl[: decl.index(name)]
-                    ret = head.strip()
-                    ret = re.sub(r"\b(static|inline|extern)\b", "", ret).strip()
-                    found.append((ret, name, args, rel))
+            # 用共享解析库（配平扫描 + 排除函数指针 typedef）
+            for ret, name, args in cdecl.decls_in_blocks(text):
+                found.append((ret, name, args, rel))
             if found:
                 out[rel] = found
     return out
