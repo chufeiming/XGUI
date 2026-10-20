@@ -1,0 +1,13 @@
+# XGUI benchmark
+# samples=7 (min is the baseline value), warmup=2
+# suite	samples	op_per_sec	min_ns	median_ns	max_ns	spread_pct	trusted
+core_arena_alloc	200000	123951679	1613532	2195393	2564495	58.94	NO
+#   WARN: core_arena_alloc spread 58.94% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
+core_handle_roundtrip	2000000	142011212	14083395	14272751	15782736	12.07	NO
+#   WARN: core_handle_roundtrip spread 12.07% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
+core_mem_alloc_free	500000	17787529	28109581	29071228	29875066	6.28	NO
+#   WARN: core_mem_alloc_free spread 6.28% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
+core_status_lookup	2000000	57435006	34821969	36712177	37613361	8.02	NO
+#   WARN: core_status_lookup spread 8.02% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
+core_thread_current	2000000	328294828	6092085	6513255	6724823	10.39	NO
+#   WARN: core_thread_current spread 10.39% > 5% ⇒ 测量不可信，本套件不参与 G6 判定

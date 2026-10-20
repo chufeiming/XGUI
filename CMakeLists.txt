@@ -175,7 +175,9 @@ endif()
 # 性能基准
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_BENCH AND EXISTS "${XGUI_TOOLS_DIR}/Bench")
-    add_executable(xgui_bench "${XGUI_TOOLS_DIR}/Bench/Main.cpp")
+    add_executable(xgui_bench
+        "${XGUI_TOOLS_DIR}/Bench/Main.cpp"
+        "${XGUI_TOOLS_DIR}/Bench/Bench.cpp")
     target_link_libraries(xgui_bench PRIVATE xgui_flags)
     if(TARGET xgui_core)
         target_link_libraries(xgui_bench PRIVATE xgui_core)
