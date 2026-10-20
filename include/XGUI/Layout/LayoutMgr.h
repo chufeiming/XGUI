@@ -24,6 +24,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-20  rev2  追加 XgLayoutMgr_Release（布局对象表按创建累积，
+ *                       无释放口 ⇒ 宿主不释放则线性增长）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUTMGR_H
 #define XGUI_LAYOUT_LAYOUTMGR_H
@@ -111,6 +113,19 @@ XgStatus XgLayoutMgr_AskKind(XgLayout layout, XgLayoutKind* out);
  * @see XgLayoutKind
  */
 XgStatus XgLayoutMgr_ListKinds(XgLayoutKind* buf, int32_t cap, int32_t* outCount);
+
+/**
+ * @brief 释放布局对象。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **幂等**：已释放的布局对象返回 `XG_STALE_HANDLE`。
+ * @warning 布局对象表按创建累积 ⇒ 宿主若不释放，**表会随布局数线性增长**。
+ * @see XgLayoutMgr_Create()
+ */
+XgStatus XgLayoutMgr_Release(XgLayout layout);
 
 #ifdef __cplusplus
 } /* extern "C" */

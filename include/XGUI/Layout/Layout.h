@@ -33,6 +33,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-20  rev2  追加 XgLayout_AskGeometry（L6→L7 的几何回读口；
+ *                       没有它 L6 算出的矩形只能看文本 ⇒ L6/L7 无法闭环）
+ *                       并补 XgLayout_Invalidate 的深度限额说明
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUT_H
 #define XGUI_LAYOUT_LAYOUT_H
@@ -121,6 +124,8 @@ XgStatus XgLayout_Arrange(XgLayout layout, XgHandle widget, const XgRectF* rect)
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 失效**沿父链向上传播**（08 篇 §6.2）：祖先的尺寸可能依赖该控件。
  * @warning 本接口**不触发立即求解**；求解在下一帧的布局阶段统一进行。
+ * @note 父链**成环**时传播会超出深度限额 ⇒ 返回 `XG_LAYOUT_DEPTH_LIMIT`
+ *       （**不静默截断**——截断会让上层以为失效已传播到位）。
  * @see XgLayout_Solve()
  */
 XgStatus XgLayout_Invalidate(XgLayout layout, XgHandle widget);
@@ -167,6 +172,23 @@ XgStatus XgLayout_AskStats(XgLayout layout, XgLayoutStats* out);
  */
 XgStatus XgLayout_Dump(XgLayout layout, XgHandle container,
                         char* buf, int32_t cap, int32_t* outBytes);
+
+/**
+ * @brief 读回某子控件被布置后的矩形。[STABLE]
+ * @param[in]  layout 布局对象句柄。
+ * @param[in]  child  子控件句柄（须在该布局的约束图里）。
+ * @param[out] out    矩形（失败时**不写**）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout/out 无效。
+ * @retval XG_STALE_HANDLE 布局对象悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_NOT_FOUND   child 不在该布局的约束图里，或**尚未被布置**。
+ * @note 坐标系与 `XgLayout_Arrange()` 一致 ⇒ 读回值与 Arrange 写入的**逐位相同**
+ *       （不是"近似相同"：上层据此摆放子控件，必须精确）。
+ * @warning 本接口是 L6 与 L7 之间**唯一**的几何回读口——没有它，L6 算出的矩形
+ *          只能从 `XgLayout_Dump()` 的文本里看 ⇒ L6/L7 无法闭环。
+ */
+XgStatus XgLayout_AskGeometry(XgLayout layout, XgHandle child, XgRectF* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
