@@ -45,6 +45,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
  *============================================================================*/
+#include "Widget/Internal/A11yCore.h"
+#include "Widget/Internal/DefaultPaint.h"
 #include "Widget/Internal/WidgetCore.h"
 
 #include <string.h>
@@ -55,6 +57,7 @@
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
+#include "XGUI/Layout/Scroll.h"
 
 namespace {
 
@@ -323,6 +326,9 @@ void coreReleaseSubtree(XgWNode* root) {
         }
         /* ⚠ 释放前必须把要用到的字段取出来：FreeNode 之后节点内存即失效 */
         const bool isItem = current->isItem;
+        /* 通知 L6 丢弃该句柄的滚动状态（L7 → L6 是合法的向下依赖）。
+         * ⚠ 必须在 FreeNode **之前**调用——之后句柄已失效。 */
+        (void)XgScroll_Release(current->handle);
         current->state = XG_WIDGET_STATE_DESTROYED;
         if (current->pendingCounted) {
             current->pendingCounted = false;
@@ -491,6 +497,12 @@ XgStatus XgWidgetCore_Attach(XgWNode* node, XgWNode* parent) {
     parent->dirtyRelayout = true;
     parent->dirtyRepaint = true;
     noteDepth(depth);
+    /* 挂载时按 kind 自动登记默认可访问角色。
+     * ⚠ **必须在挂载之后登记**：a11y 影子要挂进"最近的树祖先"，挂载前登记
+     *   会留下**没有父链的孤儿子节点** ⇒ `XgA11y_ValidateTree` 报"父链断裂"。
+     *   （游离控件不登记：它还不可见，a11y 门禁的"可见可绘制"前提不成立。）
+     * ⚠ 登记的是**默认角色**，控件随后可显式覆盖一次（列表项 ⇒ LIST_ITEM…）。 */
+    (void)XgIA11y_AutoRegister(node->handle, node->kind);
     return XG_OK;
 }
 
@@ -544,6 +556,14 @@ XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
         if (fn == nullptr && current->hasHooks) {
             fn = current->hooks.paint;
             user = nullptr;  /* 钩子表无 user 字段（契约缺口，见交付报告） */
+        }
+        if (fn == nullptr) {
+            /* **kind 默认绘制**：既无绘制回调、又无钩子表时，按控件种类取默认
+             * 绘制器（13 个行为型控件各有默认外观）。没有默认绘制器的种类
+             * ⇒ 保持"不画"——**不是画一个空壳**。
+             * ⚠ 取到绘制器后**仍由核心调用**：绘制期记账（禁止修改状态）在
+             *   核心，默认绘制必须与自定义绘制走同一条路径。 */
+            fn = XgIWidget_DefaultPaint(current->kind);
         }
         if (fn != nullptr) {
             XgPaintCtx local = *ctx;
