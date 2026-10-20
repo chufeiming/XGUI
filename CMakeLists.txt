@@ -240,6 +240,33 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 引擎配套工具：绘制一致性台（drawbench）
+#
+#  它是 **L2/L4 的验收器**：离屏表面 → 场景录制 → PaintCmd 流 → CPU 光栅 →
+#  像素缓冲 → PNG。全程无 DISPLAY，故黄金快照能在 CI 上产出。
+#
+#  只链接**它真正用到的层**（Core/Platform/Draw/Render），不链接 xgui_core 全家桶——
+#  一是让"这条链路自己是否成立"可判定，二是避免被其它层的在途改动阻塞。
+#
+#  ⚠ 必须在 examples/ 之后声明：它要用支撑层的 PNG 编码器
+#    （examples/Support/ImageIO.h，自研 inflate，无第三方依赖）。
+# ─────────────────────────────────────────────────────────────────────────────
+if(EXISTS "${XGUI_TOOLS_DIR}/drawbench/Main.cpp")
+    add_executable(xgui_bench_draw "${XGUI_TOOLS_DIR}/drawbench/Main.cpp")
+    target_link_libraries(xgui_bench_draw PRIVATE xgui_flags)
+    foreach(_lvl Core Platform Draw Render)
+        if(TARGET xgui_${_lvl})
+            target_link_libraries(xgui_bench_draw PRIVATE xgui_${_lvl})
+        endif()
+    endforeach()
+    if(TARGET xgui_support)
+        target_link_libraries(xgui_bench_draw PRIVATE xgui_support)
+    else()
+        message(FATAL_ERROR "drawbench 需要 xgui_support（examples/Support）")
+    endif()
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 单元/集成测试
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_TESTS AND EXISTS "${XGUI_TESTS_DIR}/CMakeLists.txt")
