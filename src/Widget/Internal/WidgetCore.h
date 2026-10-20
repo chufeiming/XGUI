@@ -1,0 +1,180 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   WidgetCore.h
+ *  模块:   widget（L7 控件与样式） / internal（控件内核节点模型与层内核对接口）
+ *  职责:   L7 节点模型（对象表、父子链、生命周期）与供兄弟层调用的内核入口
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **L7 自持对象表，而不是复用 L0 的对象表**：09 篇 §2.3 设想父子树挂在
+ *      L0 对象表的槽位上，但 L0 的 Store 是 **Core 私有头**（`Core/Internal/
+ *      Store.h`），而门禁 G4（depscan）明文规定"Internal 私有头只在本层内可见"
+ *      ——L7 无法引用它；L0 也没有公开的"创建对象"入口（公共头里没有
+ *      `XgObject_Create`）。故 L7 维护**自己的槽位表**，句柄位布局仍遵��
+ *      `XgHandle_Make`（partition|slot|gen），世代号语义与 L0 一致。
+ *
+ *      **分区号取 1 而非 0**：L0 对象表的分区号是 0。若 L7 也用 0，则"控件句柄"
+ *      与"字体/图像句柄"在同一分区内共享槽位号空间——某个上层把控件句柄传给
+ *      `XgObject_Class()` 时，可能**静默解析到另一个对象**（同槽号、同世代号）。
+ *      取独立分区号 1 后，任何跨层误用都会被分区检查拦下（XG_WRONG_PARTITION），
+ *      而不是"安静地指向了别的东西"。
+ *
+ *      **节点用侵入式双向子链，不用子指针数组**：09 篇 §2.3 的规则 2 要求
+ *      "遍历 O(n) 且无额外分配"。父节点的 firstChild/lastChild 与子节点的
+ *      prevSibling/nextSibling 构成双向链，摘除是 O(1) 的指针改写——父链与
+ *      子链**永远一致**（摘除时两侧同时改），这是父子树不变式的实现基础。
+ *
+ *      **本头是层内私有头**：公共头与库目标永远看不到它（L17 §1）。兄弟模块
+ *      （a11y / interaction / style / view）**不需要**包含它——它们用公开 API
+ *      （`XgWidget_AskChildren` / `AskKind` / `AskState`）即可遍历控件树，
+ *      各自维护自己的旁表；本头只暴露"内核入口"给 L6（布局）与 L4（渲染）
+ *      这类**必须写回几何或驱动绘制**的调用方。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/thread、draw/rect、layout/layout、
+ *          widget/widget、widget/item（仅允许向下或同层依赖）
+ *  导出:   XgWNode、XgWidgetCore_*（层内核对接口；非公共 ABI）
+ *  不变量: 每个活节点恰有一个槽位；句柄的 (slot, gen) 与槽位表一致；
+ *          父节点的子链与子节点的 parent 指针**双向一致**；
+ *          DEFERRED_DELETE 态节点已不在任何父链上
+ *  线程:   节点内容由**创建线程独占**（thread-affine）；槽位表本身加锁保护
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L7 控件与样式真实实现：节点模型与内核入口）
+ *============================================================================*/
+#ifndef XGUI_WIDGET_INTERNAL_WIDGETCORE_H
+#define XGUI_WIDGET_INTERNAL_WIDGETCORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+#include "XGUI/Core/Thread.h"
+#include "XGUI/Draw/Rect.h"
+#include "XGUI/Layout/Layout.h"
+#include "XGUI/Widget/Item.h"
+#include "XGUI/Widget/Widget.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// L7 自持对象表的分区号（与 L0 对象表的分区号 0 隔离，见文件头说明）
+#define XG_WIDGET_PARTITION 1u
+
+/// 控件节点（控件与绘制项共用同一种节点；用 isItem 区分语义）
+typedef struct XgWNode {
+    XgHandle       handle;        ///< 本节点句柄
+    XgWidgetKind   kind;          ///< 控件种类
+    XgWidgetState  state;         ///< 生命周期状态
+    uint8_t        gen;           ///< 世代号（1..255）
+    uint32_t       slot;          ///< 槽位号
+    int32_t        depth;         ///< 树层级（自身成树时为 1；挂到父下为父层级 + 1）
+    bool           isItem;        ///< true = 纯绘制项（无交互语义）
+    XgThreadId     affinity;      ///< 亲和线程（创建线程）
+    XgWNode*       parent;        ///< 父节点（NULL = 游离）
+    XgWNode*       firstChild;    ///< 子链头
+    XgWNode*       lastChild;     ///< 子链尾
+    XgWNode*       prevSibling;   ///< 前兄
+    XgWNode*       nextSibling;   ///< 后兄
+    XgRectF        bounds;        ///< 分配矩形（父坐标系）
+    XgWidgetPaintFn paintFn;      ///< 绘制回调（可空 ⇒ 用钩子表或无内容）
+    void*          paintUser;     ///< 绘制回调用户数据
+    XgWidgetHooks  hooks;         ///< 钩子表（E4 子类化扩展点）
+    bool           hasHooks;      ///< 是否已注册钩子表
+    bool           dirtyRelayout; ///< 几何失效标记
+    bool           dirtyRepaint;  ///< 外观失效标记
+    bool           pendingCounted;///< 是否已计入待释放计数（避免重复计数）
+} XgWNode;
+
+/**
+ * 句柄 → 节点解析（校验分区、槽位与世代号）。
+ * @param[in]  h   句柄。
+ * @param[out] out 节点指针（失败时不写）。
+ * @return XG_OK 成功；XG_BAD_PARAM 句柄为空；XG_STALE_HANDLE 悬空；
+ *         XG_WRONG_PARTITION 分区不符。
+ */
+XgStatus XgWidgetCore_Lookup(XgHandle h, XgWNode** out);
+
+/**
+ * 分配一个新节点（CREATED 态；游离）。
+ * @param[in]  kind  控件种类。
+ * @param[in]  isItem true = 绘制项。
+ * @param[out] out    节点指针（失败时不写）。
+ * @return XG_OK 成功；XG_OOM 内存不足。
+ */
+XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out);
+
+/**
+ * 释放单个节点（**不递归**；子树释放由调用方显式遍历完成）。
+ * @param[in] node 节点。
+ * @note 槽位进入空闲栈，世代号在下次分配时递增。
+ */
+void XgWidgetCore_FreeNode(XgWNode* node);
+
+/**
+ * 挂到父节点（追加到子链尾；更新 depth 与父链）。
+ * @param[in] node   子节点。
+ * @param[in] parent 父节点。
+ * @return XG_OK 成功；XG_LAYOUT_DEPTH_LIMIT 挂载后层级超限。
+ */
+XgStatus XgWidgetCore_Attach(XgWNode* node, XgWNode* parent);
+
+/**
+ * 从父链摘除（父的子链与本节点的 parent 指针**同时**更新）。
+ * @param[in] node 节点。
+ */
+void XgWidgetCore_Detach(XgWNode* node);
+
+/**
+ * 驱动子树绘制（显式栈遍历；禁递归）。
+ * @param[in]  root 根节点句柄。
+ * @param[out] ctx  绘制上下文（cmdSink/scale 透传；clip 为入口裁剪）。
+ * @return XG_OK 成功；XG_BAD_PARAM ctx 为空；XG_STALE_HANDLE 根句柄悬空；
+ *         XG_WRONG_THREAD 根节点不属于当前线程。
+ * @note 每个节点的 ctx->clip = 父裁剪 ∩ 本节点 bounds。
+ */
+XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx);
+
+/**
+ * 度量（调用钩子表的 measure 回调；无回调时返回零尺寸）。
+ * @param[in]  w          控件句柄。
+ * @param[in]  availWidth  可用宽度（负值 = 无界）。
+ * @param[in]  availHeight 可用高度（负值 = 无界）。
+ * @param[in]  mode       度量模式。
+ * @param[out] out        度量结果（失败时不写）。
+ * @return XG_OK 成功。
+ */
+XgStatus XgWidgetCore_Measure(XgWidget w, float availWidth, float availHeight,
+                               XgMeasureMode mode, XgMeasureResult* out);
+
+/**
+ * 布置（调用钩子表的 arrange 回调；无回调时直接写入 bounds）。
+ * @param[in] w    控件句柄。
+ * @param[in] rect 最终矩形（父坐标系）。
+ * @return XG_OK 成功。
+ */
+XgStatus XgWidgetCore_Arrange(XgWidget w, const XgRectF* rect);
+
+/**
+ * 安全点：释放待释放（DEFERRED_DELETE）子树。
+ * @return XG_OK 成功；XG_WIDGET_BUSY 当前处于绘制回调或派发栈内（不可释放）。
+ * @note 这是"立即摘除 + 延迟释放"两段式删除的**释放段**入口。
+ */
+XgStatus XgWidgetCore_PumpDeferredDeletes(void);
+
+/**
+ * 关闭 L7：释放全部节点（含待释放队列里的）。
+ * @return XG_OK 成功；XG_WIDGET_BUSY 当前处于绘制回调或派发栈内。
+ * @note 对齐 L0 的 `XgStore_Shutdown`：**进程退出时必须清扫**，否则每个 GUI
+ *       进程都会在退出时留下一批"永不释放"的控件节点（消毒器会报泄漏）。
+ *       公共头暂无对应导出（契约缺口，见交付报告）。
+ */
+XgStatus XgWidgetCore_Shutdown(void);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_WIDGET_INTERNAL_WIDGETCORE_H */

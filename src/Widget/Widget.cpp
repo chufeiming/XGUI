@@ -1,0 +1,1126 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Widget.cpp
+ *  模块:   widget（L7 控件与样式） / widget（控件对象模型、生命周期与绘制契约）
+ *  职责:   控件的创建/销毁/挂载/查询/失效标记，以及绘制与度量的层内核对入口
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **删除是两段式的，且两段的语义不对称**：摘除段（RequestDestroy）立即
+ *      生效——控件从父链消失、状态转为 DEFERRED_DELETE，句柄**仍可查询**；
+ *      释放段（安全点）才真正归还槽位。这样"用户看不到已删控件"与"派发栈
+ *      里持有的句柄不会瞬间悬空"两个诉求同时成立（09 篇 §2.5）。Qt 的
+ *      `deleteLater` 全程延迟，删除后控件仍参与布局与绘制——那正是"点了删除
+ *      但按钮还闪一下"的来源。
+ *
+ *      **父子树不变式由"两侧同改"保证**：挂载与摘除都只做指针改写，父链的
+ *      firstChild/lastChild 与子节点的 parent/prevSibling/nextSibling 在**同
+ *      一个函数**里一起更新。不存在"只改了父的子链、忘了改子的 parent"这种
+ *      中间态——那会让树遍历漏节点或重复访问。
+ *
+ *      **绘制期状态冻结**：绘制回调内调用任何修改型 API 一律返回
+ *      XG_WIDGET_STATE_MUTATED 且修改不生效（09 篇 §3.3）。理由是绘制是
+ *      **读**操作，中途改状态会产生"这一帧画新的、下一帧又变"的半更新画面，
+ *      更糟的是 L4 正用该控件的样式做裁剪计算，中途被改会让渲染图与内容
+ *      不一致。
+ *
+ *      **遍历一律显式栈**：控件树深度由用户数据决定，递归遍历会爆栈。本文件
+ *      的所有树遍历（子树标记、子树释放、绘制派发、深度测量）都用显式栈，
+ *      深度上限 XG_WIDGET_TREE_DEPTH_MAX = 1000。
+ *
+ *      **热路径零分配**：重绘/重排标记只改布尔位与祖先链指针，**不分配**。
+ *      绘制派发复用线程局部的栈缓冲（首次使用后不再增长），避免每帧堆分配。
+ *------------------------------------------------------------------------------
+ *  依赖:   widget/internal/widgetcore、core/mem、core/thread、core/status、
+ *          core/handle、draw/rect、layout/layout、widget/widget、widget/style
+ *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 16 个导出）
+ *  不变量: ① 活节点恰有一个槽位，句柄 (slot, gen) 与槽位表一致；
+ *          ② 父链与子链双向一致（摘除时两侧同改）；
+ *          ③ DEFERRED_DELETE 节点不在任何父链上，但句柄仍可解析；
+ *          ④ 节点内容只由创建线程写（thread-affine）
+ *  线程:   节点内容 thread-affine（跨线程访问返回 XG_WRONG_THREAD）；
+ *          槽位表本身加锁（进程级共享）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
+ *============================================================================*/
+#include "Widget/Internal/WidgetCore.h"
+
+#include <string.h>
+
+#include <atomic>
+#include <mutex>
+#include <vector>
+
+#include "XGUI/Core/Mem.h"
+#include "XGUI/Core/Thread.h"
+
+namespace {
+
+/* ── 进程级 L7 对象表 ────────────────────────────────────────────────────── */
+struct WidgetTable {
+    std::mutex            mutex;      ///< 保护槽位表与待释放队列
+    std::vector<XgWNode*> slots;      ///< 槽位 → 活节点（NULL = 空闲）
+    std::vector<uint16_t> slotGen;    ///< 槽位 → 下一世代号（饱和即换槽）
+    std::vector<uint32_t> freeSlots;  ///< 空闲槽位栈（LIFO）
+    std::vector<XgHandle> pending;    ///< 待释放队列（子树根的句柄）
+};
+
+WidgetTable& widgetTable() {
+    static WidgetTable table;
+    return table;
+}
+
+/* ── 统计计数（原子：查询是任意线程可读的） ──────────────────────────────── */
+std::atomic<int64_t> gCreated{0};
+std::atomic<int64_t> gDestroyed{0};
+std::atomic<int64_t> gPending{0};
+std::atomic<int64_t> gPainted{0};
+std::atomic<int64_t> gMutated{0};
+std::atomic<int64_t> gMaxDepth{0};
+
+/// 绘制回调深度（> 0 ⇒ 处于绘制期，修改型 API 必须拒绝）
+std::atomic<int32_t> gPaintDepth{0};
+/// 内部派发深度（> 0 ⇒ 处于派发栈内，立即释放必须拒绝）
+std::atomic<int32_t> gDispatchDepth{0};
+
+constexpr uint16_t kMaxGen = 255u;
+
+/// 绘制帧（节点 + 该节点的裁剪矩形）
+struct PaintFrame {
+    XgWNode* node;
+    XgRectF  clip;
+};
+
+/// 线程局部复用栈：避免遍历热路径反复分配（首次使用后不再增长）
+thread_local std::vector<XgWNode*>  gWalkStack;
+thread_local std::vector<int32_t>    gDepthStack;
+thread_local std::vector<PaintFrame> gPaintStack;
+
+/// 记录最大树深度（CAS 循环：并发下不倒退）
+void noteDepth(int32_t depth) {
+    int64_t peak = gMaxDepth.load(std::memory_order_relaxed);
+    while (depth > peak &&
+           !gMaxDepth.compare_exchange_weak(peak, static_cast<int64_t>(depth),
+                                            std::memory_order_relaxed)) {
+        /* 循环直到写入成功或被更大的值抢先 */
+    }
+}
+
+/* ── 样式默认值构造子 ────────────────────────────────────────────────────── */
+XgStyleValue styleColor(float r, float g, float b, float a) {
+    XgStyleValue value = {};
+    value.type = XG_STYLE_VALUE_COLOR;
+    value.color.r = r;
+    value.color.g = g;
+    value.color.b = b;
+    value.color.a = a;
+    return value;
+}
+
+XgStyleValue styleLength(float length) {
+    XgStyleValue value = {};
+    value.type = XG_STYLE_VALUE_LENGTH;
+    value.length = length;
+    return value;
+}
+
+XgStyleValue styleNumber(float number) {
+    XgStyleValue value = {};
+    value.type = XG_STYLE_VALUE_NUMBER;
+    value.length = number;
+    return value;
+}
+
+XgStyleValue styleEnum(int32_t keyword) {
+    XgStyleValue value = {};
+    value.type = XG_STYLE_VALUE_ENUM;
+    value.enumValue = keyword;
+    return value;
+}
+
+/**
+ * 控件种类是否合法。
+ *
+ * 枚举里 **21 是空号**（控件清单从 MENU = 22 起跳），故合法性不能写成
+ * "0 < kind < KIND_COUNT"——那会把 21 当成合法种类放进去。
+ */
+bool kindIsValid(XgWidgetKind kind) {
+    switch (kind) {
+        case XG_WIDGET_KIND_CUSTOM:
+        case XG_WIDGET_KIND_LABEL:
+        case XG_WIDGET_KIND_BUTTON:
+        case XG_WIDGET_KIND_EDIT:
+        case XG_WIDGET_KIND_IMAGE:
+        case XG_WIDGET_KIND_PANEL:
+        case XG_WIDGET_KIND_SCROLL:
+        case XG_WIDGET_KIND_SLIDER:
+        case XG_WIDGET_KIND_TOGGLE:
+        case XG_WIDGET_KIND_TEXT:
+        case XG_WIDGET_KIND_VIEW:
+        case XG_WIDGET_KIND_IMMUTABLE:
+        case XG_WIDGET_KIND_STACK:
+        case XG_WIDGET_KIND_TABS:
+        case XG_WIDGET_KIND_SPLITTER:
+        case XG_WIDGET_KIND_COMBO:
+        case XG_WIDGET_KIND_LIST:
+        case XG_WIDGET_KIND_TREE:
+        case XG_WIDGET_KIND_TABLE:
+        case XG_WIDGET_KIND_MENU:
+        case XG_WIDGET_KIND_TOOLBAR:
+        case XG_WIDGET_KIND_STATUSBAR:
+        case XG_WIDGET_KIND_TOOLTIP:
+        case XG_WIDGET_KIND_POPUP:
+        case XG_WIDGET_KIND_PROGRESS:
+        case XG_WIDGET_KIND_SEPARATOR:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* ── 内部解析与状态辅助 ──────────────────────────────────────────────────── */
+XgStatus coreAffinity(const XgWNode* node) {
+    if (node->affinity != XgThread_Current()) {
+        return XG_WRONG_THREAD;
+    }
+    return XG_OK;
+}
+
+/// 解析句柄并校验线程亲和（wantItem = true 时拒绝绘制项）
+XgStatus coreResolve(XgHandle handle, bool wantWidget, XgWNode** out) {
+    XgWNode* node = nullptr;
+    XgStatus st = XgWidgetCore_Lookup(handle, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (wantWidget && node->isItem) {
+        return XG_BAD_PARAM;
+    }
+    st = coreAffinity(node);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = node;
+    return XG_OK;
+}
+
+/// 是否处于绘制回调内（修改型 API 必须拒绝）
+bool corePaintActive() {
+    return gPaintDepth.load(std::memory_order_relaxed) > 0;
+}
+
+/// 是否处于派发栈/绘制回调内（立即释放必须拒绝）
+bool coreBusy() {
+    return (gPaintDepth.load(std::memory_order_relaxed) +
+            gDispatchDepth.load(std::memory_order_relaxed)) > 0;
+}
+
+/**
+ * 量取子树高度（层级数；叶子为 1）。
+ *
+ * 用显式栈而非递归——树深由用户数据决定。栈缓冲是线程局部复用的，热路径
+ * 不产生堆分配。
+ */
+int32_t coreSubtreeHeight(XgWNode* root) {
+    int32_t deepest = 0;
+    gWalkStack.clear();
+    gDepthStack.clear();
+    gWalkStack.push_back(root);
+    gDepthStack.push_back(0);
+    while (!gWalkStack.empty()) {
+        XgWNode* current = gWalkStack.back();
+        gWalkStack.pop_back();
+        const int32_t depth = gDepthStack.back();
+        gDepthStack.pop_back();
+        if (depth > deepest) {
+            deepest = depth;
+        }
+        for (XgWNode* child = current->firstChild; child != nullptr;
+             child = child->nextSibling) {
+            gWalkStack.push_back(child);
+            gDepthStack.push_back(depth + 1);
+        }
+    }
+    return deepest + 1;
+}
+
+/**
+ * 把子树整体平移层级（挂载/摘除时调用；显式栈）。
+ *
+ * **必须整棵子树一起平移**：挂载改变的是"根的层级"，而子孙的层级是相对根的
+ * ——只改根不改子孙，下一次深度检查就会用错数据（09 篇 §2.3 的深度上限是
+ * 硬约束，算错等于没有）。
+ */
+void coreShiftDepths(XgWNode* root, int32_t delta) {
+    if (root == nullptr || delta == 0) {
+        return;
+    }
+    gWalkStack.clear();
+    gWalkStack.push_back(root);
+    while (!gWalkStack.empty()) {
+        XgWNode* current = gWalkStack.back();
+        gWalkStack.pop_back();
+        current->depth += delta;
+        for (XgWNode* child = current->firstChild; child != nullptr;
+             child = child->nextSibling) {
+            gWalkStack.push_back(child);
+        }
+    }
+}
+
+/**
+ * 仅改指针的摘除（不动层级）。
+ *
+ * 释放子树时用这个：**逐个摘除时平移层级是白做工**——子树整体要没了，
+ * 层级是多少已无意义，而平移会让整体释放退化成 O(n²)。
+ */
+void coreUnlink(XgWNode* node) {
+    if (node == nullptr) {
+        return;
+    }
+    XgWNode* parent = node->parent;
+    if (parent == nullptr) {
+        return;
+    }
+    if (node->prevSibling != nullptr) {
+        node->prevSibling->nextSibling = node->nextSibling;
+    } else {
+        parent->firstChild = node->nextSibling;
+    }
+    if (node->nextSibling != nullptr) {
+        node->nextSibling->prevSibling = node->prevSibling;
+    } else {
+        parent->lastChild = node->prevSibling;
+    }
+    node->prevSibling = nullptr;
+    node->nextSibling = nullptr;
+    node->parent = nullptr;
+    parent->dirtyRelayout = true;
+    parent->dirtyRepaint = true;
+}
+
+/**
+ * 释放子树（显式栈；子节点先于父节点释放）。
+ *
+ * 父子顺序重要：父节点释放后子节点的 parent 指针会悬空，故先把子节点摘下
+ * 再压栈，逐个释放。
+ */
+void coreReleaseSubtree(XgWNode* root) {
+    if (root == nullptr) {
+        return;
+    }
+    gWalkStack.clear();
+    gWalkStack.push_back(root);
+    while (!gWalkStack.empty()) {
+        XgWNode* current = gWalkStack.back();
+        gWalkStack.pop_back();
+        while (current->firstChild != nullptr) {
+            XgWNode* child = current->firstChild;
+            coreUnlink(child);
+            gWalkStack.push_back(child);
+        }
+        /* ⚠ 释放前必须把要用到的字段取出来：FreeNode 之后节点内存即失效 */
+        const bool isItem = current->isItem;
+        current->state = XG_WIDGET_STATE_DESTROYED;
+        if (current->pendingCounted) {
+            current->pendingCounted = false;
+            if (!isItem) {
+                gPending.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
+        XgWidgetCore_FreeNode(current);
+        /* 统计口径是"控件"（绘制项不是控件，不计入控件统计） */
+        if (!isItem) {
+            gDestroyed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+/**
+ * 把子树标记为 DEFERRED_DELETE（显式栈）。
+ *
+ * 容器被销毁时其子孙必须一起离开树——否则会出现"父已死、子仍挂在死父的
+ * 子链上"的破链状态，后续遍历会访问到已释放的父。
+ */
+void coreMarkSubtreeDeferred(XgWNode* root) {
+    gWalkStack.clear();
+    gWalkStack.push_back(root);
+    while (!gWalkStack.empty()) {
+        XgWNode* current = gWalkStack.back();
+        gWalkStack.pop_back();
+        current->state = XG_WIDGET_STATE_DEFERRED_DELETE;
+        if (!current->pendingCounted) {
+            current->pendingCounted = true;
+            if (!current->isItem) {
+                gPending.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        for (XgWNode* child = current->firstChild; child != nullptr;
+             child = child->nextSibling) {
+            gWalkStack.push_back(child);
+        }
+    }
+}
+
+} // namespace
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 层内核对接口（供兄弟层调用；实现见 WidgetCore.h 的声明）
+ * ──────────────────────────────────────────────────────────────────────── */
+
+XgStatus XgWidgetCore_Lookup(XgHandle handle, XgWNode** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = nullptr;
+    if (XgHandle_IsNull(handle)) {
+        return XG_BAD_PARAM;
+    }
+    if (XgHandle_AskPartition(handle) != XG_WIDGET_PARTITION) {
+        return XG_WRONG_PARTITION;
+    }
+    WidgetTable& table = widgetTable();
+    std::lock_guard<std::mutex> lock(table.mutex);
+    const uint32_t slot = XgHandle_AskSlot(handle);
+    if (slot >= table.slots.size()) {
+        return XG_STALE_HANDLE;
+    }
+    XgWNode* node = table.slots[slot];
+    if (node == nullptr) {
+        return XG_STALE_HANDLE;
+    }
+    if (node->gen != XgHandle_AskGen(handle)) {
+        return XG_STALE_HANDLE;
+    }
+    *out = node;
+    return XG_OK;
+}
+
+XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = nullptr;
+
+    void* memory = nullptr;
+    XgStatus st = XgMem_Alloc(sizeof(XgWNode), &memory);
+    if (st != XG_OK) {
+        return st;
+    }
+    XgWNode* node = static_cast<XgWNode*>(memory);
+    memset(node, 0, sizeof(*node));
+
+    WidgetTable& table = widgetTable();
+    std::lock_guard<std::mutex> lock(table.mutex);
+
+    uint32_t slot = 0;
+    bool haveSlot = false;
+    while (!table.freeSlots.empty()) {
+        const uint32_t candidate = table.freeSlots.back();
+        table.freeSlots.pop_back();
+        if (table.slotGen[candidate] > kMaxGen) {
+            /* 世代号饱和 ⇒ 该槽位永久退役（不复用），与 L0 对象表语义一致 */
+            continue;
+        }
+        slot = candidate;
+        haveSlot = true;
+        break;
+    }
+    if (!haveSlot) {
+        slot = static_cast<uint32_t>(table.slots.size());
+        table.slots.push_back(nullptr);
+        table.slotGen.push_back(1);
+    }
+    const uint16_t nextGen = table.slotGen[slot];
+    const uint8_t gen = static_cast<uint8_t>(nextGen);
+    table.slotGen[slot] = static_cast<uint16_t>(nextGen + 1u);
+
+    node->handle = XgHandle_Make(slot, gen, XG_WIDGET_PARTITION);
+    node->kind = kind;
+    node->state = XG_WIDGET_STATE_CREATED;
+    node->gen = gen;
+    node->slot = slot;
+    node->depth = 1;  /* 层级：自身成树时为 1 */
+    node->isItem = isItem;
+    node->affinity = XgThread_Current();
+    table.slots[slot] = node;
+
+    *out = node;
+    return XG_OK;
+}
+
+void XgWidgetCore_FreeNode(XgWNode* node) {
+    if (node == nullptr) {
+        return;
+    }
+    WidgetTable& table = widgetTable();
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        if (node->slot < table.slots.size() && table.slots[node->slot] == node) {
+            table.slots[node->slot] = nullptr;
+            if (table.slotGen[node->slot] <= kMaxGen) {
+                table.freeSlots.push_back(node->slot);
+            }
+        }
+    }
+    XgMem_Free(node);
+}
+
+XgStatus XgWidgetCore_Attach(XgWNode* node, XgWNode* parent) {
+    if (node == nullptr || parent == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    const int32_t depth = parent->depth + 1;
+    if (depth > XG_WIDGET_TREE_DEPTH_MAX) {
+        return XG_LAYOUT_DEPTH_LIMIT;
+    }
+    node->prevSibling = parent->lastChild;
+    node->nextSibling = nullptr;
+    if (parent->lastChild != nullptr) {
+        parent->lastChild->nextSibling = node;
+    } else {
+        parent->firstChild = node;
+    }
+    parent->lastChild = node;
+    node->parent = parent;
+    /* 层级 = 相对根的层号：整棵子树一起平移 */
+    coreShiftDepths(node, depth - node->depth);
+    node->depth = depth;
+    parent->dirtyRelayout = true;
+    parent->dirtyRepaint = true;
+    noteDepth(depth);
+    return XG_OK;
+}
+
+void XgWidgetCore_Detach(XgWNode* node) {
+    if (node == nullptr) {
+        return;
+    }
+    XgWNode* parent = node->parent;
+    if (parent == nullptr) {
+        node->depth = 1;  /* 游离节点自成一棵树（层级 1） */
+        return;
+    }
+    const int32_t previous = node->depth;
+    coreUnlink(node);
+    /* 摘除后本节点成为独立树的根 ⇒ 层级回到 1，子孙随之平移 */
+    coreShiftDepths(node, 1 - previous);
+    node->depth = 1;
+}
+
+XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
+    if (ctx == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(root, false, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+
+    XgRectF entry = ctx->clip != nullptr ? *ctx->clip : node->bounds;
+    XgRectF rootClip = node->bounds;
+    XgRectF_Intersect(&entry, &rootClip, &rootClip);
+
+    gPaintStack.clear();
+    gPaintStack.push_back(PaintFrame{node, rootClip});
+    gDispatchDepth.fetch_add(1, std::memory_order_relaxed);
+    while (!gPaintStack.empty()) {
+        const PaintFrame frame = gPaintStack.back();
+        gPaintStack.pop_back();
+        XgWNode* current = frame.node;
+        if (current->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+            continue;  /* 已摘除 ⇒ 不可见 */
+        }
+        XgRectF clip = frame.clip;
+        if (current != node) {
+            XgRectF_Intersect(&frame.clip, &current->bounds, &clip);
+        }
+
+        XgWidgetPaintFn fn = current->paintFn;
+        void* user = current->paintUser;
+        if (fn == nullptr && current->hasHooks) {
+            fn = current->hooks.paint;
+            user = nullptr;  /* 钩子表无 user 字段（契约缺口，见交付报告） */
+        }
+        if (fn != nullptr) {
+            XgPaintCtx local = *ctx;
+            local.clip = &clip;
+            gPaintDepth.fetch_add(1, std::memory_order_relaxed);
+            const XgStatus result = fn(current->handle, &local, user);
+            gPaintDepth.fetch_sub(1, std::memory_order_relaxed);
+            gPainted.fetch_add(1, std::memory_order_relaxed);
+            if (result == XG_OK && current->state < XG_WIDGET_STATE_RENDERED) {
+                current->state = XG_WIDGET_STATE_RENDERED;
+            }
+        }
+
+        /* 逆序压栈 ⇒ 出栈顺序即子链顺序（绘制顺序 = 插入顺序） */
+        for (XgWNode* child = current->lastChild; child != nullptr;
+             child = child->prevSibling) {
+            gPaintStack.push_back(PaintFrame{child, clip});
+        }
+    }
+    gDispatchDepth.fetch_sub(1, std::memory_order_relaxed);
+    return XG_OK;
+}
+
+XgStatus XgWidgetCore_Measure(XgWidget w, float availWidth, float availHeight,
+                               XgMeasureMode mode, XgMeasureResult* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgWNode* node = nullptr;
+    /* 绘制项同样参与布局 ⇒ 度量入口对两者一视同仁 */
+    XgStatus st = coreResolve(w, false, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;
+    }
+    if (node->hasHooks && node->hooks.measure != nullptr) {
+        XgMeasureResult result = {};
+        st = node->hooks.measure(node->handle, availWidth, availHeight, mode, &result, nullptr);
+        if (st != XG_OK) {
+            return st;
+        }
+        *out = result;
+    } else {
+        out->width = 0.0f;
+        out->height = 0.0f;
+        out->baseline = -1.0f;
+    }
+    if (node->state == XG_WIDGET_STATE_ATTACHED) {
+        node->state = XG_WIDGET_STATE_MEASURED;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidgetCore_Arrange(XgWidget w, const XgRectF* rect) {
+    if (rect == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgWNode* node = nullptr;
+    /* 绘制项同样参与布局 ⇒ 布置入口对两者一视同仁 */
+    XgStatus st = coreResolve(w, false, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;
+    }
+    if (node->hasHooks && node->hooks.arrange != nullptr) {
+        st = node->hooks.arrange(node->handle, rect, nullptr);
+        if (st != XG_OK) {
+            return st;
+        }
+    } else {
+        node->bounds = *rect;
+    }
+    if (node->state < XG_WIDGET_STATE_ARRANGED) {
+        node->state = XG_WIDGET_STATE_ARRANGED;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidgetCore_PumpDeferredDeletes(void) {
+    if (coreBusy()) {
+        return XG_WIDGET_BUSY;
+    }
+    WidgetTable& table = widgetTable();
+    std::vector<XgHandle> pending;
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        pending.swap(table.pending);
+    }
+    for (XgHandle handle : pending) {
+        XgWNode* node = nullptr;
+        /* 句柄解析自带世代号校验：已被连带释放的条目解析失败 ⇒ 跳过 */
+        if (XgWidgetCore_Lookup(handle, &node) != XG_OK) {
+            continue;
+        }
+        if (node->state != XG_WIDGET_STATE_DEFERRED_DELETE) {
+            continue;
+        }
+        XgWidgetCore_Detach(node);
+        coreReleaseSubtree(node);
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidgetCore_Shutdown(void) {
+    if (coreBusy()) {
+        return XG_WIDGET_BUSY;
+    }
+    WidgetTable& table = widgetTable();
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        table.pending.clear();
+    }
+    /* 先收集"树根"再释放：释放会改写子节点的 parent 指针，事后再判会踩悬空 */
+    std::vector<XgWNode*> roots;
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        for (XgWNode* node : table.slots) {
+            if (node != nullptr && node->parent == nullptr) {
+                roots.push_back(node);
+            }
+        }
+    }
+    for (XgWNode* root : roots) {
+        coreReleaseSubtree(root);
+    }
+    return XG_OK;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * Widget.h 的公开导出
+ * ──────────────────────────────────────────────────────────────────────── */
+
+XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = XG_HANDLE_NULL;
+    if (!kindIsValid(kind)) {
+        return XG_BAD_PARAM;
+    }
+
+    XgWNode* parentNode = nullptr;
+    if (parent != XG_HANDLE_NULL) {
+        XgStatus st = coreResolve(parent, true, &parentNode);
+        if (st != XG_OK) {
+            return st;
+        }
+        if (parentNode->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+            return XG_IN_USE;
+        }
+        if (parentNode->depth + 1 > XG_WIDGET_TREE_DEPTH_MAX) {
+            return XG_LAYOUT_DEPTH_LIMIT;
+        }
+    }
+
+    XgWNode* node = nullptr;
+    XgStatus st = XgWidgetCore_CreateNode(kind, false, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (parentNode != nullptr) {
+        st = XgWidgetCore_Attach(node, parentNode);
+        if (st != XG_OK) {
+            XgWidgetCore_FreeNode(node);
+            return st;
+        }
+        node->state = XG_WIDGET_STATE_ATTACHED;
+    }
+    gCreated.fetch_add(1, std::memory_order_relaxed);
+    *out = node->handle;
+    return XG_OK;
+}
+
+XgStatus XgWidget_RequestDestroy(XgWidget w) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_OK;  /* 幂等 */
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+
+    coreMarkSubtreeDeferred(node);
+    XgWidgetCore_Detach(node);  /* 立即摘除 ⇒ 用户看不到已删控件 */
+
+    WidgetTable& table = widgetTable();
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        table.pending.push_back(node->handle);
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_DestroyNow(XgWidget w) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (coreBusy()) {
+        return XG_WIDGET_BUSY;  /* 派发栈/绘制回调内禁止立即释放 */
+    }
+    XgWidgetCore_Detach(node);
+    coreReleaseSubtree(node);
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskState(XgWidget w, XgWidgetState* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = XG_WIDGET_STATE_CREATED;
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = node->state;
+    return XG_OK;
+}
+
+XgStatus XgWidget_SetParent(XgWidget w, XgHandle parent) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+
+    XgWNode* parentNode = nullptr;
+    if (parent != XG_HANDLE_NULL) {
+        st = coreResolve(parent, true, &parentNode);
+        if (st != XG_OK) {
+            return st;
+        }
+        if (parentNode == node) {
+            return XG_BAD_PARAM;  /* 自环 */
+        }
+        if (parentNode->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+            return XG_IN_USE;
+        }
+        /* 环检测：新父的祖先链里不得出现本节点 */
+        for (XgWNode* ancestor = parentNode; ancestor != nullptr;
+             ancestor = ancestor->parent) {
+            if (ancestor == node) {
+                return XG_BAD_PARAM;
+            }
+        }
+        if (node->parent == parentNode) {
+            return XG_OK;  /* 同一父 ⇒ 无变化（不得把子节点挪到队尾） */
+        }
+        /* 深度检查：按**子树高度**算（移动的是整棵子树） */
+        const int32_t height = coreSubtreeHeight(node);
+        if (parentNode->depth + height > XG_WIDGET_TREE_DEPTH_MAX) {
+            return XG_LAYOUT_DEPTH_LIMIT;
+        }
+    }
+
+    XgWNode* oldParent = node->parent;
+    XgWidgetCore_Detach(node);
+    if (parentNode != nullptr) {
+        st = XgWidgetCore_Attach(node, parentNode);
+        if (st != XG_OK) {
+            if (oldParent != nullptr) {
+                XgWidgetCore_Attach(node, oldParent);  /* 回滚 */
+            } else {
+                node->state = XG_WIDGET_STATE_CREATED;
+            }
+            return st;
+        }
+        node->state = XG_WIDGET_STATE_ATTACHED;
+    } else {
+        node->state = XG_WIDGET_STATE_CREATED;
+        node->bounds = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);  /* 游离 ⇒ bounds 归零 */
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskParent(XgWidget w, XgHandle* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = XG_HANDLE_NULL;
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->parent != nullptr) {
+        *out = node->parent->handle;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskChildren(XgWidget w, XgHandle* buf, int32_t cap, int32_t* count) {
+    if (count == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *count = 0;
+    if (cap < 0) {
+        return XG_BAD_PARAM;
+    }
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+
+    int32_t total = 0;
+    for (XgWNode* child = node->firstChild; child != nullptr; child = child->nextSibling) {
+        total++;
+    }
+    *count = total;
+    if (buf == nullptr || cap == 0) {
+        return XG_OK;  /* 两段式：只取数量 */
+    }
+    if (cap < total) {
+        return XG_OVERFLOW;  /* 容量不足（已写入需求数） */
+    }
+    int32_t index = 0;
+    for (XgWNode* child = node->firstChild; child != nullptr; child = child->nextSibling) {
+        buf[index++] = child->handle;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskKind(XgWidget w, XgWidgetKind* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = XG_WIDGET_KIND_NONE;
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = node->kind;
+    return XG_OK;
+}
+
+XgStatus XgWidget_SetKind(XgWidget w, XgWidgetKind kind) {
+    if (!kindIsValid(kind)) {
+        return XG_BAD_PARAM;
+    }
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+    if (node->state != XG_WIDGET_STATE_CREATED) {
+        return XG_WIDGET_KIND_LOCKED;  /* 已挂载 ⇒ 种类锁定 */
+    }
+    node->kind = kind;
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskBounds(XgWidget w, XgRectF* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgRectF empty = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
+    *out = empty;
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = node->bounds;
+    return XG_OK;
+}
+
+XgStatus XgWidget_QueueRelayout(XgWidget w) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+    /* 子树级失效：沿父链向上打标记（零分配） */
+    for (XgWNode* current = node; current != nullptr; current = current->parent) {
+        current->dirtyRelayout = true;
+        if (current->state == XG_WIDGET_STATE_ARRANGED ||
+            current->state == XG_WIDGET_STATE_RENDERED) {
+            current->state = XG_WIDGET_STATE_MEASURED;  /* 几何失效 ⇒ 回退 */
+        }
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_QueueRepaint(XgWidget w) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+    /* 外观失效：只打标记，不改状态（几何与外观是两条正交通路） */
+    for (XgWNode* current = node; current != nullptr; current = current->parent) {
+        current->dirtyRepaint = true;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWidget_SetPaintHandler(XgWidget w, XgWidgetPaintFn fn, void* user) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+    if (node->hasHooks && node->hooks.paint != nullptr) {
+        return XG_WIDGET_HOOK_CONFLICT;  /* 钩子表已注册绘制回调 */
+    }
+    node->paintFn = fn;
+    node->paintUser = user;
+    node->dirtyRepaint = true;
+    return XG_OK;
+}
+
+XgStatus XgWidget_SetHooks(XgWidget w, const XgWidgetHooks* hooks) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+    if (hooks == nullptr) {
+        node->hooks = XgWidgetHooks{};
+        node->hasHooks = false;
+        return XG_OK;
+    }
+    if (hooks->structSize != static_cast<int32_t>(sizeof(XgWidgetHooks))) {
+        return XG_BAD_PARAM;
+    }
+    if (node->hasHooks) {
+        return XG_WIDGET_HOOK_CONFLICT;  /* 已注册钩子表 */
+    }
+    if (node->paintFn != nullptr) {
+        return XG_WIDGET_HOOK_CONFLICT;  /* 与已注册回调冲突 */
+    }
+    node->hooks = *hooks;
+    node->hasHooks = true;
+    return XG_OK;
+}
+
+XgStatus XgStyle_AskDefault(XgWidgetKind kind, XgStylePropId prop, XgStyleValue* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = XgStyleValue{};
+    if (!kindIsValid(kind)) {
+        return XG_BAD_PARAM;
+    }
+
+    /* 通用文本属性：所有控件种类共有（兜底层的最小可用集） */
+    switch (prop) {
+        case XG_STYLE_PROP_COLOR:
+            *out = styleColor(0.0f, 0.0f, 0.0f, 1.0f);
+            return XG_OK;
+        case XG_STYLE_PROP_FONT_SIZE:
+            *out = styleNumber(13.0f);
+            return XG_OK;
+        case XG_STYLE_PROP_LINE_HEIGHT:
+            *out = styleNumber(1.2f);
+            return XG_OK;
+        case XG_STYLE_PROP_TEXT_ALIGN:
+            *out = styleEnum(0);
+            return XG_OK;
+        default:
+            break;
+    }
+
+    /* 种类专有属性 */
+    switch (kind) {
+        case XG_WIDGET_KIND_BUTTON:
+            if (prop == XG_STYLE_PROP_BACKGROUND_COLOR) {
+                *out = styleColor(0.25f, 0.25f, 0.25f, 1.0f);
+                return XG_OK;
+            }
+            if (prop == XG_STYLE_PROP_BORDER_RADIUS) {
+                *out = styleLength(4.0f);
+                return XG_OK;
+            }
+            if (prop == XG_STYLE_PROP_PADDING) {
+                *out = styleLength(8.0f);
+                return XG_OK;
+            }
+            break;
+        case XG_WIDGET_KIND_PANEL:
+            if (prop == XG_STYLE_PROP_BACKGROUND_COLOR) {
+                *out = styleColor(0.0f, 0.0f, 0.0f, 0.0f);  /* 透明 */
+                return XG_OK;
+            }
+            break;
+        case XG_WIDGET_KIND_SEPARATOR:
+            if (prop == XG_STYLE_PROP_BACKGROUND_COLOR) {
+                *out = styleColor(0.5f, 0.5f, 0.5f, 1.0f);
+                return XG_OK;
+            }
+            if (prop == XG_STYLE_PROP_HEIGHT) {
+                *out = styleLength(1.0f);
+                return XG_OK;
+            }
+            break;
+        case XG_WIDGET_KIND_PROGRESS:
+            if (prop == XG_STYLE_PROP_BACKGROUND_COLOR) {
+                *out = styleColor(0.2f, 0.5f, 0.2f, 1.0f);
+                return XG_OK;
+            }
+            if (prop == XG_STYLE_PROP_HEIGHT) {
+                *out = styleLength(8.0f);
+                return XG_OK;
+            }
+            break;
+        case XG_WIDGET_KIND_SLIDER:
+            if (prop == XG_STYLE_PROP_HEIGHT) {
+                *out = styleLength(16.0f);
+                return XG_OK;
+            }
+            break;
+        case XG_WIDGET_KIND_TEXT:
+        case XG_WIDGET_KIND_EDIT:
+            if (prop == XG_STYLE_PROP_BORDER) {
+                *out = styleColor(0.4f, 0.4f, 0.4f, 1.0f);
+                return XG_OK;
+            }
+            if (prop == XG_STYLE_PROP_PADDING) {
+                *out = styleLength(4.0f);
+                return XG_OK;
+            }
+            break;
+        default:
+            break;
+    }
+    return XG_NOT_FOUND;  /* 该种类无此属性的默认值 */
+}
+
+XgStatus XgWidget_AskStats(XgWidgetStats* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    out->createdCount = gCreated.load(std::memory_order_relaxed);
+    out->destroyedCount = gDestroyed.load(std::memory_order_relaxed);
+    out->pendingDelete = gPending.load(std::memory_order_relaxed);
+    out->paintedCount = gPainted.load(std::memory_order_relaxed);
+    out->mutatedCount = gMutated.load(std::memory_order_relaxed);
+    out->maxTreeDepth = gMaxDepth.load(std::memory_order_relaxed);
+    return XG_OK;
+}
