@@ -26,6 +26,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-20  rev2  追加 XgScroll_Release（容器销毁时释放其滚动状态；
+ *                       滚动状态按句柄索引存放，不释放会随容器创建线性增长）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_SCROLL_H
 #define XGUI_LAYOUT_SCROLL_H
@@ -166,6 +168,18 @@ XgStatus XgScroll_AskAnchor(XgHandle scroll, XgScrollAnchor* out);
  * @see XgScroll_AskAnchor()
  */
 XgStatus XgScroll_RestoreAnchor(XgHandle scroll, const XgScrollAnchor* anchor);
+
+/**
+ * @brief 释放某句柄的滚动状态（**滚动容器销毁时调用**）。[STABLE]
+ * @param[in] scroll 滚动容器句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @note **幂等**：该句柄本就没有滚动状态时同样返回 XG_OK——销毁路径必须能
+ *       无条件调用它。
+ * @note **为什么需要**：滚动状态按**句柄**索引存放（本层在控件层之下，看不到
+ *       控件对象表），若容器销毁时不释放，状态表会随容器创建**线性增长**。
+ *       控件层在释放控件时调用本入口（L7 → L6 是合法的向下依赖）。
+ */
+XgStatus XgScroll_Release(XgHandle scroll);
 
 #ifdef __cplusplus
 } /* extern "C" */
