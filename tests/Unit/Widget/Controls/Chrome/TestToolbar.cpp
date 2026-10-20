@@ -354,6 +354,7 @@ XG_TEST(Toolbar, DefaultPaintEmitsVisibleCommands) {
     CHECK_EQ(XgPaintSink_AskCount(sink, &count), XG_OK);
     /* 底板 + 条目块 + 分隔线 ⇒ 至少 3 条命令 */
     CHECK(count >= 3u);
+    XgArena_Destroy(arena);
 }
 
 XG_TEST(Toolbar, A11yRoleIsToolbar) {

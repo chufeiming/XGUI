@@ -264,6 +264,7 @@ XG_TEST(Tooltip, DefaultPaintEmitsVisibleCommands) {
     CHECK_EQ(XgPaintSink_AskCount(sink, &count), XG_OK);
     /* 阴影 + 背景 + 四条边框 ⇒ 至少 6 条命令（浮层必须有可见呈现） */
     CHECK(count >= 6u);
+    XgArena_Destroy(arena);
 }
 
 XG_TEST(Tooltip, A11yRoleIsTooltip) {

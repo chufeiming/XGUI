@@ -358,6 +358,7 @@ XG_TEST(Menu, DefaultPaintEmitsVisibleCommands) {
     CHECK_EQ(XgPaintSink_AskCount(sink, &count), XG_OK);
     /* 底板 + 四条边框 + 勾选标记带 ⇒ 至少 6 条命令 */
     CHECK(count >= 6u);
+    XgArena_Destroy(arena);
 }
 
 XG_TEST(Menu, A11yRoleIsMenu) {

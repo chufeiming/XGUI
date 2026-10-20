@@ -333,6 +333,7 @@ XG_TEST(Splitter, DefaultPaintEmitsVisibleCommands) {
     CHECK_EQ(XgPaintSink_AskCount(sink, &count), XG_OK);
     /* 两个面板 ⇒ 至少一条分隔条 */
     CHECK(count >= 1u);
+    XgArena_Destroy(arena);
 }
 
 XG_TEST(Splitter, A11yRoleIsSplitter) {

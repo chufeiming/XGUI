@@ -392,6 +392,7 @@ XG_TEST(Tabs, DefaultPaintEmitsVisibleCommands) {
     memset(&empty, 0, sizeof(empty));
     empty.structSize = static_cast<int32_t>(sizeof(XgPaintCtx));
     CHECK_EQ(XgITabs_DefaultPaint(w, &empty, nullptr), XG_OK);
+    XgArena_Destroy(arena);
 }
 
 XG_TEST(Tabs, A11yRoleIsTabList) {
