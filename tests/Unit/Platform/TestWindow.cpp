@@ -15,9 +15,9 @@
  *      的操作必须失败 ⇒ 本文件用私有入口 `XgI_WindowMarkLost` 模拟平台上报，
  *      逐条验证"可查 / 不可改"的分野。
  *
- *      **跨类误传必须判死**：窗口表与表面表同属分区 1（共享组 G-1）⇒ 槽位
- *      空间必须不相交。用例把**表面句柄**喂给窗口 API，必须得到
- *      XG_STALE_HANDLE（而不是"静默命中别人的对象"）。
+ *      **跨类误传必须判死**：窗口表**单开分区 6**（`XG_PLATFORM_WINDOW_PARTITION`）
+ *      ⇒ 把**表面句柄**喂给窗口 API，必须得到 XG_STALE_HANDLE（分区闸门拦下），
+ *      而不是"静默命中别人的对象"。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（平台公共头）、platform/internal/surfaceimpl（白盒，仅测试可见）
  *  导出:   无（测试用例注册）
@@ -26,6 +26,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
+ *      2026-10-21  rev2  对齐负责人冻结 rev2：parent 改真句柄、窗口表单开分区 6、
+ *                      补窗口枚举（AskCount/AskInfo）用例与能力位用例
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -63,13 +65,8 @@ void makeWindowDesc(XgWindowDesc* desc) {
     desc->width = 640;
     desc->height = 480;
     desc->flags = 0u;
-    desc->parent = 0u;
+    desc->parent = XG_HANDLE_NULL;
     desc->surfaceFormat = XG_SURFACE_FORMAT_R8G8B8A8;
-}
-
-/* 短句柄：公共头 XgWindowDesc::parent 是 uint32_t，装不下 64 位句柄 */
-uint32_t shortId(XgHandle handle) {
-    return static_cast<uint32_t>(handle & 0xFFFFFFFFu);
 }
 
 } // namespace
@@ -319,25 +316,51 @@ XG_TEST(Window, LogicalChildDiesWithParent) {
     XgHandle parent = XG_HANDLE_NULL;
     CHECK_EQ(XgWindow_Create(&desc, &parent), static_cast<long long>(XG_OK));
 
-    /* 逻辑父子：父窗口以"短句柄"给出（公共头字段是 uint32_t） */
-    desc.parent = shortId(parent);
+    /* 逻辑父子：父窗口用**真句柄**给出（公共头 rev2：parent 是 XgHandle，64 位） */
+    desc.parent = parent;
     desc.title = "child";
     XgHandle child = XG_HANDLE_NULL;
     CHECK_EQ(XgWindow_Create(&desc, &child), static_cast<long long>(XG_OK));
     CHECK(child != XG_HANDLE_NULL);
     CHECK_NE(child, parent);
 
-    /* 父子关系必须被记录（白盒：公共面无"查父窗口"导出） */
+    /* 父子关系必须被记录（白盒快照：公共面 XgWindowInfo 不含父字段） */
     XgWindowSnapshot snap;
     memset(&snap, 0, sizeof(snap));
-    CHECK_EQ(XgI_WindowSnapshot(1, &snap), static_cast<long long>(XG_OK));
-    CHECK(XgHandle_Equal(snap.parent, parent));
+    bool foundChild = false;
+    for (int32_t i = 0; i < XgI_WindowLiveCount(); ++i) {
+        memset(&snap, 0, sizeof(snap));
+        if (XgI_WindowSnapshot(i, &snap) != XG_OK) {
+            continue;
+        }
+        if (XgHandle_Equal(snap.handle, child)) {
+            foundChild = true;
+            CHECK(XgHandle_Equal(snap.parent, parent));
+        }
+    }
+    CHECK(foundChild);
 
-    /* 负例：父短句柄不存在 ⇒ XG_STALE_HANDLE（不猜、不挂错父） */
-    desc.parent = 0xDEADBEEFu;
+    /* 负例：父句柄悬空 ⇒ XG_STALE_HANDLE（不猜、不挂错父） */
+    desc.parent = XgHandle_Make(4242u, static_cast<uint8_t>(9), XG_PLATFORM_WINDOW_PARTITION);
     XgHandle orphan = XG_HANDLE_NULL;
     CHECK_EQ(XgWindow_Create(&desc, &orphan), static_cast<long long>(XG_STALE_HANDLE));
     CHECK(orphan == XG_HANDLE_NULL);
+
+    /* 负例：父句柄是**别的对象**（表面句柄）⇒ XG_STALE_HANDLE（跨类误传判死） */
+    XgSurfaceDesc sdesc;
+    memset(&sdesc, 0, sizeof(sdesc));
+    sdesc.structSize = static_cast<int32_t>(sizeof(XgSurfaceDesc));
+    sdesc.width = 8u;
+    sdesc.height = 8u;
+    sdesc.format = XG_SURFACE_FORMAT_R8G8B8A8;
+    sdesc.usage = XG_SURFACE_USAGE_RENDER;
+    sdesc.isWindow = 0u;
+    XgHandle surface = XG_HANDLE_NULL;
+    CHECK_EQ(XgSurface_Create(&sdesc, &surface), static_cast<long long>(XG_OK));
+    desc.parent = surface;
+    CHECK_EQ(XgWindow_Create(&desc, &orphan), static_cast<long long>(XG_STALE_HANDLE));
+    CHECK(orphan == XG_HANDLE_NULL);
+    CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
 
     /* 父窗口销毁 ⇒ 子窗口一并销毁（子不可 outlive 父） */
     CHECK_EQ(XgWindow_Destroy(parent), static_cast<long long>(XG_OK));
@@ -418,7 +441,7 @@ XG_TEST(Window, SurfaceHandleCannotMasqueradeAsWindow) {
     XgHandle window = XG_HANDLE_NULL;
     CHECK_EQ(XgWindow_Create(&wdesc, &window), static_cast<long long>(XG_OK));
 
-    /* 负例：把**表面句柄**喂给窗口 API ⇒ 必须判死（槽位空间不相交 ⇒ 不可能假命中） */
+    /* 负例：把**表面句柄**喂给窗口 API ⇒ 必须判死（分区闸门 ⇒ 不可能假命中） */
     uint32_t state = 0u;
     CHECK_EQ(XgWindow_AskState(surface, &state), static_cast<long long>(XG_STALE_HANDLE));
     int32_t x = 0;
@@ -426,6 +449,16 @@ XG_TEST(Window, SurfaceHandleCannotMasqueradeAsWindow) {
     int32_t w = 0;
     int32_t h = 0;
     CHECK_EQ(XgWindow_AskBounds(surface, &x, &y, &w, &h), static_cast<long long>(XG_STALE_HANDLE));
+
+    /* 负例：窗口枚举入口同样不得接受表面句柄（枚举只认窗口表） */
+    int32_t live = 0;
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 1);
+    XgWindowInfo info;
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_NE(static_cast<XgHandle>(info.handle), surface);
 
     /* 正例：真窗口句柄同一入口成功（对照） */
     CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
@@ -489,21 +522,130 @@ XG_TEST(Window, EnumerationCountsLiveWindowsOnly) {
     CHECK_EQ(XgWindow_Create(&desc, &third), static_cast<long long>(XG_OK));
     CHECK_EQ(XgI_WindowLiveCount(), 3);
 
+    /* 公共面同口径：存活窗口数 = 3 */
+    int32_t live = 0;
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 3);
+
     /* 销毁一个 ⇒ 存活数减一（"仍有窗口存活"的权威判据） */
     CHECK_EQ(XgWindow_Destroy(second), static_cast<long long>(XG_OK));
     CHECK_EQ(XgI_WindowLiveCount(), 2);
     CHECK_EQ(XgI_WindowCount(), 2);
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 2);
 
-    /* 丢失的窗口**不再存活**（平台已销毁），但仍可被枚举到 */
+    /* 丢失的窗口**不再存活**（平台已销毁）：不在计数里，也不在枚举下标空间里 */
     CHECK_EQ(XgI_WindowMarkLost(third), static_cast<long long>(XG_OK));
     CHECK_EQ(XgI_WindowLiveCount(), 1);
     CHECK_EQ(XgI_WindowCount(), 2);
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 1);
 
-    /* 越界下标 */
+    /* 越界下标（内部遍历） */
     XgWindowSnapshot snap;
     memset(&snap, 0, sizeof(snap));
     CHECK_EQ(XgI_WindowSnapshot(2, &snap), static_cast<long long>(XG_RANGE));
     CHECK_EQ(XgI_WindowSnapshot(0, &snap), static_cast<long long>(XG_OK));
+
+    XgPlatform_Shutdown();
+}
+
+/* ── 窗口枚举（公共面 rev2：XgWindow_AskCount / XgWindow_AskInfo） ────────── */
+
+XG_TEST(Window, PublicEnumerationReportsLiveWindows) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    desc.title = "first";
+    XgHandle first = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &first), static_cast<long long>(XG_OK));
+
+    desc.title = "second";
+    desc.flags = XG_WINDOW_FLAG_RESIZABLE;
+    XgHandle second = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &second), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_Show(second, 0u), static_cast<long long>(XG_OK));
+
+    int32_t live = 0;
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 2);
+
+    /* 快照内容必须与窗口实际状态一致（值拷贝，不含标题） */
+    XgWindowInfo info;
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(static_cast<XgHandle>(info.handle), first);
+    CHECK_EQ(info.flags, 0);
+    CHECK_EQ(info.state & XG_WINDOW_STATE_VISIBLE, 0);
+    CHECK_EQ(info.x, 10);
+    CHECK_EQ(info.y, 20);
+    CHECK_EQ(info.width, 640);
+    CHECK_EQ(info.height, 480);
+
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    CHECK_EQ(XgWindow_AskInfo(1, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(static_cast<XgHandle>(info.handle), second);
+    CHECK_EQ(info.flags, static_cast<long long>(XG_WINDOW_FLAG_RESIZABLE));
+    CHECK_EQ(info.state & XG_WINDOW_STATE_VISIBLE,
+             static_cast<long long>(XG_WINDOW_STATE_VISIBLE));
+
+    /* 负例：index 越界 ⇒ XG_RANGE，且**不写** out（不静默返回最后一个） */
+    XgWindowInfo guarded;
+    memset(&guarded, 0x5A, sizeof(guarded));
+    guarded.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    const uint8_t marker = 0x5Au;
+    CHECK_EQ(XgWindow_AskInfo(2, &guarded), static_cast<long long>(XG_RANGE));
+    CHECK_EQ(guarded.state & 0xFFu, marker);  /* 出参未被写 */
+    CHECK_EQ(guarded.width, static_cast<int32_t>(0x5A5A5A5A));
+
+    /* 负例：负下标同样越界 */
+    CHECK_EQ(XgWindow_AskInfo(-1, &guarded), static_cast<long long>(XG_RANGE));
+
+    /* 负例：structSize 不匹配 ⇒ XG_BAD_PARAM（且不写 out） */
+    XgWindowInfo badSize;
+    memset(&badSize, 0x5A, sizeof(badSize));
+    badSize.structSize = 3;
+    CHECK_EQ(XgWindow_AskInfo(0, &badSize), static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(badSize.state & 0xFFu, marker);
+
+    /* 负例：出参为空 */
+    CHECK_EQ(XgWindow_AskInfo(0, nullptr), static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(XgWindow_AskCount(nullptr), static_cast<long long>(XG_BAD_PARAM));
+
+    /* 正例：回到合法输入同一入口仍成功（状态真的变了） */
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(static_cast<XgHandle>(info.handle), first);
+
+    /* 销毁一个 ⇒ 枚举空间随之收缩，旧的最后一个下标立即越界 */
+    CHECK_EQ(XgWindow_Destroy(second), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_AskCount(&live), static_cast<long long>(XG_OK));
+    CHECK_EQ(live, 1);
+    XgWindowInfo afterDestroy;
+    memset(&afterDestroy, 0, sizeof(afterDestroy));
+    afterDestroy.structSize = static_cast<int32_t>(sizeof(XgWindowInfo));
+    CHECK_EQ(XgWindow_AskInfo(1, &afterDestroy), static_cast<long long>(XG_RANGE));
+
+    XgPlatform_Shutdown();
+}
+
+/* ── 能力位：离屏后端没有真实窗口后端 ───────────────────────────────────── */
+
+XG_TEST(Window, OffscreenBackendPublishesNoNativeWindowCapability) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    /* 能力位是"能不能"的**查询**（不是错误路径反推）：
+       离屏后端没有真实窗口后端 ⇒ 不得发布 XG_PLATFORM_CAP_WINDOW_NATIVE。 */
+    CHECK(!XgPlatform_HasCap(XG_PLATFORM_CAP_WINDOW_NATIVE));
+    uint32_t caps = 0u;
+    CHECK_EQ(XgPlatform_AskCaps(&caps), static_cast<long long>(XG_OK));
+    CHECK_EQ(caps & XG_PLATFORM_CAP_WINDOW_NATIVE, 0);
+    /* 对照：离屏后端确实发布了它**有**的那一位 */
+    CHECK(XgPlatform_HasCap(XG_PLATFORM_CAP_SURFACE_OFFSCREEN));
 
     XgPlatform_Shutdown();
 }

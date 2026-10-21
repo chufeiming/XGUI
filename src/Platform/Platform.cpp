@@ -329,12 +329,12 @@ XgStatus XgPlatform_DumpDiagnostics(char* buf, int32_t cap, int32_t* len) {
     appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, XgI_ThemeGeneration());
     XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nwindows: ");
     appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
-               static_cast<uint64_t>(XgI_WindowCount()));
-    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " (live: ");
-    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
                static_cast<uint64_t>(XgI_WindowLiveCount()));
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " (live; lost: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(XgI_WindowCount() - XgI_WindowLiveCount()));
     XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, ")");
-    for (int32_t i = 0; i < XgI_WindowCount(); ++i) {
+    for (int32_t i = 0; i < XgI_WindowLiveCount(); ++i) {
         XgWindowSnapshot win;
         memset(&win, 0, sizeof(win));
         if (XgI_WindowSnapshot(i, &win) != XG_OK) {

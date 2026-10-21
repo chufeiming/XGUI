@@ -63,16 +63,11 @@ extern "C" {
 #define XG_PARTITION_DISPLAY 2u  ///< 显示器
 #define XG_PARTITION_THEME   3u  ///< 主题
 #define XG_PARTITION_CURSOR  4u  ///< 光标
-/* 窗口表与表面表同属**共享组 G-1**（分区 1）⇒ 两表的**槽位空间必须不相交**：
-   表面槽位自 0 起，窗口槽位自 XG_WINDOW_SLOT_BASE 起 ⇒ 跨类误传（把表面句柄
-   当窗口句柄）必然判为 XG_STALE_HANDLE，**假命中不可能**。
-   ⚠ 分区号取 1 是**共享组 G-1** 的成员（权威表：txt/XGUI/11 篇 §6.4）；
-     窗口表若要独占分区号，须由负责人在权威表登记（下一空闲低号 = 6）。 */
-#define XG_PARTITION_WINDOW  1u  ///< 顶层窗口（与表面表同分区 G-1；槽位空间不相交）
-/* 窗口槽位基址：2^23。取 2^23（而非 2^24）是为了让**句柄低 32 位**仍然唯一
-   标识一个窗口（slot < 2^24 ⇒ 低 32 位 = (slot<<8)|gen 单射）——公共头的
-   `XgWindowDesc::parent` 是 **uint32_t**，装不下 64 位句柄，只能承载"短句柄"。 */
-#define XG_WINDOW_SLOT_BASE  0x00800000u  ///< 窗口槽位基址（与表面表槽位空间隔离）
+/* 窗口表**单开分区 6**（不挂共享组 G-1）：窗口句柄会被传给 L8/L9（窗口枚举、
+   存活判据）⇒ 住在共享组里"跨层句柄"这件事**难以自证** ⇒ 负责人裁定单开分区。
+   跨类误传（把表面句柄当窗口句柄）由**分区闸门**直接拦下 ⇒ XG_STALE_HANDLE。
+   权威表：txt/XGUI/11 篇 §6.4（分区 6 / 共享组 = — / 定义位置 = 本文件）。 */
+#define XG_PLATFORM_WINDOW_PARTITION 6u  ///< 顶层窗口表（单占用者；分区 6）
 
 /* ── 两段式文本交付 ─────────────────────────────────────────────────────── */
 
@@ -245,8 +240,10 @@ XgStatus XgI_SurfaceSnapshot(int32_t index, XgSurfaceSnapshot* out);
 
 /**
  * 窗口快照（私有）。
- * @note 公共面**没有**窗口枚举导出（诊断只能靠本快照，见契约缺口登记）。
- *       `title` 为 **borrowed** 指针（随窗口销毁失效，调用方禁止释放）。
+ * @note 公共面已有窗口枚举（`XgWindow_AskCount/AskInfo`）⇒ 本快照是那套遍历的
+ *       **内部载体**（公共导出只做薄封装，**不另写一份遍历**）。
+ *       `title` 为 **borrowed** 指针（随窗口销毁失效，调用方禁止释放）——
+ *       公共面 `XgWindowInfo` 不含标题（标题走 `XgWindow_AskTitle` 的两段式）。
  */
 typedef struct XgWindowSnapshot {
     XgHandle    handle;
@@ -268,7 +265,13 @@ int32_t  XgI_WindowLiveCount(void);
 /** 窗口表条目数（**含**已丢失者：诊断用）。 */
 int32_t  XgI_WindowCount(void);
 
-/** 取第 index 个窗口的快照（诊断用；index 覆盖存活与已丢失者）。 */
+/**
+ * 取第 index 个**存活**窗口的快照。
+ * @param[in]  index 下标（0 .. XgI_WindowLiveCount()-1；与公共面枚举同一空间）。
+ * @param[out] out   快照（失败时不写）。
+ * @return XG_OK / XG_BAD_PARAM（out 空）/ XG_RANGE（index 越界）
+ * @note 已丢失（平台已销毁）的窗口**不在**枚举内——与公共面"存活窗口"口径一致。
+ */
 XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out);
 
 /**

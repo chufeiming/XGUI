@@ -27,17 +27,18 @@
  *      完全不同（公共头已声明"不支持平台父子窗口"）。父窗口销毁 ⇒ 其逻辑子
  *      窗口**一并销毁**（子不可 outlive 父）；销毁用**显式工作表**（禁递归）。
  *
- *      **槽位空间与表面表隔离**：窗口表与表面表同属分区 1（共享组 G-1）⇒ 两表
- *      槽位空间必须不相交，否则跨类误传会"假命中"（静默拿到别人的对象）。
- *      窗口槽位自 XG_WINDOW_SLOT_BASE（2^23）起，表面槽位自 0 起 ⇒ 永不互撞。
+ *      **槽位空间由分区闸门保证**：窗口表**单开分区 6**
+ *      （`XG_PLATFORM_WINDOW_PARTITION`）⇒ 跨类误传（把表面句柄当窗口句柄）在
+ *      **解引用第一步**就被分区闸门拦下 ⇒ XG_STALE_HANDLE，**假命中不可能**，
+ *      不需要额外的槽位基址。
  *
- *      **父窗口字段装不下 64 位句柄（契约缺口）**：公共头 `XgWindowDesc::parent`
- *      是 uint32_t，而 XgHandle 是 64 位（partition|slot|gen）⇒ 本实现把它当作
- *      **短句柄**（父句柄的低 32 位）：调用方传
- *      `desc.parent = (uint32_t)(parentHandle & 0xFFFFFFFFu)`，L1 在存活窗口中
- *      **唯一匹配**（匹配到多个 ⇒ XG_BAD_PARAM，不猜；匹配不到 ⇒
- *      XG_STALE_HANDLE）。父窗口的槽位被回收后世代号变化 ⇒ 短句柄必然失配 ⇒
- *      绝不会把"别人的窗口"当成父窗口。**建议负责人把该字段改为 XgHandle**。
+ *      **父窗口是真句柄**：公共头 rev2 起 `XgWindowDesc::parent` 是 `XgHandle`
+ *      （64 位）——用 32 位存会**静默截断**（高位丢失 ⇒ 父句柄变成别的窗口）。
+ *      ⇒ 父窗口按**真句柄**解析（分区 + 世代号 + 线程亲和三重校验）；
+ *      `XG_HANDLE_NULL` = 顶层窗口。
+ *
+ *      **窗口枚举只含"存活"者**：平台已销毁（LOST）的窗口**不再存活** ⇒ 不计入
+ *      `XgWindow_AskCount`，也不出现在 `XgWindow_AskInfo` 的下标空间里。
  *
  *      **受控全局可变状态**：窗口句柄表是**进程级唯一的对象表**（与 Core 的
  *      对象表同性质）——句柄的世代号、线程亲和、槽位回收都在这里裁决，是
@@ -45,13 +46,15 @@
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/handle、core/thread、core/mem
  *  导出:   XgWindow_Create/Destroy/Show/Hide/SetTitle/AskTitle/SetBounds/
- *          AskBounds/AskState/AskNativeHandle
+ *          AskBounds/AskState/AskNativeHandle/AskCount/AskInfo
  *  不变量: LOST 与 VISIBLE 互斥；宽高非负；子窗口不 outlive 父窗口；
- *          标题字节数 <= 65536；窗口槽位空间与表面表不相交
+ *          标题字节数 <= 65536；窗口表独占分区 6
  *  线程:   ctx-confined（窗口属创建它的线程；跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
+ *      2026-10-21  rev2  对齐负责人冻结：parent 改真句柄、窗口表单开分区 6、
+ *                      窗口枚举提到公共面（AskCount/AskInfo）
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -136,19 +139,15 @@ XgStatus ensureCapacity(uint32_t need) {
     return XG_OK;
 }
 
-/* 按句柄找槽位（分区 + 世代号 + 槽位空间三重校验：防 ABA 与跨类误传） */
+/* 按句柄找槽位（分区 + 世代号双重校验：防 ABA 与跨类误传） */
 WindowSlot* findSlot(XgHandle handle) {
     if (XgHandle_IsNull(handle)) {
         return nullptr;
     }
-    if (XgHandle_AskPartition(handle) != XG_PARTITION_WINDOW) {
-        return nullptr;
+    if (XgHandle_AskPartition(handle) != XG_PLATFORM_WINDOW_PARTITION) {
+        return nullptr;  /* 分区闸门：表面/控件等其它表的句柄在此被拦下 */
     }
-    const uint32_t raw = XgHandle_AskSlot(handle);
-    if (raw < XG_WINDOW_SLOT_BASE) {
-        return nullptr;  /* 表面表/其它表的槽位 ⇒ 不是窗口 */
-    }
-    const uint32_t index = raw - XG_WINDOW_SLOT_BASE;
+    const uint32_t index = XgHandle_AskSlot(handle);
     if (index >= gWindows.capacity) {
         return nullptr;
     }
@@ -194,7 +193,7 @@ XgStatus allocSlot(WindowSlot** outSlot, XgHandle* outHandle) {
     slot->used = true;
     slot->doomed = false;
     slot->owner = XgThread_Current();
-    slot->handle = XgHandle_Make(XG_WINDOW_SLOT_BASE + index, slot->gen, XG_PARTITION_WINDOW);
+    slot->handle = XgHandle_Make(index, slot->gen, XG_PLATFORM_WINDOW_PARTITION);
     *outSlot = slot;
     *outHandle = slot->handle;
     return XG_OK;
@@ -410,27 +409,9 @@ bool isLost(const WindowSlot* slot) {
     return (slot->state & XG_WINDOW_STATE_LOST) != 0u;
 }
 
-/* 按"短句柄"（句柄低 32 位）在窗口表中唯一匹配（父窗口字段用） */
-XgStatus resolveShortParent(uint32_t shortId, WindowSlot** out) {
-    WindowSlot* found = nullptr;
-    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
-        WindowSlot* s = &gWindows.slots[i];
-        if (!s->used || s->doomed) {
-            continue;
-        }
-        if (static_cast<uint32_t>(s->handle & 0xFFFFFFFFu) != shortId) {
-            continue;
-        }
-        if (found != nullptr) {
-            return XG_BAD_PARAM;  /* 短句柄歧义：不猜 */
-        }
-        found = s;
-    }
-    if (found == nullptr) {
-        return XG_STALE_HANDLE;
-    }
-    *out = found;
-    return XG_OK;
+/* 窗口是否"存活"（平台尚未销毁：已丢失者不计入枚举） */
+bool isLive(const WindowSlot* slot) {
+    return slot->used && !slot->doomed && !isLost(slot);
 }
 
 } // namespace
@@ -458,19 +439,16 @@ XgStatus XgWindow_Create(const XgWindowDesc* desc, XgHandle* out) {
         return XG_PLATFORM_NO_BACKEND;  /* 窗口是平台对象：平台未初始化 */
     }
 
-    /* 逻辑父窗口：短句柄唯一匹配；歧义即拒（不猜） */
+    /* 逻辑父窗口：真句柄解析（分区 + 世代号 + 线程亲和三重校验）；
+       XG_HANDLE_NULL = 顶层窗口。 */
     WindowSlot* parentSlot = nullptr;
-    if (desc->parent != 0u) {
-        const XgStatus parentSt = resolveShortParent(desc->parent, &parentSlot);
+    if (!XgHandle_IsNull(desc->parent)) {
+        const XgStatus parentSt = resolve(desc->parent, &parentSlot);
         if (parentSt != XG_OK) {
-            return parentSt;
+            return parentSt;  /* XG_STALE_HANDLE / XG_WRONG_THREAD */
         }
         if (isLost(parentSlot)) {
             return XG_PLATFORM_WINDOW_LOST;  /* 父窗口已被平台销毁 */
-        }
-        const XgStatus affinity = XgThread_AssertAffinity(parentSlot->owner);
-        if (affinity != XG_OK) {
-            return affinity;
         }
     }
 
@@ -676,13 +654,48 @@ XgStatus XgWindow_AskNativeHandle(XgHandle window, const void** out) {
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
+ * 窗口枚举（公共面 rev2 新增：解 L9 的"仍有窗口存活"判据缺口 G3）
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgWindow_AskCount(int32_t* count) {
+    if (count == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    /* "存活" = 平台尚未销毁：已丢失（LOST）的窗口**不计入**（公共头 rev2 约定） */
+    *count = XgI_WindowLiveCount();
+    return XG_OK;
+}
+
+XgStatus XgWindow_AskInfo(int32_t index, XgWindowInfo* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XgWindowInfo))) {
+        return XG_BAD_PARAM;
+    }
+    /* 走内部那套遍历（**不另写一份**）：下标空间 = 存活窗口空间 */
+    XgWindowSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    const XgStatus st = XgI_WindowSnapshot(index, &snap);
+    if (st != XG_OK) {
+        return st;  /* XG_RANGE：index 越界（**不**静默返回最后一个，且不写 out） */
+    }
+    out->handle = static_cast<uint64_t>(snap.handle);  /* 句柄位模式（不透明标识） */
+    out->state = snap.state;
+    out->flags = snap.flags;
+    out->x = snap.x;
+    out->y = snap.y;
+    out->width = snap.width;
+    out->height = snap.height;
+    return XG_OK;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
  * 内部访问（诊断快照 / 后端上报）
  * ──────────────────────────────────────────────────────────────────────── */
 int32_t XgI_WindowLiveCount(void) {
     int32_t count = 0;
     for (uint32_t i = 0; i < gWindows.highWater; ++i) {
-        const WindowSlot* slot = &gWindows.slots[i];
-        if (slot->used && !slot->doomed && !isLost(slot)) {
+        if (isLive(&gWindows.slots[i])) {
             ++count;
         }
     }
@@ -703,11 +716,14 @@ XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
+    if (index < 0) {
+        return XG_RANGE;
+    }
     int32_t seen = 0;
     for (uint32_t i = 0; i < gWindows.highWater; ++i) {
         const WindowSlot* slot = &gWindows.slots[i];
-        if (!slot->used) {
-            continue;
+        if (!isLive(slot)) {
+            continue;  /* 只枚举**存活**窗口（与公共面口径一致） */
         }
         if (seen != index) {
             ++seen;
