@@ -15,7 +15,7 @@
  *      的操作必须失败 ⇒ 本文件用私有入口 `XgI_WindowMarkLost` 模拟平台上报，
  *      逐条验证"可查 / 不可改"的分野。
  *
- *      **跨类误传必须判死**：窗口表**单开分区 6**（`XG_PLATFORM_WINDOW_PARTITION`）
+ *      **跨类误传必须判死**：窗口表**单开分区 6**（私有常量 `kWindowPartition`）
  *      ⇒ 把**表面句柄**喂给窗口 API，必须得到 XG_STALE_HANDLE（分区闸门拦下），
  *      而不是"静默命中别人的对象"。
  *------------------------------------------------------------------------------
@@ -341,7 +341,7 @@ XG_TEST(Window, LogicalChildDiesWithParent) {
     CHECK(foundChild);
 
     /* 负例：父句柄悬空 ⇒ XG_STALE_HANDLE（不猜、不挂错父） */
-    desc.parent = XgHandle_Make(4242u, static_cast<uint8_t>(9), XG_PLATFORM_WINDOW_PARTITION);
+    desc.parent = XgHandle_Make(4242u, static_cast<uint8_t>(9), kWindowPartition);
     XgHandle orphan = XG_HANDLE_NULL;
     CHECK_EQ(XgWindow_Create(&desc, &orphan), static_cast<long long>(XG_STALE_HANDLE));
     CHECK(orphan == XG_HANDLE_NULL);

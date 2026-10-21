@@ -27,10 +27,9 @@
  *      完全不同（公共头已声明"不支持平台父子窗口"）。父窗口销毁 ⇒ 其逻辑子
  *      窗口**一并销毁**（子不可 outlive 父）；销毁用**显式工作表**（禁递归）。
  *
- *      **槽位空间由分区闸门保证**：窗口表**单开分区 6**
- *      （`XG_PLATFORM_WINDOW_PARTITION`）⇒ 跨类误传（把表面句柄当窗口句柄）在
- *      **解引用第一步**就被分区闸门拦下 ⇒ XG_STALE_HANDLE，**假命中不可能**，
- *      不需要额外的槽位基址。
+ *      **槽位空间由分区闸门保证**：窗口表**单开分区 6**（`kWindowPartition`）
+ *      ⇒ 跨类误传（把表面句柄当窗口句柄）在**解引用第一步**就被分区闸门拦下
+ *      ⇒ XG_STALE_HANDLE，**假命中不可能**，不需要额外的槽位基址。
  *
  *      **父窗口是真句柄**：公共头 rev2 起 `XgWindowDesc::parent` 是 `XgHandle`
  *      （64 位）——用 32 位存会**静默截断**（高位丢失 ⇒ 父句柄变成别的窗口）。
@@ -144,7 +143,7 @@ WindowSlot* findSlot(XgHandle handle) {
     if (XgHandle_IsNull(handle)) {
         return nullptr;
     }
-    if (XgHandle_AskPartition(handle) != XG_PLATFORM_WINDOW_PARTITION) {
+    if (XgHandle_AskPartition(handle) != kWindowPartition) {
         return nullptr;  /* 分区闸门：表面/控件等其它表的句柄在此被拦下 */
     }
     const uint32_t index = XgHandle_AskSlot(handle);
@@ -193,7 +192,7 @@ XgStatus allocSlot(WindowSlot** outSlot, XgHandle* outHandle) {
     slot->used = true;
     slot->doomed = false;
     slot->owner = XgThread_Current();
-    slot->handle = XgHandle_Make(index, slot->gen, XG_PLATFORM_WINDOW_PARTITION);
+    slot->handle = XgHandle_Make(index, slot->gen, kWindowPartition);
     *outSlot = slot;
     *outHandle = slot->handle;
     return XG_OK;

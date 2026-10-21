@@ -66,8 +66,11 @@ extern "C" {
 /* 窗口表**单开分区 6**（不挂共享组 G-1）：窗口句柄会被传给 L8/L9（窗口枚举、
    存活判据）⇒ 住在共享组里"跨层句柄"这件事**难以自证** ⇒ 负责人裁定单开分区。
    跨类误传（把表面句柄当窗口句柄）由**分区闸门**直接拦下 ⇒ XG_STALE_HANDLE。
-   权威表：txt/XGUI/11 篇 §6.4（分区 6 / 共享组 = — / 定义位置 = 本文件）。 */
-#define XG_PLATFORM_WINDOW_PARTITION 6u  ///< 顶层窗口表（单占用者；分区 6）
+   权威表：txt/XGUI/11 篇 §6.4（分区 6 / 共享组 = — / 定义位置 = 本文件）。
+   ⚠ **私有分区常量一律 `k` 前缀**（kRenderPartition / kLayoutPartition /
+     kPartitionSheet / kFontPartition …）：`XG_` 前缀是**公共头**标识符的约定，
+     私有常量用它会让设计篇无法引用（ifacecheck 把 `XG_` 前缀当公共标识符）。 */
+constexpr uint32_t kWindowPartition = 6u;  ///< 顶层窗口表分区（单占用者；分区 6）
 
 /* ── 两段式文本交付 ─────────────────────────────────────────────────────── */
 
