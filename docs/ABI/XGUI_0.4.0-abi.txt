@@ -1232,6 +1232,7 @@ XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SURFACE_VSYNC	0x00000100u
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_THEME_NATIVE	0x01000000u
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_VSYNC	XG_PLATFORM_CAP_SURFACE_VSYNC
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_MULTI	0x00000001u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_NATIVE	0x00000010u
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_NO_DECOR	0x00000008u
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_RESIZE	0x00000002u
 XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_TRANSPARENT	0x00000004u
@@ -1394,6 +1395,8 @@ XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	uint32_t	height
 XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	uint32_t	width
 XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	uint8_t	isMask
 XGUI/Platform/Window.h	FUNC	XgWindow_AskBounds	XgHandle window, int32_t* x, int32_t* y, int32_t* width, int32_t* height
+XGUI/Platform/Window.h	FUNC	XgWindow_AskCount	int32_t* count
+XGUI/Platform/Window.h	FUNC	XgWindow_AskInfo	int32_t index, XgWindowInfo* out
 XGUI/Platform/Window.h	FUNC	XgWindow_AskNativeHandle	XgHandle window, const void** out
 XGUI/Platform/Window.h	FUNC	XgWindow_AskState	XgHandle window, uint32_t* state
 XGUI/Platform/Window.h	FUNC	XgWindow_AskTitle	XgHandle window, char* buf, int32_t cap, int32_t* len
@@ -1420,6 +1423,7 @@ XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_MAXIMIZED	0x0008u
 XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_MINIMIZED	0x0004u
 XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_OBSCURED	0x0040u
 XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_VISIBLE	0x0001u
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	XgHandle	parent
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	const	char* title
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	int32_t	height
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	int32_t	structSize
@@ -1427,8 +1431,15 @@ XGUI/Platform/Window.h	STRUCT	XgWindowDesc	int32_t	width
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	int32_t	x
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	int32_t	y
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	uint32_t	flags
-XGUI/Platform/Window.h	STRUCT	XgWindowDesc	uint32_t	parent
 XGUI/Platform/Window.h	STRUCT	XgWindowDesc	uint32_t	surfaceFormat
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	int32_t	height
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	int32_t	structSize
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	int32_t	width
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	int32_t	x
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	int32_t	y
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	uint32_t	flags
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	uint32_t	state
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	uint64_t	handle
 XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_ADAPTER_GONE	2
 XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_DRIVER_RESET	1
 XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_DRIVER_UPGRADE	3

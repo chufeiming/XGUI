@@ -251,7 +251,7 @@ typedef struct XgWindowInfo {
 
 /**
  * @brief 取**存活**窗口数。[STABLE]
- * @param[out] count 存活窗口数（失败时不写；可空）。
+ * @param[out] count 存活窗口数（失败时不写；**不可空**）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM count 为空。
  * @note **"存活"= 平台尚未销毁**：已丢失（`XG_WINDOW_STATE_LOST`）的窗口**不计入**。
