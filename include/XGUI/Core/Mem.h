@@ -46,12 +46,20 @@ extern "C" {
 
 /// 分配函数指针类型（宿主内存池对接点）
 /// 语义：size>0 分配/重分配；ptr!=NULL 且 size==0 释放；失败返回 NULL
+/// ⚠ **内核在每块通用堆数据前预留 16 字节"尺寸前缀"**（记录该块的用户请求
+///   尺寸）：注入分配器看到的尺寸 = 用户请求尺寸 **+ 16**，且释放时必须
+///   归还内核交出的**同一基址**（用户指针 = 基址 + 16）。宿主内存池的
+///   "最大块尺寸"须为 16 字节前缀留出余量。
 typedef void* (*XgAllocFn)(void* ptr, size_t size, void* user);
 
 /// 内存统计快照（按分类计数；用于宿主泄漏看板与性能剖析）
-/// ⚠ `liveBytes` 统计的是**内核记录的请求尺寸**；`XgMem_Realloc` 无法得知旧块
-///   尺寸（宿主分配器的语义），故其尺寸差**不计入** liveBytes——该字段是
-///   **近似值**，用于趋势观察而非精确核算。需要精确值时用分配器注入点自行计量。
+/// ⚠ `liveBytes` = **存活块的用户请求尺寸之和**（内核用 16 字节尺寸前缀自证
+///   每块大小，故释放与重分配都能精确扣减）：分配 +size、释放 −size、重分配
+///   按差额 ⇒ 该字段**会减少**，可直接用作泄漏基线比对。`peakBytes` 是
+///   `liveBytes` 的历史峰值（只增不减）。
+/// ⚠ `allocCount` 统计的是**累计分配请求次数**（`XgMem_Realloc` 也计一次），
+///   `freeCount` 统计的是**累计释放次数**（重分配不计释放）⇒
+///   `allocCount - freeCount` = 存活块数 **+ 重分配次数**，不等于存活块数。
 typedef struct XgMemStats {
     int64_t  allocCount;    ///< 累计分配次数
     int64_t  freeCount;     ///< 累计释放次数
@@ -83,6 +91,8 @@ XgStatus XgMem_SetAllocator(XgAllocFn fn, void* user);
  * @retval XG_OOM       分配失败。
  * @note 供上层小对象使用（IO 缓冲/回调返回数组）；内核内部临时数据一律走 Arena。
  *       与 Arena 共用同一注入分配器，宿主池无旁路。
+ * @note 返回指针带 16 字节尺寸前缀（内核簿记），对齐不低于宿主分配器的保证
+ *       （8/16 字节对齐不受影响）；分配尺寸计入 `XgMemStats.liveBytes`。
  * @see XgMem_Free()
  */
 XgStatus XgMem_Alloc(size_t size, void** out);
@@ -95,6 +105,7 @@ XgStatus XgMem_Alloc(size_t size, void** out);
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM out 为空。
  * @retval XG_OOM       分配失败。
+ * @note `liveBytes` 按**差额**调整（减旧尺寸、加新尺寸），不是只增不减。
  * @see XgMem_Alloc()
  */
 XgStatus XgMem_Realloc(void* ptr, size_t size, void** out);
@@ -103,6 +114,8 @@ XgStatus XgMem_Realloc(void* ptr, size_t size, void** out);
  * @brief 通用堆释放（走注入分配器；NULL 安全）。[STABLE]
  * @param[in] ptr 待释放指针；NULL 时无操作。
  * @note 只可释放由 XgMem_Alloc/Realloc 产生的指针；Arena 内块不支持单块释放。
+ * @note 释放会把该块的**用户请求尺寸**从 `XgMemStats.liveBytes` 中扣减 ⇒
+ *       liveBytes 会减少，可用作泄漏基线比对。
  * @see XgMem_Alloc()
  */
 void XgMem_Free(void* ptr);
@@ -121,7 +134,7 @@ XgStatus XgMem_Stats(XgMemStats* out);
 /**
  * @brief 内存统计计数归零（仅用于测试基线重置）。[INTERNAL]
  * @return XgStatus 成功返回 XG_OK。
- * @note 不重置 liveBytes（真实占用），仅清零计数类字段。
+ * @note 不重置 liveBytes 与 peakBytes（真实占用与水位），仅清零计数类字段。
  * @warning 仅供测试使用；生产路径调用会破坏泄漏看板的连续性。
  */
 XgStatus XgMem_ResetStats(void);

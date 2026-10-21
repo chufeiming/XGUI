@@ -18,14 +18,24 @@
  *
  *      **配额在分配前检查，不在分配后补救**：配额是第一道防炸弹闸门，
  *      必须在拿到指针之前拦截，否则"已分配超限内存"本身就是问题。
+ *
+ *      **通用堆用尺寸前缀（size prefix）自证块大小**：每块通用堆内存的头
+ *      16 字节记录该块的用户请求尺寸，用户指针 = 基址 + 16。理由：分配器
+ *      语义里"块有多大"只在分配那一刻可见，释放时无从得知 ⇒ liveBytes 只能
+ *      单调递增，"泄漏看板"必然假阳性（越用越涨 ⇒ 必然"泄漏"）。尺寸前缀把
+ *      "这块多大"变成可自证的事实，释放扣减、重分配按差额都是**精确**的。
+ *      代价（宿主可见）见 kSizePrefix 处的登记。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem
  *  导出:   XgMem_*、XgArena_*
- *  不变量: Arena 每次分配 8 字节对齐；used <= capacity（capacity>0 时）
+ *  不变量: Arena 每次分配 8 字节对齐；used <= capacity（capacity>0 时）；
+ *          通用堆每块带 16 字节尺寸前缀，liveBytes == 存活块用户请求尺寸之和
  *  线程:   ctx-confined（Arena）；XgMem_Alloc 等为 thread-safe
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W1-O100）
+ *      2026-10-21  rev2  修 liveBytes 只增不减：引入尺寸前缀，释放扣减、
+ *                    重分配按差额（rev1 的 liveBytes 是单调递增的假指标）
  *============================================================================*/
 #include "XGUI/Core/Mem.h"
 
@@ -65,6 +75,61 @@ std::atomic<int64_t> gPeakBytes{0};
 std::atomic<int64_t> gArenaCount{0};
 std::atomic<int64_t> gArenaLiveBytes{0};
 std::atomic<int64_t> gOverLimitCount{0};
+
+/* ── 尺寸前缀（size prefix） ────────────────────────────────────────────────
+ * 每块**通用堆**内存的头 16 字节存放该块的用户请求尺寸，用户指针 = 基址 + 16。
+ *
+ * **为什么必须有它**：通用堆接口没有"查询块尺寸"的能力（原分配器语义里
+ * size 只在分配那一刻可见），于是释放时无从扣减 liveBytes、重分配时也无从
+ * 扣减旧尺寸 ⇒ liveBytes 只能单调递增——而 liveBytes 是**公开的诊断接口**
+ * （宿主泄漏看板据此判泄漏），单调递增必然产生假阳性。
+ * 尺寸前缀把"这块多大"变成**可自证的事实**：释放扣减、重分配按差额皆精确。
+ *
+ * **代价（必须诚实登记，宿主可见）**：
+ *   · 注入分配器看到的尺寸 = 用户请求尺寸 + 16（内核的簿记开销）；
+ *   · 宿主内存池的"最大块尺寸"须留 16 字节余量；
+ *   · 8/16 字节对齐保证**不受影响**（16 是 8 与 16 的倍数）；仅 32 字节对齐
+ *     的宿主会失去该保证（罕见）。
+ *
+ * **为什么是 16 而不是 8**：8 字节前缀会让用户指针退化为 8 字节对齐，在
+ * ARM 等平台上打破"用户数据按 16 字节对齐"的隐含预期（对齐故障）。
+ * ---------------------------------------------------------------------- */
+constexpr size_t kSizePrefix = 16;
+constexpr uint64_t kSizePrefixMagic = 0x584755494D454D53ull; /* "XGUIMEMS" */
+
+struct SizePrefix {
+    uint64_t magic;
+    uint64_t size;
+};
+
+static_assert(sizeof(SizePrefix) == kSizePrefix, "尺寸前缀必须恰好 16 字节");
+
+/// 写入尺寸前缀（base：分配器返回的基址）。
+void writeSizePrefix(void* base, size_t size) {
+    SizePrefix p;
+    p.magic = kSizePrefixMagic;
+    p.size = static_cast<uint64_t>(size);
+    memcpy(base, &p, sizeof(p));
+}
+
+/// 读出尺寸前缀；magic 不匹配 ⇒ 该指针不是本层发出去的（外来指针）。
+bool readSizePrefix(const void* base, size_t* size) {
+    SizePrefix p;
+    memcpy(&p, base, sizeof(p));
+    if (p.magic != kSizePrefixMagic) {
+        return false;
+    }
+    *size = static_cast<size_t>(p.size);
+    return true;
+}
+
+/// 刷新峰值水位（只增不减；并发下取"至少有一次被观测到的最大值"）。
+void updatePeak(int64_t live) {
+    int64_t peak = gPeakBytes.load(std::memory_order_relaxed);
+    while (live > peak && !gPeakBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {
+        /* 循环直到写入成功或被更大的值抢先 */
+    }
+}
 
 /// 内存块链表节点（Arena 内部）
 struct ArenaBlock {
@@ -194,18 +259,20 @@ XgStatus XgMem_Alloc(size_t size, void** out) {
         *out = nullptr;
         return XG_OK;
     }
-    void* p = memRawAlloc(size);
-    if (p == nullptr) {
+    if (size > SIZE_MAX - kSizePrefix) {
+        /* 加尺寸前缀会溢出 ⇒ 必然分配失败，直接判 OOM（不碰分配器） */
         return XG_OOM;
     }
+    void* base = memRawAlloc(size + kSizePrefix);
+    if (base == nullptr) {
+        return XG_OOM;
+    }
+    writeSizePrefix(base, size);
     gAllocCount.fetch_add(1, std::memory_order_relaxed);
     const int64_t live = gLiveBytes.fetch_add(static_cast<int64_t>(size), std::memory_order_relaxed) +
                          static_cast<int64_t>(size);
-    int64_t peak = gPeakBytes.load(std::memory_order_relaxed);
-    while (live > peak && !gPeakBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {
-        /* 循环直到写入成功或被更大的值抢先 */
-    }
-    *out = p;
+    updatePeak(live);
+    *out = static_cast<char*>(base) + kSizePrefix;
     return XG_OK;
 }
 
@@ -218,14 +285,38 @@ XgStatus XgMem_Realloc(void* ptr, size_t size, void** out) {
         *out = nullptr;
         return XG_OK;
     }
-    void* p = memRawRealloc(ptr, size);
-    if (p == nullptr) {
-        /* 原块保持有效（Realloc 失败语义） */
+    if (ptr == nullptr) {
+        /* 文档契约：NULL 等价 Alloc */
+        return XgMem_Alloc(size, out);
+    }
+    if (size > SIZE_MAX - kSizePrefix) {
         return XG_OOM;
     }
+    void* base = static_cast<char*>(ptr) - kSizePrefix;
+    size_t oldSize = 0;
+    if (!readSizePrefix(base, &oldSize)) {
+        /* 外来指针：本层从未把它计入 liveBytes ⇒ 也不改 liveBytes（不凭空
+         * 造数也不凭空销数），只按原语义交给分配器重分配。 */
+        void* p = memRawRealloc(ptr, size);
+        if (p == nullptr) {
+            return XG_OOM;
+        }
+        gAllocCount.fetch_add(1, std::memory_order_relaxed);
+        *out = p;
+        return XG_OK;
+    }
+    void* newBase = memRawRealloc(base, size + kSizePrefix);
+    if (newBase == nullptr) {
+        /* 原块与其尺寸前缀保持有效（Realloc 失败语义） */
+        return XG_OOM;
+    }
+    writeSizePrefix(newBase, size);
     gAllocCount.fetch_add(1, std::memory_order_relaxed);
-    gLiveBytes.fetch_add(static_cast<int64_t>(size), std::memory_order_relaxed);
-    *out = p;
+    /* liveBytes 按**差额**调整：减旧尺寸、加新尺寸（不是"只加不减"） */
+    const int64_t delta = static_cast<int64_t>(size) - static_cast<int64_t>(oldSize);
+    const int64_t live = gLiveBytes.fetch_add(delta, std::memory_order_relaxed) + delta;
+    updatePeak(live);
+    *out = static_cast<char*>(newBase) + kSizePrefix;
     return XG_OK;
 }
 
@@ -233,6 +324,16 @@ void XgMem_Free(void* ptr) {
     if (ptr == nullptr) {
         return;
     }
+    void* base = static_cast<char*>(ptr) - kSizePrefix;
+    size_t size = 0;
+    if (readSizePrefix(base, &size)) {
+        memRawFree(base);
+        gFreeCount.fetch_add(1, std::memory_order_relaxed);
+        gLiveBytes.fetch_sub(static_cast<int64_t>(size), std::memory_order_relaxed);
+        return;
+    }
+    /* 外来指针：不是本层发出去的 ⇒ 不扣减 liveBytes（扣了就是凭空销数），
+     * 且**按原样归还**——不把 ptr-16 当基址释放，否则会破坏堆。 */
     memRawFree(ptr);
     gFreeCount.fetch_add(1, std::memory_order_relaxed);
 }
