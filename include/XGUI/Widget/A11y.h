@@ -34,6 +34,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件；
+ *      2026-10-21  rev3  补 XG_A11Y_NOT_REGISTERED 的 @retval
+ *                       （MarkDecorative / AskTree / ValidateTree 对
+ *                       "未注册控件"的处置此前只在实现里，契约未写）
  *                       同时清偿 23 篇台账 A-011「a11y 门禁 SKIPPED」空洞）
  *      2026-10-20  rev2  追加 TREE/TREE_ITEM/TABLE/SPLITTER/TOOLTIP/POPUP
  *                       六个角色（只追加；清偿 E2-4 上报的「角色表缺 5 类控件」
@@ -301,6 +304,7 @@ XgStatus XgA11y_SetChildOrder(XgWidget w, const XgHandle* order, int32_t count);
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @retval XG_OVERFLOW    容量不足（**已写入需求数**；buf 内容不可依赖）。
+ * @retval XG_A11Y_NOT_REGISTERED 根控件未注册到可访问树。
  * @note 导出顺序为**前序遍历**（根 → 子，兄弟按插入序）——即朗读顺序。
  * @see XgA11y_ValidateTree()
  */
@@ -315,6 +319,7 @@ XgStatus XgA11y_AskTree(XgWidget root, XgHandle* buf, int32_t cap, int32_t* coun
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @retval XG_A11Y_TREE_BROKEN 树结构非法（父链断裂/成环/id 重复）。
+ * @retval XG_A11Y_NOT_REGISTERED 根控件未注册到可访问树。
  * @note 遍历**用显式栈**（禁递归，01 篇 L018）；深度上限
  *       XG_WIDGET_TREE_DEPTH_MAX。
  * @see XgA11y_AskTree()
@@ -328,6 +333,7 @@ XgStatus XgA11y_ValidateTree(XgWidget root, XgA11yTreeIssue* issue);
  * @retval XG_BAD_PARAM   w 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_A11Y_NOT_REGISTERED 控件未注册到可访问树。
  * @note 豁免**必须留痕**：门禁扫描本接口的调用点生成豁免清单，
  *       清单为空或无编号即判红（01 篇 §2 的 lint-bless 台账同构）。
  * @see XgA11y_Register()

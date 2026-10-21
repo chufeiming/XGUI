@@ -32,6 +32,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-21  rev2  写明 XgInteraction_SetState 的白名单（7 个语义位）
+ *                       ——此前只说"等语义位"，不可机器核对
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERACTION_H
 #define XGUI_WIDGET_INTERACTION_H
@@ -118,8 +120,11 @@ XgStatus XgInteraction_AskState(XgWidget w, uint32_t* out);
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 外部**不可**设置 HOVERED/ACTIVE/PRESSED/FOCUS_VISIBLE（它们由
- *       状态机根据输入与焦点事件推导）；可设置的是 CHECKED/SELECTED/
- *       EXPANDED/READONLY/BUSY 等语义位。
+ *       状态机根据输入与焦点事件推导）。
+ *       **可设置的位（白名单）**：`XG_STATE_CHECKED` / `XG_STATE_INDETERMINATE`
+ *       / `XG_STATE_SELECTED` / `XG_STATE_EXPANDED` / `XG_STATE_BUSY` /
+ *       `XG_STATE_READONLY` / `XG_STATE_DISABLED`（7 个语义位）。
+ *       ⚠ 传入白名单外的位 ⇒ `XG_BAD_PARAM`（**不静默忽略**）。
  * @see XgInteraction_AskState()
  */
 XgStatus XgInteraction_SetState(XgWidget w, uint32_t bits, bool on);

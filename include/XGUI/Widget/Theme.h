@@ -30,6 +30,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-21  rev2  追加 XgTheme_SetVariableOverwrite 与
+ *                       XgTheme_UnsetVariable（变量改值/删除；
+ *                       SetVariable 同名报 ALREADY_EXISTS ⇒ 用户变量不可改值）
  *============================================================================*/
 #ifndef XGUI_WIDGET_THEME_H
 #define XGUI_WIDGET_THEME_H
@@ -129,6 +132,38 @@ XgStatus XgTheme_SyncPlatform(XgTheme theme, XgHandle platformTheme, uint64_t* o
  * @see XgTheme_AskVariable()
  */
 XgStatus XgTheme_SetVariable(XgTheme theme, const char* name, const char* expr, XgLengthUnit unit);
+
+/**
+ * @brief **覆盖式**设置主题变量（同名时替换旧值）。[STABLE]
+ * @param[in] theme 主题句柄。
+ * @param[in] name  变量名（UTF-8；NUL 结尾；不含 '@' 前缀）。
+ * @param[in] expr  变量值表达式（UTF-8；NUL 结尾；可以是字面量或 `@其他变量`）。
+ * @param[in] unit  长度类表达式的单位。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   theme 无效或 name/expr 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 与 `XgTheme_SetVariable` 的区别：后者**同名即报 `XG_ALREADY_EXISTS`**
+ *       （不静默改写既有绑定），本接口**显式覆盖** ⇒ 供"用户改设置"这类
+ *       反复写同一变量的场景使用（§5.6「变量改值只重编译引用它的规则」）。
+ * @see XgTheme_UnsetVariable()
+ */
+XgStatus XgTheme_SetVariableOverwrite(XgTheme theme, const char* name, const char* expr,
+                                      XgLengthUnit unit);
+
+/**
+ * @brief 删除一个主题变量。[STABLE]
+ * @param[in] theme 主题句柄。
+ * @param[in] name  变量名（UTF-8；NUL 结尾；不含 '@' 前缀）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   theme 无效或 name 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_NOT_FOUND   该变量未绑定。
+ * @note 删除后引用它的规则会**回落到内置默认值**（不是变成"未定义"）。
+ * @see XgTheme_SetVariableOverwrite()
+ */
+XgStatus XgTheme_UnsetVariable(XgTheme theme, const char* name);
 
 /**
  * @brief 查询主题变量的当前值。[STABLE]
