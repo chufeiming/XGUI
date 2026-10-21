@@ -19,14 +19,9 @@
 #                  （FILE1 = 源文件路径；FILE2 = "-"）
 #
 # ── 存量登记 ──────────────────────────────────────────────────────────────
-# G-4：XgTheme 在 L1 Platform 与 L7 Widget 各定义一次（同名同形：都是
-#      `typedef XgHandle XgTheme;`）⇒ 同时 include 即硬编译错误。
-#      09 篇 Q7 已给候选改名方案，属**已登记存量**，不算未登记缺陷。
-CROSS    XgTheme        XGUI/Platform/Theme.h  XGUI/Widget/Theme.h  09篇Q7 / A-051
-
-# G-3：XgApplication 在 Core/Handle.h 里被 typedef 两次（:72 与 :76，值相同）。
-#      属**已登记存量**（A-051 阴性结论段已记录），不在本工单范围内改动。
-DUP      XgApplication  XGUI/Core/Handle.h      XGUI/Core/Handle.h  A-051（已登记存量）
+# （2026-10-21 销账两条存量：G-4 的 `XgTheme` 跨层同名已由 fca75b5 把 L1 侧
+#   改名 `XgPlatformTheme` 消解；G-3 的 `XgApplication` 重复 typedef 已由同一
+#   提交删去重复行消解。⇒ 两条均从本表删除，门禁继续盯着是否复发。）
 
 # G-5：L3 Text 的真实实现尚未落地（06 篇的排版/字形/整形仍是骨架期桩），
 #      而 2026-10-21 的 stubs 重构摘除了 src/Stubs/text_stubs.cpp ⇒

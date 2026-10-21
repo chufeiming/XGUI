@@ -22,7 +22,7 @@
  *      "无图标"路径，而不是把一个空图当成真图标画出来。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status
- *  导出:   XgTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/AskGeneration/Refresh
+ *  导出:   XgPlatformTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/AskGeneration/Refresh
  *  不变量: 调色板下标即 XgPaletteRole 值；角色数恒为 24；代次单调不减
  *  线程:   ctx-confined（主题属平台线程；查询为只读快照）
  *------------------------------------------------------------------------------
@@ -104,7 +104,7 @@ XgStatus resolveTheme(XgHandle theme) {
 /* ───────────────────────────────────────────────────────────────────────────
  * 公共 API
  * ──────────────────────────────────────────────────────────────────────── */
-XgStatus XgTheme_AskPalette(XgHandle theme, XgPalette* out) {
+XgStatus XgPlatformTheme_AskPalette(XgHandle theme, XgPalette* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -120,7 +120,7 @@ XgStatus XgTheme_AskPalette(XgHandle theme, XgPalette* out) {
     return XG_OK;
 }
 
-XgStatus XgTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont* out) {
+XgStatus XgPlatformTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont* out) {
     if (request == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -149,8 +149,8 @@ XgStatus XgTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont
     return XG_OK;
 }
 
-XgStatus XgTheme_AskIcon(XgHandle theme, uint32_t iconId, XgThemeIconInfo* info,
-                          void* rgba, int32_t cap, int32_t* written) {
+XgStatus XgPlatformTheme_AskIcon(XgHandle theme, uint32_t iconId, XgThemeIconInfo* info,
+                                 void* rgba, int32_t cap, int32_t* written) {
     if (info == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -170,7 +170,7 @@ XgStatus XgTheme_AskIcon(XgHandle theme, uint32_t iconId, XgThemeIconInfo* info,
     return XG_UNSUPPORTED;
 }
 
-XgStatus XgTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out) {
+XgStatus XgPlatformTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -186,7 +186,7 @@ XgStatus XgTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out) {
     return XG_OK;
 }
 
-XgStatus XgTheme_AskGeneration(XgHandle theme, uint64_t* gen) {
+XgStatus XgPlatformTheme_AskGeneration(XgHandle theme, uint64_t* gen) {
     if (gen == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -198,7 +198,7 @@ XgStatus XgTheme_AskGeneration(XgHandle theme, uint64_t* gen) {
     return XG_OK;
 }
 
-XgStatus XgTheme_Refresh(XgHandle theme) {
+XgStatus XgPlatformTheme_Refresh(XgHandle theme) {
     const XgStatus st = resolveTheme(theme);
     if (st != XG_OK) {
         return st;

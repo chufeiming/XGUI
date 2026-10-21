@@ -544,7 +544,7 @@ XG_TEST(Platform, BuiltInThemeIsStableAndGenerational) {
 
     XgPalette palette;
     memset(&palette, 0, sizeof(palette));
-    CHECK_EQ(XgTheme_AskPalette(theme, &palette), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPlatformTheme_AskPalette(theme, &palette), static_cast<long long>(XG_OK));
     CHECK_EQ(palette.version, 1);
     CHECK(palette.colors[XG_PALETTE_ROLE_WINDOW] != 0u);
     CHECK(palette.colors[XG_PALETTE_ROLE_TEXT] != 0u);
@@ -552,19 +552,19 @@ XG_TEST(Platform, BuiltInThemeIsStableAndGenerational) {
     CHECK(palette.colors[23] != 0u);
 
     uint64_t generation = 0u;
-    CHECK_EQ(XgTheme_AskGeneration(theme, &generation), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPlatformTheme_AskGeneration(theme, &generation), static_cast<long long>(XG_OK));
     CHECK(generation >= 1u);
     /* 刷新后代次递增（上层据此做增量刷新） */
-    CHECK_EQ(XgTheme_Refresh(theme), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPlatformTheme_Refresh(theme), static_cast<long long>(XG_OK));
     uint64_t after = 0u;
-    CHECK_EQ(XgTheme_AskGeneration(theme, &after), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPlatformTheme_AskGeneration(theme, &after), static_cast<long long>(XG_OK));
     CHECK_EQ(after, generation + 1u);
 
     int32_t metric = 0;
-    CHECK_EQ(XgTheme_AskPixelMetric(theme, XG_PIXEL_METRIC_SCROLLBAR_WIDTH, &metric),
+    CHECK_EQ(XgPlatformTheme_AskPixelMetric(theme, XG_PIXEL_METRIC_SCROLLBAR_WIDTH, &metric),
              static_cast<long long>(XG_OK));
     CHECK(metric > 0);
-    CHECK_EQ(XgTheme_AskPixelMetric(theme, 9999u, &metric), static_cast<long long>(XG_UNSUPPORTED));
+    CHECK_EQ(XgPlatformTheme_AskPixelMetric(theme, 9999u, &metric), static_cast<long long>(XG_UNSUPPORTED));
 
     XgThemeFont request;
     memset(&request, 0, sizeof(request));
@@ -573,14 +573,14 @@ XG_TEST(Platform, BuiltInThemeIsStableAndGenerational) {
     XgI_CopyText(request.family, static_cast<int32_t>(sizeof(request.family)), "Sans");
     XgThemeFont resolved;
     memset(&resolved, 0, sizeof(resolved));
-    CHECK_EQ(XgTheme_AskFont(theme, &request, &resolved), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPlatformTheme_AskFont(theme, &request, &resolved), static_cast<long long>(XG_OK));
     CHECK_EQ(resolved.pixelSize, 12);
     CHECK(strcmp(resolved.family, "Sans") == 0);
 
     /* 内置主题不含图标位图：MILD 级缺失 */
     XgThemeIconInfo info;
     memset(&info, 0, sizeof(info));
-    CHECK_EQ(XgTheme_AskIcon(theme, XG_THEME_ICON_CLOSE, &info, nullptr, 0, nullptr),
+    CHECK_EQ(XgPlatformTheme_AskIcon(theme, XG_THEME_ICON_CLOSE, &info, nullptr, 0, nullptr),
              static_cast<long long>(XG_UNSUPPORTED));
     XgPlatform_Shutdown();
 }

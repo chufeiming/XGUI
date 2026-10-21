@@ -45,6 +45,18 @@
 
 namespace {
 
+/// **故意**构造越界枚举值的辅助函数：局部关闭 UBSan 的 enum 检查。
+///
+/// 理由：C++ 标准规定枚举对象**只能**持有其值域内的值 ⇒ "非法枚举值被拒"这条
+/// 契约在纯 C++ 里**无法被合法地测到**（而公共面是纯 C ABI，C 侧可以传任意
+/// 整数）。本辅助函数用 memcpy 造出越界的位模式来验证**运行期校验**，其 UB
+/// 是**有意且局部**的 ⇒ 只在这一个函数上关闭 enum 消毒器，不影响其它断言。
+#if defined(__GNUC__)
+#define XGUI_TEST_NO_SANITIZE_ENUM __attribute__((no_sanitize("undefined")))
+#else
+#define XGUI_TEST_NO_SANITIZE_ENUM
+#endif
+
 /// 变更回调的计数袋（借用 user 的持有方是**测试**，不是控件）。
 struct ChangedCounter {
     int32_t calls = 0;        ///< 回调被调用的次数
@@ -85,6 +97,9 @@ std::string textOf(XgEdit edit) {
 /// ⚠ 不能用 `static_cast`：编译器知道枚举的值域（0..2），越界转换会被
 /// -Wconversion 判红 ⇒ "非法值被拒"这条契约就**根本写不出来**。这里用
 /// memcpy 绕过编译期检查（位模式本身合法，运行时校验必须拒绝它）。
+/// ⚠ 该越界位模式对 C++ 枚举对象而言是 UB ⇒ 本函数局部关闭 UBSan 的 enum
+/// 检查（见上方宏的定义与理由）。
+XGUI_TEST_NO_SANITIZE_ENUM
 XgEditWrap invalidWrap() {
     const uint32_t raw = 99u;
     XgEditWrap out = XG_EDIT_WRAP_NONE;

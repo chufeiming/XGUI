@@ -9,7 +9,7 @@
  *  说明:
  *      **L1 只给事实，L7 负责解释**：平台层给的是"调色板快照 + 主题代次"，
  *      "当前该用亮还是暗"是 L7 的语义判断（09 篇 §6.2）。故本文件消费 L1 的
- *      `XgTheme_AskPalette` / `XgTheme_AskGeneration`，自行把快照解释为
+ *      `XgPlatformTheme_AskPalette` / `XgPlatformTheme_AskGeneration`，自行把快照解释为
  *      `XgThemeMode`——这是**向下**依赖（L7 → L1），方向合规。
  *
  *      **变量是编译期的间接层**：变量引用（`@accent`）在**编译期**展开为具体
@@ -592,13 +592,13 @@ XgStatus XgTheme_SyncPlatform(XgTheme theme, XgHandle platformTheme, uint64_t* o
 
     /* ① 取平台事实（L1 只给原生事实，不解释语义） */
     uint64_t platformGen = 0u;
-    XgStatus pst = XgTheme_AskGeneration(platformTheme, &platformGen);
+    XgStatus pst = XgPlatformTheme_AskGeneration(platformTheme, &platformGen);
     if (pst != XG_OK) {
         return pst;
     }
     XgPalette palette;
     memset(&palette, 0, sizeof(palette));
-    pst = XgTheme_AskPalette(platformTheme, &palette);
+    pst = XgPlatformTheme_AskPalette(platformTheme, &palette);
     if (pst != XG_OK) {
         return pst;
     }
@@ -613,7 +613,7 @@ XgStatus XgTheme_SyncPlatform(XgTheme theme, XgHandle platformTheme, uint64_t* o
 
     /* ③ 高对比：平台若提供高对比度量则优先（可访问性偏好不可被应用覆盖） */
     int32_t contrast = 0;
-    if (XgTheme_AskPixelMetric(platformTheme, 12u, &contrast) == XG_OK && contrast != 0) {
+    if (XgPlatformTheme_AskPixelMetric(platformTheme, 12u, &contrast) == XG_OK && contrast != 0) {
         interpreted = XG_THEME_MODE_HIGH_CONTRAST;
     }
 
