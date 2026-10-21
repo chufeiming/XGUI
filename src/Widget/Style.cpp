@@ -2348,7 +2348,7 @@ XgStatus XgStyleSheet_Compile(XgStyleSheet sheet, XgHandle widget, XgStyleTable*
         /* 控件未在样式引擎登记 ⇒ 无从匹配选择器（宿主需调用 XgI_StyleBindWidget） */
         return XG_BAD_PARAM;
     }
-    /* 读编译产物前先校交互状态版本（骨架期恒为"无变化"） */
+    /* 读编译产物前先校交互状态版本：版本变了 ⇒ 该绑定作废 ⇒ 重编译（A-048） */
     (void)refreshStateLocked(eng, index);
     /* 已装载的表 ⇒ 编译当前生效链；独立表 ⇒ 只编译它自己（隔离编译） */
     bool installed = false;

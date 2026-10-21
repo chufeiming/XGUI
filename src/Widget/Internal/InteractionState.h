@@ -77,7 +77,7 @@ uint32_t InteractionStateVersion(XgWidget w);
 /// 取控件的交互状态快照（状态位掩码 + 版本号；**一次锁内一致读取**）。
 ///
 /// @param[in]  w         控件句柄。
-/// @param[out] versionOut 版本号（可空；为 0 时不写）。
+/// @param[out] versionOut 版本号（**可空**：为空时只取状态位掩码）。
 /// @return 状态位掩码（见 XG_STATE_*）。
 /// @note 掩码与版本号必须在**同一次持锁**内读出：分两次读会出现"掩码是旧的、
 ///       版本是新的"撕裂读 ⇒ 版本被判为已同步而漏掉失效。

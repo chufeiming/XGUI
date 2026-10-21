@@ -364,6 +364,10 @@ XgStatus XgI_StyleUnbindWidget(XgHandle widget);
  * @param[in]  widget 控件句柄。
  * @param[out] flags  失效标记位（1 = 几何类，2 = 外观类）。
  * @return XG_OK 成功；XG_BAD_PARAM 参数非法；XG_NOT_FOUND 控件未绑定。
+ * @note **本查询会先校交互状态版本**（A-048）：宿主轮询本接口来决定要不要重绘
+ *       ⇒ 若"状态变了但产物还没作废"，本接口必须把它变成"已作废"（否则宿主
+ *       看到"干净"就不重绘 ⇒ 状态变化永远不会被观测到 ⇒ 样式对 :hover 仍是死的）。
+ *       故本接口**不是纯查询**：它可能触发一次重编译（样式锁 → 交互锁，只读）。
  */
 XgStatus XgI_StyleAskDirty(XgHandle widget, uint32_t* flags);
 
