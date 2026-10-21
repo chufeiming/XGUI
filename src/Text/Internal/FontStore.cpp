@@ -205,24 +205,26 @@ XgStatus parseFontBlob(const uint8_t* bytes, size_t size, FontFace* outFace) {
         return XG_TEXT_NO_FONT;
     }
     const uint16_t unitsPerEm = readU16(bytes + 8);
-    if (unitsPerEm == 0u || unitsPerEm > static_cast<uint16_t>(XG_FONT_MAX_UNITS_PER_EM)) {
+    if (unitsPerEm == 0u ||
+        static_cast<uint32_t>(unitsPerEm) > XG_FONT_MAX_UNITS_PER_EM) {
         setError(&face, XG_TEXT_ERROR_LIMIT_EXCEEDED, 8, "head", -1);
         return XG_TEXT_TOO_LONG;
     }
-    const uint16_t glyphCount = readU16(bytes + 10);
-    if (glyphCount == 0u || glyphCount > static_cast<uint16_t>(XG_FONT_MAX_GLYPHS)) {
+    const uint32_t glyphCount = readU32(bytes + 10);
+    /* ⚠ 限额 65536 用 u32 字段表达 ⇒ 恶意字体可以声明超限值 ⇒ 检查有效。 */
+    if (glyphCount == 0u || glyphCount > XG_FONT_MAX_GLYPHS) {
         setError(&face, XG_TEXT_ERROR_LIMIT_EXCEEDED, 10, "maxp", -1);
         return XG_TEXT_TOO_LONG;
     }
-    if (readU16(bytes + 34) != 0u || readU32(bytes + 44) != 0u) {
-        setError(&face, XG_TEXT_ERROR_BAD_HEADER, 34, nullptr, -1);
+    if (readU16(bytes + 36) != 0u || readU16(bytes + 42) != 0u) {
+        setError(&face, XG_TEXT_ERROR_BAD_HEADER, 36, nullptr, -1);
         return XG_TEXT_NO_FONT;
     }
 
-    const uint16_t familyNameLen = readU16(bytes + 28);
-    const uint16_t kernCount = readU16(bytes + 36);
-    const uint16_t ligCount = readU16(bytes + 38);
-    const uint32_t bitmapBytes = readU32(bytes + 40);
+    const uint16_t familyNameLen = readU16(bytes + 30);
+    const uint16_t kernCount = readU16(bytes + 38);
+    const uint16_t ligCount = readU16(bytes + 40);
+    const uint32_t bitmapBytes = readU32(bytes + 44);
 
     /* ── 段区间（全部用减法校验，防加法溢出） ────────────────────────────── */
     const size_t nameOff = kFontHeaderSize;

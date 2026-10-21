@@ -36,25 +36,26 @@
  *        4     2    version = 1
  *        6     2    headerSize = 48
  *        8     2    unitsPerEm（1..16384）
- *        10    2    glyphCount（1..65536）
- *        12    2    ascent（字体单位，正值向上）
- *        14    2    descent（字体单位，正值向下）
- *        16    2    lineGap
- *        18    2    underlinePosition
- *        20    2    underlineThickness
- *        22    2    strikeoutPosition
- *        24    2    strikeoutThickness
- *        26    2    fsType（嵌入权限位）
- *        28    2    familyNameLen（字节数，UTF-8，不含 NUL）
- *        30    1    style（0 正体 / 1 斜体 / 2 倾斜）
- *        31    1    weight（usWeightClass / 100）
- *        32    1    stretch（usWidthClass / 100）
- *        33    1    flags（bit0 = 有 kern 段；bit1 = 有 lig 段）
- *        34    2    reserved（必须为 0）
- *        36    2    kernCount
- *        38    2    ligCount
- *        40    4    bitmapBytes（位图段长度）
- *        44    4    reserved2（必须为 0）
+ *        10    4    glyphCount（u32；**必须用 u32**：用 u16 时"65536 > 65535"
+ *                     恒成立 ⇒ 限额检查形同虚设，且编译器会判"恒假比较"）
+ *        14    2    ascent（字体单位，正值向上）
+ *        16    2    descent（字体单位，正值向下）
+ *        18    2    lineGap
+ *        20    2    underlinePosition
+ *        22    2    underlineThickness
+ *        24    2    strikeoutPosition
+ *        26    2    strikeoutThickness
+ *        28    2    fsType（嵌入权限位）
+ *        30    2    familyNameLen（字节数，UTF-8，不含 NUL）
+ *        32    1    style（0 正体 / 1 斜体 / 2 倾斜）
+ *        33    1    weight（usWeightClass / 100）
+ *        34    1    stretch（usWidthClass / 100）
+ *        35    1    flags（bit0 = 有 kern 段；bit1 = 有 lig 段）
+ *        36    2    reserved（必须为 0）
+ *        38    2    kernCount
+ *        40    2    ligCount
+ *        42    2    reserved2（必须为 0）
+ *        44    4    bitmapBytes（位图段长度）
  *        48    …    家族名（familyNameLen 字节）
  *        …     …    字形表（glyphCount × 24 字节）
  *        …     …    位图段（bitmapBytes 字节：每字形 designWidth×designHeight）

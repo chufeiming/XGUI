@@ -39,6 +39,8 @@
 
 #include <vector>
 
+#include "XGUI/Core/Diag.h"
+
 #include "Text/Internal/Unicode.h"
 
 namespace {
@@ -46,7 +48,7 @@ namespace {
 using xgui::text::DecodedChar;
 
 /// 单段分析的最大字符数（1 MiB 字节上限 ⇒ 字符数不超过字节数）。
-constexpr int32_t kMaxBidiChars = XG_TEXT_MAX_TEXT_BYTES;
+constexpr int32_t kMaxBidiChars = 1048576;
 
 /// 方向状态栈的深度上限（超过即忽略该控制符，不整体失败）。
 constexpr int32_t kMaxDirDepth = 64;
@@ -54,9 +56,14 @@ constexpr int32_t kMaxDirDepth = 64;
 /// 方向状态栈的一项。
 struct DirState {
     uint8_t level;     ///< 嵌入层
-    uint8_t override;  ///< 覆盖状态（0 = 中性，'L'，'R'）
+    uint8_t override;  ///< 覆盖状态（kNoOverride = 中性，'L'，'R'）
     bool    isolate;   ///< 是否为孤立符（PDI 弹到匹配的孤立符）
 };
+
+/// "无覆盖"的哨兵值。
+/// ⚠ **不能用 0**：`XG_BC_L == 0`，用 0 当哨兵会让"中性"被误判为"LTR 覆盖"
+///   ⇒ 每个字符的层级都被多抬一级（实测：RTL 段落层级从 1 变成 3）。
+constexpr uint8_t kNoOverride = 0xFFu;
 
 /// 显式控制符识别。
 bool isEmbeddingInitiator(uint32_t cp, uint8_t* outDirection) {
@@ -193,7 +200,7 @@ XgStatus XgBidi_Analyze(const char* text, int32_t bytes, const XgBidiParams* par
 
     DirState stack[kMaxDirDepth];
     stack[0].level = paraLevel;
-    stack[0].override = 0u;
+    stack[0].override = kNoOverride;
     stack[0].isolate = false;
     int32_t depth = 0;
 
@@ -205,7 +212,12 @@ XgStatus XgBidi_Analyze(const char* text, int32_t bytes, const XgBidiParams* par
             if (depth + 1 < kMaxDirDepth) {
                 ++depth;
                 stack[depth].level = newLevel;
-                stack[depth].override = (cp == 0x202Cu) ? XG_BC_L : ((cp == 0x202Du) ? XG_BC_R : 0u);
+                stack[depth].override = kNoOverride;
+                if (cp == 0x202Cu) {
+                    stack[depth].override = XG_BC_L;
+                } else if (cp == 0x202Du) {
+                    stack[depth].override = XG_BC_R;
+                }
                 stack[depth].isolate = false;
             }
             levels[i] = newLevel;
@@ -224,7 +236,7 @@ XgStatus XgBidi_Analyze(const char* text, int32_t bytes, const XgBidiParams* par
             if (depth + 1 < kMaxDirDepth) {
                 ++depth;
                 stack[depth].level = newLevel;
-                stack[depth].override = 0u;
+                stack[depth].override = kNoOverride;
                 stack[depth].isolate = true;
             }
             continue;

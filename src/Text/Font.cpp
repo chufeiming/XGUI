@@ -42,6 +42,7 @@
 
 #include <string.h>
 
+#include "XGUI/Core/Diag.h"
 #include "XGUI/Core/Thread.h"
 
 #include "Text/Internal/FontStore.h"

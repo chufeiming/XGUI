@@ -44,9 +44,6 @@
 
 #include "XGUI/Core/Status.h"
 
-namespace xgui {
-namespace text {
-
 /// 双向字符类型（UAX #9 类别；**值互不相同**，供跨文件比较）。
 enum XgBidiClass : uint8_t {
     XG_BC_L = 0,    ///< 强左向
@@ -64,6 +61,9 @@ enum XgBidiClass : uint8_t {
     XG_BC_B = 12,   ///< 段落分隔
     XG_BC_S = 13    ///< 段分隔
 };
+
+namespace xgui {
+namespace text {
 
 /// 单个码点的解码结果。
 struct DecodedChar {

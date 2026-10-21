@@ -31,24 +31,6 @@ namespace xgui {
 namespace text {
 namespace {
 
-/// 双向类别字母（与 UAX #9 的类别名一一对应）。
-enum BidiClass : uint8_t {
-    XG_BC_L = 'L',   ///< 强左向
-    XG_BC_R = 'R',   ///< 强右向
-    XG_BC_AL = 'A',  ///< 强右向（阿拉伯字母）
-    XG_BC_EN = 'E',  ///< 欧洲数字
-    XG_BC_AN = 'N',  ///< 阿拉伯数字
-    XG_BC_ES = 'E',  ///< 欧洲分隔符
-    XG_BC_CS = 'C',  ///< 通用分隔符
-    XG_BC_ET = 'T',  ///< 欧洲终止符
-    XG_BC_WS = 'S',  ///< 空白
-    XG_BC_ON = 'O',  ///< 其他中性
-    XG_BC_NSM = 'M', ///< 非间隔标记
-    XG_BC_BN = 'B',  ///< 边界中性
-    XG_BC_B = 'P',   ///< 段落分隔
-    XG_BC_S = 'X'    ///< 段分隔
-};
-
 /// 镜像表项（原字符 ⇒ 镜像字符），按 codepoint 升序。
 struct MirrorPair {
     uint32_t codepoint;

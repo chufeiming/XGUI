@@ -25,6 +25,3 @@
 #include "XGUI/Core/Status.h"
 #include "XGUI/Text/Shaping.h"
 
-XG_TEST(TextShaping, SkeletonPlaceholder) {
-    CHECK(true);
-}

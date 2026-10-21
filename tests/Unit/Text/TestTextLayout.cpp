@@ -26,6 +26,3 @@
 #include "XGUI/Core/Status.h"
 #include "XGUI/Text/TextLayout.h"
 
-XG_TEST(TextLayout, SkeletonPlaceholder) {
-    CHECK(true);
-}

@@ -46,10 +46,19 @@
 #include "Text/Internal/FontStore.h"
 #include "Text/Internal/Unicode.h"
 
-namespace {
-
 /// 单个字体库最多持有的 face 数（内建 1 个 + 宿主来源上限 64 个 + 余量）。
 constexpr int32_t kMaxDbFaces = 72;
+
+/// 字体库对象（**全局作用域**：公共头以 `typedef struct XgFontDb XgFontDb`
+/// 声明了不透明类型 ⇒ 此处补全它；由 XgMem 分配，**owned** 所有权）。
+struct XgFontDb {
+    XgThreadId owner;        ///< 亲和线程
+    uint32_t generation;     ///< 代次（变更即令回退链缓存失效）
+    int32_t faceCount;       ///< 本库持有的 face 数
+    XgHandle faces[kMaxDbFaces];  ///< 本库派生的 face 句柄
+};
+
+namespace {
 
 /// 每个脚本链的候选上限（= XG_FONT_FALLBACK_CHAIN_MAX）。
 constexpr uint32_t kChainMax = XG_FONT_FALLBACK_CHAIN_MAX;
@@ -148,14 +157,6 @@ bool familyAliasOf(const char* a, const std::string& b) {
     return true;
 }
 
-/// 字体库对象（布局私有；由 XgMem 分配，**owned** 所有权）。
-struct XgFontDb {
-    XgThreadId owner;        ///< 亲和线程
-    uint32_t generation;     ///< 代次（变更即令回退链缓存失效）
-    int32_t faceCount;       ///< 本库持有的 face 数
-    XgHandle faces[kMaxDbFaces];  ///< 本库派生的 face 句柄
-};
-
 /// 断言字体库线程亲和。
 XgStatus checkAffinity(const XgFontDb* db) {
     if (db == nullptr) {
@@ -168,7 +169,7 @@ XgStatus checkAffinity(const XgFontDb* db) {
 }
 
 /// 把解析好的 face 登记进全局注册表（返回句柄；**不**触碰字体库的 face 列表）。
-XgStatus createFace(XgFontDb* db, FontFace* face, XgHandle* outHandle) {
+XgStatus createFace(XgFontDb* db, xgui::text::FontFace* face, XgHandle* outHandle) {
     if (db == nullptr || face == nullptr || outHandle == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -178,7 +179,7 @@ XgStatus createFace(XgFontDb* db, FontFace* face, XgHandle* outHandle) {
 }
 
 /// 登记 face 并追加到字体库的 face 列表。
-XgStatus registerFace(XgFontDb* db, FontFace* face) {
+XgStatus registerFace(XgFontDb* db, xgui::text::FontFace* face) {
     if (db->faceCount >= kMaxDbFaces) {
         return XG_TEXT_TOO_LONG;
     }
@@ -487,12 +488,14 @@ XgStatus XgFontDb_BuildFallbackChain(XgFontDb* db, uint32_t localeHash,
         ++fontCount;
     }
     chainOffsets[chainCount] = 0u;
-    chainCounts[chainCount] = static_cast<uint8_t>(fontCount > kChainMax ? kChainMax
-                                                                        : fontCount);
+    const int32_t chain0Count = (fontCount > static_cast<int32_t>(kChainMax))
+                                    ? static_cast<int32_t>(kChainMax)
+                                    : fontCount;
+    chainCounts[chainCount] = static_cast<uint8_t>(chain0Count);
     chainScripts[chainCount] = 0u;  /* COMMON */
     ++chainCount;
-    if (fontCount > kChainMax) {
-        fontCount = kChainMax;  /* 链 0 的候选上限 */
+    if (fontCount > static_cast<int32_t>(kChainMax)) {
+        fontCount = static_cast<int32_t>(kChainMax);  /* 链 0 的候选上限 */
     }
 
     /* 脚本链：按覆盖率降序、同覆盖率按注册顺序（确定性）。 */

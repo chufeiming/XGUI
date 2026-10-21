@@ -25,6 +25,3 @@
 #include "XGUI/Core/Status.h"
 #include "XGUI/Text/Glyph.h"
 
-XG_TEST(TextGlyph, SkeletonPlaceholder) {
-    CHECK(true);
-}

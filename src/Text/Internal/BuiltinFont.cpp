@@ -26,6 +26,8 @@
 
 #include <string.h>
 
+#include "Text/Internal/FontStore.h"
+
 namespace xgui {
 namespace text {
 namespace {
@@ -323,7 +325,7 @@ XgStatus buildBuiltinFontBlob(std::vector<uint8_t>* out) {
     putU16(out, 1u);
     putU16(out, 48u);
     putU16(out, static_cast<uint16_t>(kUnitsPerEm));
-    putU16(out, static_cast<uint16_t>(glyphCount));
+    putU32(out, static_cast<uint32_t>(glyphCount));
     putI16(out, static_cast<int16_t>(kAscentUnits));
     putI16(out, static_cast<int16_t>(kDescentUnits));
     putI16(out, 0);
@@ -340,8 +342,8 @@ XgStatus buildBuiltinFontBlob(std::vector<uint8_t>* out) {
     putU16(out, 0u);     /* reserved */
     putU16(out, static_cast<uint16_t>(sizeof(kKernPairs) / sizeof(kKernPairs[0])));
     putU16(out, 1u);     /* ligCount */
+    putU16(out, 0u);     /* reserved2 */
     putU32(out, static_cast<uint32_t>(bitmaps.size()));
-    putU32(out, 0u);     /* reserved2 */
     out->insert(out->end(), kBuiltinFamily, kBuiltinFamily + familyLen);
     out->insert(out->end(), glyphTable.begin(), glyphTable.end());
     out->insert(out->end(), bitmaps.begin(), bitmaps.end());
