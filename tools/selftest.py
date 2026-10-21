@@ -86,6 +86,25 @@ def mut_ifacecheck(root: str) -> str:
     return "新增一篇引用了不存在标识符的设计篇"
 
 
+def mut_ifacecheck_typekind(root: str) -> str:
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n## 0. 自检\n\n"
+                "```c\ntypedef enum XgViewStats {\n"
+                "    XgViewStatsSelfTest = 0\n} XgViewStats;\n```\n")
+    return "新增一篇把 XgViewStats（公共头里是结构体）写成枚举的设计篇"
+
+
+def mut_ifacecheck_typeowner(root: str) -> str:
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n## 0. 自检\n\n"
+                "| # | 公共头 | 导出符号 | 语义 |\n|---|---|---|---|\n"
+                "| 1 | `include/XGUI/Widget/Item.h` | "
+                "`typedef struct XgViewStats { ... };` | 自检 |\n")
+    return "新增一篇把 XgViewStats 声明在错误公共头里的设计篇"
+
+
 def mut_indexcheck(root: str) -> str:
     p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
     with open(p, "w", encoding="utf-8") as f:
@@ -138,6 +157,8 @@ CASES = [
     ("G4-depscan", "depscan.py", (), mut_depscan, "向上依赖"),
     ("G4-plancheck", "plancheck.py", (), mut_plancheck, "盒式头"),
     ("G-接口", "ifacecheck.py", (), mut_ifacecheck, "XG_SELFTEST_BOGUS_IDENT_XYZ"),
+    ("G-接口/类型名层", "ifacecheck.py", (), mut_ifacecheck_typekind, "XgViewStats"),
+    ("G-接口/类型名层-规范头", "ifacecheck.py", (), mut_ifacecheck_typeowner, "指向不同头"),
     ("G-文档", "doc/indexcheck.py", (), mut_indexcheck, "章节号"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
 ]
