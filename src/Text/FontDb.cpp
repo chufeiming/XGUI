@@ -30,6 +30,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L3 文本层真实实现）
+ *      2026-10-22  rev2  修 `XgFontDb_Scan` 的**未初始化读**（真修，不降级）：
+ *                       三个暂存数组（kept/added/stale）**整体零初始化** ⇒
+ *                       消除 `-Werror=maybe-uninitialized`（只在 -O2/-O3 + UBSan
+ *                       的内联优化下暴露 ⇒ **挡住 UBSan 全仓构建**）；语义不变。
  *============================================================================*/
 #include "XGUI/Text/FontDb.h"
 
@@ -291,11 +295,25 @@ XgStatus XgFontDb_Scan(XgFontDb* db, uint32_t* outGeneration) {
     /* 重扫：内容未变的来源**保留原 face 句柄**（否则热插拔会让界面上的
        字体句柄全部悬空），内容变化的来源换新 face 并让旧句柄失效。 */
     const int32_t originalCount = db->faceCount;
-    XgHandle kept[kMaxDbFaces];
+    /* ⚠ 三个暂存数组**整体零初始化**（2026-10-22 修，未初始化读 ⇒ 潜在 UB）：
+     *
+     *   **现象**：编译器在 **-O2/-O3 + UBSan** 下无法证明"读到的下标一定已被
+     *   写过"（下标与 keptCount/addedCount/staleCount 的关联在跨内联后不可追踪）
+     *   ⇒ 报 `-Werror=maybe-uninitialized`（`kept[0] may be used uninitialized`，
+     *   指向下面的 `db->faces[db->faceCount] = kept[i];`）⇒ **挡住 UBSan 全仓构建**。
+     *   （常规构型与 ASan 构型不报 ⇒ 这是"只在 UBSan 内联优化下才暴露"的一处。）
+     *
+     *   **修法（真修，不降级）**：数组**整体零初始化** ⇒ "最坏情况读到的是**空句柄
+     *   XG_HANDLE_NULL**"而不是**未定内存** ⇒ 未初始化读被消除。
+     *
+     *   **语义不变**：已赋值区 `[0, count)` 的行为与修前**完全一致**（每个下标都是
+     *   "先写后计数"，写入内容逐字节相同）；零值只可能出现在"计数与写入不一致"的
+     *   病态路径上，而那条路径本就不该被读到。 */
+    XgHandle kept[kMaxDbFaces] = {};
     int32_t keptCount = 0;
-    XgHandle added[kMaxDbFaces];
+    XgHandle added[kMaxDbFaces] = {};
     int32_t addedCount = 0;
-    XgHandle stale[kMaxDbFaces];
+    XgHandle stale[kMaxDbFaces] = {};
     int32_t staleCount = 0;
 
     /* 在**原有** face 中按内容哈希查找（新增的不参与查找，避免自匹配）。 */
