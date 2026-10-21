@@ -23,12 +23,14 @@
  *      显式设置最高），不另开第二套命名通道。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
- *  导出:   XgImageWidget、XG_ROLE_IMAGE_DEFAULT、XgImageWidget_*
+ *  导出:   XgImageWidget、XG_ROLE_IMAGE_DEFAULT、XgImageScaleMode、
+ *          XgImageWidget_*
  *  不变量: 图像源句柄至多一个；替代文本恒为 NUL 结尾的 UTF-8
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：图像控件值模型骨架）
+ *      2026-10-21  rev2  追加缩放模式与替代文本（补齐呈现层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_IMAGE_H
 #define XGUI_WIDGET_IMAGE_H
@@ -56,6 +58,14 @@ typedef XgHandle XgImageWidget;
 /// 图像控件的默认可访问角色 [STABLE]
 #define XG_ROLE_IMAGE_DEFAULT XG_A11Y_ROLE_IMAGE
 
+/// 图像缩放模式（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgImageScaleMode {
+    XG_IMAGE_SCALE_NONE    = 0,  ///< 原始尺寸：不缩放，超出部分裁剪
+    XG_IMAGE_SCALE_FIT     = 1,  ///< 等比适配：保持宽高比，完整放入控件内（留边）
+    XG_IMAGE_SCALE_FILL    = 2,  ///< 等比铺满：保持宽高比，覆盖控件（裁边）
+    XG_IMAGE_SCALE_STRETCH = 3   ///< 拉伸：铺满控件，**放弃**宽高比（会失真）
+} XgImageScaleMode;
+
 /**
  * @brief 设置图像源。[STABLE]
  * @param[in] widget 图像控件句柄。
@@ -81,6 +91,60 @@ XgStatus XgImageWidget_SetImage(XgImageWidget widget, XgImage image);
  * @see XgImageWidget_SetImage()
  */
 XgStatus XgImageWidget_AskImage(XgImageWidget widget, XgImage* out);
+
+/**
+ * @brief 设置缩放模式。[STABLE]
+ * @param[in] widget 图像控件句柄。
+ * @param[in] mode   缩放模式。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget 无效或 mode 非法。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 缩放模式改变测量结果 ⇒ 设置后触发该控件到根的路径上的子树级失效。
+ * @see XgImageWidget_AskScaleMode()
+ */
+XgStatus XgImageWidget_SetScaleMode(XgImageWidget widget, XgImageScaleMode mode);
+
+/**
+ * @brief 查询缩放模式。[STABLE]
+ * @param[in]  widget 图像控件句柄。
+ * @param[out] out    缩放模式（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgImageWidget_SetScaleMode()
+ */
+XgStatus XgImageWidget_AskScaleMode(XgImageWidget widget, XgImageScaleMode* out);
+
+/**
+ * @brief 设置替代文本（无障碍）。[STABLE]
+ * @param[in] widget 图像控件句柄。
+ * @param[in] alt    替代文本（UTF-8；NUL 结尾；调用方保证在调用期间有效）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget 无效或 alt 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 控件**复制**文本（调用方可在返回后复用其缓冲区）。
+ * @note 替代文本是**可访问名称的来源之一**：宿主若已显式调用
+ *       `XgA11y_SetName()` 设置了名称，则以显式名称为准（A11y.h 的名称
+ *       优先级：显式设置 > 关联标签 > 唯一子控件文本 > 控件标识）。
+ * @see XgImageWidget_AskAltText()
+ */
+XgStatus XgImageWidget_SetAltText(XgImageWidget widget, const char* alt);
+
+/**
+ * @brief 查询替代文本。[STABLE]
+ * @param[in]  widget 图像控件句柄。
+ * @param[out] out    替代文本（**borrowed**，仅调用内有效；调用方禁止释放）。
+ * @param[out] len    文本字节数（不含结尾 NUL；可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   widget 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgImageWidget_SetAltText()
+ */
+XgStatus XgImageWidget_AskAltText(XgImageWidget widget, const char** out, int32_t* len);
 
 #ifdef __cplusplus
 } /* extern "C" */
