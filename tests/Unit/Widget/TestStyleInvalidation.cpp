@@ -370,4 +370,65 @@ XG_TEST(StyleInvalidation, CrossThreadStateChangeRejected) {
     CHECK_EQ(xgui::widget::InteractionStateVersion(button), versionBefore);
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 三、属性表视图的版本守卫（sizeof 步长排查的落地）
+ * ═════════════════════════════════════════════════════════════════════════ */
+
+XG_TEST(StyleInvalidation, StyleTableViewGuardsRejectForeignTables) {
+    XgI_StyleReset();
+    XgWidget root = XG_HANDLE_NULL;
+    XgWidget panel = XG_HANDLE_NULL;
+    XgWidget button = XG_HANDLE_NULL;
+    makeTree(&root, &panel, &button);
+    CHECK(button != XG_HANDLE_NULL);
+
+    const char* text = "Button { background: #0000ff; }";
+    const XgStyleSheet sheet = loadAppSheet(text);
+    CHECK(sheet != XG_HANDLE_NULL);
+
+    XgStyleValue value;
+    XgStyleEntry entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.prop = XG_STYLE_PROP_BACKGROUND;
+
+    /* ① 版本不符的视图（异版本产物 / 手工拼的表）⇒ **响亮失败**，不越界读 */
+    XgStyleTable bad;
+    memset(&bad, 0, sizeof(bad));
+    bad.structSize = static_cast<int32_t>(sizeof(XgStyleTable)) - 1;
+    bad.count = 1;
+    bad.entries = &entry;
+    CHECK_EQ(XgStyleTable_Get(&bad, XG_STYLE_PROP_BACKGROUND, &value), XG_BAD_PARAM);
+
+    /* ② 条目数超出属性表容量（count 是"长度"⇒ 拿它去索引就越界）⇒ 拒收 */
+    XgStyleTable over;
+    memset(&over, 0, sizeof(over));
+    over.structSize = static_cast<int32_t>(sizeof(XgStyleTable));
+    over.count = XG_STYLE_PROP_COUNT + 1;
+    over.entries = &entry;
+    CHECK_EQ(XgStyleTable_Get(&over, XG_STYLE_PROP_BACKGROUND, &value), XG_BAD_PARAM);
+
+    /* ③ 负条目数 ⇒ 拒收 */
+    XgStyleTable negative;
+    memset(&negative, 0, sizeof(negative));
+    negative.structSize = static_cast<int32_t>(sizeof(XgStyleTable));
+    negative.count = -1;
+    negative.entries = &entry;
+    CHECK_EQ(XgStyleTable_Get(&negative, XG_STYLE_PROP_BACKGROUND, &value), XG_BAD_PARAM);
+
+    /* ④ 有条目但数组指针为空 ⇒ 拒收 */
+    XgStyleTable empty;
+    memset(&empty, 0, sizeof(empty));
+    empty.structSize = static_cast<int32_t>(sizeof(XgStyleTable));
+    empty.count = 1;
+    empty.entries = nullptr;
+    CHECK_EQ(XgStyleTable_Get(&empty, XG_STYLE_PROP_BACKGROUND, &value), XG_BAD_PARAM);
+
+    /* ⑤ 本库产出的正常视图照常可读（守卫不能误伤正常路径） */
+    XgStyleTable table;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, button, &table), XG_OK);
+    CHECK_EQ(table.structSize, static_cast<int32_t>(sizeof(XgStyleTable)));
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND, &value));
+    CHECK_NEAR(value.color.b, 1.0, 0.001);
+}
+
 }  // namespace

@@ -2328,7 +2328,14 @@ XgStatus XgStyleSheet_Compile(XgStyleSheet sheet, XgHandle widget, XgStyleTable*
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XgStyleTable{};
+    /* ⚠ **逐字段写，不做整结构体赋值**（`*out = XgStyleTable{}`）：
+    *   公共结构体日后在**末尾追加字段**时，整结构体赋值会按**库侧** sizeof
+    *   写满调用方的缓冲区 ⇒ 按旧头编译的调用方被越界写（heap-buffer-overflow）。
+    *   逐字段写只碰"当前这三个字段" ⇒ 追加字段不会外溢。
+    *   （追加字段的**读取侧**版本守卫见 `XgStyleTable_Get`。） */
+    out->structSize = 0;
+    out->count = 0;
+    out->entries = nullptr;
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
     StyleSheetData* data = nullptr;
@@ -2374,6 +2381,22 @@ XgStatus XgStyleTable_Get(const XgStyleTable* t, XgStylePropId prop, XgStyleValu
         return XG_BAD_PARAM;
     }
     if (prop <= XG_STYLE_PROP_NONE || prop >= XG_STYLE_PROP_COUNT) {
+        return XG_BAD_PARAM;
+    }
+    /* ⚠ **版本守卫 + 元素上界**（把 UB 换成显式错误，而不是静默越界读）：
+    *   `t` 是**调用方给的借用视图** ⇒ 它的 structSize / count / entries 都可能
+    *   与本库不符（异版本产物、手工拼的表、越界的 count）。直接拿 `t->count`
+    *   去索引 `t->entries`，等于"拿调用方的数据当数组长度"⇒ 越界读。
+    *   仓内惯例（List/Combo 逐元素、Tabs/Toolbar/Popup/Menu/View/Widget…）：
+    *   尺寸不符即以 XG_BAD_PARAM **拒收**。 */
+    if (t->structSize != static_cast<int32_t>(sizeof(XgStyleTable))) {
+        return XG_BAD_PARAM;
+    }
+    /* 属性表的容量上限 = 属性个数（prop 1..COUNT-1）⇒ count 越界即拒收 */
+    if (t->count < 0 || t->count > XG_STYLE_PROP_COUNT - 1) {
+        return XG_BAD_PARAM;
+    }
+    if (t->count > 0 && t->entries == nullptr) {
         return XG_BAD_PARAM;
     }
     /* 属性表按 prop 升序 ⇒ 二分查找（绘制期 O(log n)，零选择器匹配） */
