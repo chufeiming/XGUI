@@ -27,15 +27,31 @@
  *      `XgImageDecoderDecode` 只拿到 `XgImageData*`，既无 arena 也无输出缓冲，
  *      而 XgImageData 是不透明类型——插件无从构造它。本实现约定：核心在限额
  *      通过后分配图像与像素缓冲，再把 `XgImageData*` 交给解码器填充。
+ *
+ *      **图像句柄是"生产者"，不是"接口降级"**（2026-10-21 补齐）：绘制管线是
+ *      **句柄 + 版本**制（`XgPaintRef`：handle + version + kind，重放时逐个校验
+ *      世代与版本）⇒ 控件若只持 `const XgImageData*`，就永远发不出可被渲染层
+ *      解析的 DRAW_IMAGE 命令（像素永远落不了地）。而 `XgImage` 句柄此前**全仓
+ *      无生产者** ⇒ 图像功能是空的。故本文件补上 `XgImage_Create` /
+ *      `XgImage_Destroy` / `XgImage_AskData` 三个导出，实现落在层内句柄表
+ *      （`src/Draw/Internal/ImageStore.{h,cpp}`，分区号 5，理由见该头文件）。
+ *
+ *      **所有权三态：句柄借用像素**。句柄**不拥有** `data` 的像素——像素由 `data`
+ *      的 Arena 承载，**Arena 必须活得比句柄久**；句柄表只拥有槽位数组与空闲栈。
+ *      **版本号本批恒为 1**：公共面没有内容替换接口 ⇒ 内容不可变 ⇒ 版本无需递增。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/mem、core/handle、draw/color、draw/rect、draw/image
+ *  依赖:   core/status、core/mem、core/handle、core/thread、draw/color、draw/rect、
+ *          draw/image、draw/internal/imagestore
  *  导出:   XgImage_*
  *  不变量: 解码后像素总数 <= 限额；图像内容恒为预乘 alpha；
- *          图像尺寸 <= XG_IMAGE_DEFAULT_MAX_DIMENSION
- *  线程:   ctx-confined（一个图像同一时刻仅一个线程使用）；解码器注册表线程安全
+ *          图像尺寸 <= XG_IMAGE_DEFAULT_MAX_DIMENSION；
+ *          图像句柄的版本号恒为 1（内容不可变）
+ *  线程:   ctx-confined（一个图像同一时刻仅一个线程使用）；解码器注册表线程安全；
+ *          图像**句柄** thread-affine（绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
+ *      2026-10-21  rev2  补图像句柄生产者三个导出（Create/Destroy/AskData）
  *============================================================================*/
 #include "XGUI/Draw/Image.h"
 
@@ -48,6 +64,7 @@
 #include "XGUI/XGUI.h"
 
 #include "Draw/Internal/Geometry.h"
+#include "Draw/Internal/ImageStore.h"
 
 namespace {
 
@@ -624,6 +641,51 @@ XgStatus XgImage_AskPixels(const XgImageData* src, const uint8_t** data, int32_t
     *data = src->pixels;
     *stride = src->stride;
     *format = src->format;
+    return XG_OK;
+}
+
+/* ── 图像句柄（生产者） ───────────────────────────────────────────────────
+ * 绘制管线是"句柄 + 版本"制 ⇒ 控件必须能拿到**可被渲染层解析**的图像句柄，
+ * 否则像素永远落不了地。三个导出的语义（公共面已冻结）：
+ *   · Create：由已解码数据造句柄；**不拥有**像素（借用）——Arena 须活得比句柄久。
+ *   · Destroy：销毁句柄；重复销毁返回 XG_STALE_HANDLE（不崩溃）。
+ *   · AskData：取回**借用的**像素数据与版本号（内容变化即递增；本批恒为 1）。
+ * 三者皆 **thread-affine**：句柄绑定创建线程，跨线程访问返回 XG_WRONG_THREAD。
+ * ---------------------------------------------------------------------- */
+XgStatus XgImage_Create(const XgImageData* data, XgImage* out) {
+    if (data == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;  /* 失败时**不写** out */
+    }
+    XgHandle handle = XG_HANDLE_NULL;
+    const XgStatus st = XgI_DrawStore_Create(data, &handle);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = handle;
+    return XG_OK;
+}
+
+XgStatus XgImage_Destroy(XgImage image) {
+    if (XgHandle_IsNull(image)) {
+        return XG_BAD_PARAM;
+    }
+    return XgI_DrawStore_Destroy(image);
+}
+
+XgStatus XgImage_AskData(XgImage image, const XgImageData** outData, uint32_t* outVersion) {
+    if (XgHandle_IsNull(image) || outData == nullptr) {
+        return XG_BAD_PARAM;  /* 失败时**不写** outData/outVersion */
+    }
+    const XgImageData* data = nullptr;
+    uint32_t version = 0u;
+    const XgStatus st = XgI_DrawStore_Ask(image, &data, &version);
+    if (st != XG_OK) {
+        return st;
+    }
+    *outData = data;
+    if (outVersion != nullptr) {
+        *outVersion = version;
+    }
     return XG_OK;
 }
 
