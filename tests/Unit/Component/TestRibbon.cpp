@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestRibbon.cpp
  *  模块:   tests（单元测试） / component / ribbon（功能区组件）
- *  职责:   功能区组件的单元测试：树结构、命令状态绑定、溢出折叠与错误路径
+ *  职责:   功能区组件的单元测试：树结构、命令状态绑定、溢出折叠、条目可见性与错误路径
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -26,6 +26,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
+ *      2026-10-21  rev3  补条目可见性用例（覆盖此前无直接用例的 XgRibbon_SetItemVisible）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -361,5 +362,36 @@ XG_TEST(ComponentRibbon, AttachToHostWidget) {
 
     (void)XgWidget_DestroyNow(host);
     (void)XgWidget_DestroyNow(other);
+    XgRibbon_Destroy(ribbon);
+}
+
+XG_TEST(ComponentRibbon, ItemVisibilityToggles) {
+    XgRibbon* ribbon = makeRibbon();
+    CHECK(ribbon != nullptr);
+    if (ribbon == nullptr) {
+        return;
+    }
+    XgRibbonItemState state;
+    memset(&state, 0, sizeof(state));
+    CHECK_EQ(XgRibbon_AskItemState(ribbon, "item.copy", &state), XG_OK);
+    CHECK(state.visible);
+
+    /* 正例：隐藏条目 ⇒ 可见位**确实变了** */
+    CHECK_EQ(XgRibbon_SetItemVisible(ribbon, "item.copy", false), XG_OK);
+    memset(&state, 0, sizeof(state));
+    CHECK_EQ(XgRibbon_AskItemState(ribbon, "item.copy", &state), XG_OK);
+    CHECK(!state.visible);
+
+    /* 负例：未知条目 ⇒ XG_NOT_FOUND 且**可见位不变** */
+    CHECK_EQ(XgRibbon_SetItemVisible(ribbon, "item.nope", false), XG_NOT_FOUND);
+    memset(&state, 0, sizeof(state));
+    CHECK_EQ(XgRibbon_AskItemState(ribbon, "item.copy", &state), XG_OK);
+    CHECK(!state.visible);
+
+    /* 对照：重新置为可见 ⇒ 可见位确实回来了 */
+    CHECK_EQ(XgRibbon_SetItemVisible(ribbon, "item.copy", true), XG_OK);
+    memset(&state, 0, sizeof(state));
+    CHECK_EQ(XgRibbon_AskItemState(ribbon, "item.copy", &state), XG_OK);
+    CHECK(state.visible);
     XgRibbon_Destroy(ribbon);
 }

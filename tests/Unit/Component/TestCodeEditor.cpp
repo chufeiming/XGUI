@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestCodeEditor.cpp
  *  模块:   tests（单元测试） / component / codeeditor（代码编辑器组件）
- *  职责:   代码编辑器组件的单元测试：行模型、选区、缩进、token 着色与折叠
+ *  职责:   代码编辑器组件的单元测试：行模型、选区、缩进、token 着色、折叠与宿主挂载
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -25,6 +25,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
+ *      2026-10-21  rev3  补宿主挂载用例（覆盖此前无直接用例的 Attach/Detach）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -257,5 +258,34 @@ XG_TEST(ComponentCodeEditor, FoldHidesLines) {
     CHECK_EQ(folds, 0);
     CHECK_EQ(XgCodeEditor_AskVisibleLines(ed, visible, 8, &count), XG_OK);
     CHECK_EQ(count, 5);
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, AttachToHostWidget) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    XgWidget host = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_CUSTOM, XG_HANDLE_NULL, &host), XG_OK);
+    XgWidget other = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_CUSTOM, XG_HANDLE_NULL, &other), XG_OK);
+
+    /* 正例：挂载成功 */
+    CHECK_EQ(XgCodeEditor_Attach(ed, host), XG_OK);
+    /* 负例：重复挂到别的宿主 ⇒ XG_BUSY 且**原宿主仍挂着** */
+    CHECK_EQ(XgCodeEditor_Attach(ed, other), XG_BUSY);
+    CHECK_EQ(XgCodeEditor_Detach(ed), XG_OK);
+    /* 对照：解绑后可改挂（状态确实变了） */
+    CHECK_EQ(XgCodeEditor_Attach(ed, other), XG_OK);
+    CHECK_EQ(XgCodeEditor_Detach(ed), XG_OK);
+    /* 负例：空宿主句柄 ⇒ XG_BAD_PARAM 且**未挂上**（可再正常挂载） */
+    CHECK_EQ(XgCodeEditor_Attach(ed, XG_HANDLE_NULL), XG_BAD_PARAM);
+    CHECK_EQ(XgCodeEditor_Attach(ed, host), XG_OK);
+    CHECK_EQ(XgCodeEditor_Detach(ed), XG_OK);
+
+    (void)XgWidget_DestroyNow(host);
+    (void)XgWidget_DestroyNow(other);
     XgCodeEditor_Destroy(ed);
 }

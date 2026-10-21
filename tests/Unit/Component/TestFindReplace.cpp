@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestFindReplace.cpp
  *  模块:   tests（单元测试） / component / findreplace（查找替换组件）
- *  职责:   查找替换组件的单元测试：字面/正则匹配、区分大小写、替换与错误路径
+ *  职责:   查找替换组件的单元测试：字面/正则匹配、区分大小写、替换、当前匹配、宿主挂载与错误路径
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -26,6 +26,8 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
+ *      2026-10-21  rev3  补当前匹配与宿主挂载用例（覆盖此前无直接用例的
+ *                      AskCurrentMatch / Attach / Detach）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -308,5 +310,65 @@ XG_TEST(ComponentFindReplace, WholeWordOption) {
     memset(&match, 0, sizeof(match));
     CHECK_EQ(XgFindReplace_FindNext(fr, 0, &match), XG_OK);
     CHECK_EQ(match.offset, 6);
+    XgFindReplace_Destroy(fr);
+}
+
+XG_TEST(ComponentFindReplace, CurrentMatchTracksLastHit) {
+    MemDoc doc;
+    initDoc(&doc, "abc 12345");
+    XgFindReplace* fr = makeFindReplace(&doc, false, false);
+    CHECK(fr != nullptr);
+    if (fr == nullptr) {
+        return;
+    }
+    /* 负例：还没查过 ⇒ XG_NOT_FOUND（不是"零区间"） */
+    XgFindReplaceMatch current;
+    memset(&current, 0, sizeof(current));
+    CHECK_EQ(XgFindReplace_AskCurrentMatch(fr, &current), XG_NOT_FOUND);
+
+    /* 正例：命中后 ⇒ 当前匹配与命中结果一致 */
+    CHECK_EQ(XgFindReplace_SetQuery(fr, "12345", "x"), XG_OK);
+    XgFindReplaceMatch match;
+    memset(&match, 0, sizeof(match));
+    CHECK_EQ(XgFindReplace_FindNext(fr, 0, &match), XG_OK);
+    CHECK_EQ(match.offset, 4);
+    CHECK_EQ(match.length, 5);
+    memset(&current, 0, sizeof(current));
+    CHECK_EQ(XgFindReplace_AskCurrentMatch(fr, &current), XG_OK);
+    CHECK_EQ(current.offset, match.offset);
+    CHECK_EQ(current.length, match.length);
+
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM 且**当前匹配不变** */
+    CHECK_EQ(XgFindReplace_AskCurrentMatch(fr, nullptr), XG_BAD_PARAM);
+    memset(&current, 0, sizeof(current));
+    CHECK_EQ(XgFindReplace_AskCurrentMatch(fr, &current), XG_OK);
+    CHECK_EQ(current.offset, 4);
+    XgFindReplace_Destroy(fr);
+}
+
+XG_TEST(ComponentFindReplace, AttachToHostWidget) {
+    MemDoc doc;
+    initDoc(&doc, "abc");
+    XgFindReplace* fr = makeFindReplace(&doc, false, false);
+    CHECK(fr != nullptr);
+    if (fr == nullptr) {
+        return;
+    }
+    XgWidget host = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_CUSTOM, XG_HANDLE_NULL, &host), XG_OK);
+    XgWidget other = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_CUSTOM, XG_HANDLE_NULL, &other), XG_OK);
+
+    /* 正例：挂载成功 */
+    CHECK_EQ(XgFindReplace_Attach(fr, host), XG_OK);
+    /* 负例：重复挂到别的宿主 ⇒ XG_BUSY 且**原宿主仍挂着** */
+    CHECK_EQ(XgFindReplace_Attach(fr, other), XG_BUSY);
+    CHECK_EQ(XgFindReplace_Detach(fr), XG_OK);
+    /* 对照：解绑后可改挂（状态确实变了） */
+    CHECK_EQ(XgFindReplace_Attach(fr, other), XG_OK);
+    CHECK_EQ(XgFindReplace_Detach(fr), XG_OK);
+
+    (void)XgWidget_DestroyNow(host);
+    (void)XgWidget_DestroyNow(other);
     XgFindReplace_Destroy(fr);
 }
