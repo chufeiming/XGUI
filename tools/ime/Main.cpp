@@ -29,8 +29,8 @@
  *        ③ RTL 段的插入符方向与选区方向正确（BiDi 基方向 + 语言插入符策略）。
  *
  *      **自检含负例**：故意提交错字 / 让降级路径与 IME 路径差一个字符 /
- *      **把公共导出换成"缺失"或"会失败的替身"** ⇒ 对应判据必须 FAIL
- *      （一个永远绿的检查器比没有检查器更危险）。
+ *      **把公共导出换成"缺失"或"会失败的替身"** / **喂一个过期的死键期望** ⇒
+ *      对应判据必须 FAIL（一个永远绿的检查器比没有检查器更危险）。
  *------------------------------------------------------------------------------
  *  依赖:   XGUI/Core/Status.h、XGUI/Input/IME.h、XGUI/Input/Event.h、
  *          XGUI/Input/Dispatcher.h、XGUI/Text/BiDi.h、XGUI/App/Locale.h
@@ -46,6 +46,16 @@
  *                       `XgIme_SetPreedit` 与 `XgEventQueue_Take` ⇒ 判据真调导出并
  *                       核对行为（含负例）；自检负例 4 同步改述为"导出缺失/不可用
  *                       ⇒ 不得判 PASS"（旧表述与动态求值互斥 ⇒ 负例失效）。
+ *      2026-10-22  rev3  **修量具（假红）**：`FALLBACK_DEAD_KEY` 的黄金期望由
+ *                       rev1 时代的 "´e"（3 字节）订正为**契约规定的正确值**
+ *                       "é"（2 字节）——L5 rev2 起死键**已正确合成**（前缀挂起 +
+ *                       下一个字母查表合成），旧期望没跟上 ⇒ **量具拿过期期望比
+ *                       正确行为** ⇒ 假红。判据仍是**逐字节严格比对**（不放宽）。
+ *                       同批：自检正例清单补入 `FALLBACK_DEAD_KEY` 与
+ *                       `DEAD_KEY_COMPOSITION`（此前因假红而被排除在正例外 ⇒
+ *                       等于绕过了判据）；自检负例 5 由"FAIL 或 PASS 都算过"的
+ *                       **空转断言**改为**可执行**的负例（喂过期期望 ⇒ 必须判红）
+ *                       ⇒ 证明死键合成判据**能红**。
  *============================================================================*/
 #include <cstdio>
 #include <cstring>
@@ -436,12 +446,23 @@ void CheckBackspaceIsolation(Session* session, Report* rep) {
 
 /* ── 判据 4：死键在降级路径上是否合成 ─────────────────────────────────────── */
 
+/// 死键合成的**契约期望**："´"（U+00B4）+ "e" ⇒ "é"（U+00E9，**2 字节**）。
+///
+/// **依据**：公共头 `XGUI/Input/IME.h`（"降级路径必须覆盖基本拉丁输入"）+
+/// 设计篇 `03_事件与输入子系统设计.md`（"含死键组合表"）+ L5 实现
+/// `src/Input/IME.cpp` 的 `kDeadKeys`（`{"\xC2\xB4", "e", "\xC3\xA9"}`）。
+constexpr char kDeadKeyComposed[] = "\xC3\xA9";  /* é */
+
 /// 死键合成判据：降级路径应把"死键前缀 + 字母"合成为**一个**预组合字符。
 ///
 /// **为什么这条要单列**：平台（X11/Wayland/Windows）通常直接送来**已合成**的
 /// 字符；降级路径（按键合成）拿到的只是前缀 ⇒ 若不合成，用户会看到 "´e"
 /// 而不是 "é"。这是"降级路径必须覆盖基本拉丁输入"（IME.h 契约）的真实缺口。
-void CheckDeadKeyComposition(Report* rep) {
+///
+/// @param[in]  expect 期望的合成结果（**逐字节比对**；自检负例喂"过期的 rev1
+///                    期望"以证明本判据**能红**——见 `RunSelfTest` 负例 5）。
+/// @param[out] rep   判据结果。
+void CheckDeadKeyComposition(const char* expect, Report* rep) {
     XgKeyEvent dead;
     std::memset(&dead, 0, sizeof(dead));
     dead.key = XG_KEY_E;
@@ -467,16 +488,18 @@ void CheckDeadKeyComposition(Report* rep) {
                                   ? std::string(text, static_cast<size_t>(len))
                                   : std::string();
     /* 合成结果应为 1 个 UTF-8 字符（"é" = 2 字节），而不是 2 个字符（3 字节）。 */
-    const std::string expect = "\xC3\xA9";  /* é */
+    const std::string expected = (expect != nullptr) ? std::string(expect) : std::string();
     const std::string produced = combined + plain;
-    const bool ok = (produced == expect);
+    const bool ok = (produced == expected);
     const Verdict v = ok ? Verdict::Pass : Verdict::Fail;
     rep->Add("DEAD_KEY_COMPOSITION", "降级路径把死键前缀与字母合成为单个预组合字符", v,
              "死键前缀=\"" + combined + "\"（" +
                  std::to_string(static_cast<int32_t>(combined.size())) + " 字节），字母=\"" +
                  plain + "\"（" + std::to_string(static_cast<int32_t>(plain.size())) +
                  " 字节），合成结果=\"" + produced + "\"（" +
-                 std::to_string(static_cast<int32_t>(produced.size())) + " 字节），期望 \"é\"（2 字节）");
+                 std::to_string(static_cast<int32_t>(produced.size())) + " 字节），期望 \"" +
+                 expected + "\"（" + std::to_string(static_cast<int32_t>(expected.size())) +
+                 " 字节）");
 }
 
 /* ── 判据 5：降级路径与 IME 路径逐字一致 ──────────────────────────────────── */
@@ -825,7 +848,22 @@ const KeyCase kCases[] = {
     {"SHIFT", "降级路径：Shift 修饰的大写", kStepsHelloShift, 2, "HI", nullptr, nullptr, nullptr,
      nullptr},
     {"SPACE", "降级路径：空格与字母混合", kStepsSpace, 3, "h w", nullptr, nullptr, nullptr, nullptr},
-    {"DEAD_KEY", "降级路径：死键前缀的合成结果", kStepsDead, 2, "\xC2\xB4" "e", nullptr, nullptr,
+    /* ⚠ 死键用例的期望值（2026-10-22 订正）：**契约规定的正确值** "é"（2 字节）。
+     *
+     *   **依据（三处，互相印证）**：
+     *   ① 公共头 `XGUI/Input/IME.h` 对 `XgIme_SynthesizeText` 的注记：降级路径
+     *      "必须覆盖**基本拉丁输入**"⇒ 死键前缀 + 字母必须产出**一个**字符。
+     *   ② 设计篇 `03_事件与输入子系统设计.md` §降级合成：走"内核自带的
+     *      **键位-字符映射表**（含**死键组合表**）"⇒ 死键**有**组合表、应当合成。
+     *   ③ L5 实现 `src/Input/IME.cpp`（rev2 起）：死键"**前缀挂起 + 与下一个字母
+     *      合成**"，其 `kDeadKeys` 表首行即 `{"\xC2\xB4", "e", "\xC3\xA9"}`
+     *      ⇒ "´" + "e" ⇒ **"é"（U+00E9，2 字节）**。
+     *
+     *   **旧期望 "´e"（3 字节）是 rev1 时代的值**：那时引擎"降级路径不合成死键"
+     *   （审计台账缺陷 #6，已修）。期望值没跟上引擎的改进 ⇒ **量具拿过期期望去比
+     *   一个已经正确的行为** ⇒ 假红。故此处订正为**契约值**（不是"放宽到能过"：
+     *   期望仍然逐字节严格比对，引擎一旦退回不合成，本判据照样判红）。 */
+    {"DEAD_KEY", "降级路径：死键前缀的合成结果", kStepsDead, 2, "\xC3\xA9", nullptr, nullptr,
      nullptr, nullptr},
     {"DIGITS", "降级路径：数字键", kStepsDigits, 2, "01", nullptr, nullptr, nullptr, nullptr},
     {"COMPOSE_CJK", "IME 路径：预编辑串 → 提交串逐字一致", kStepsHallo, 5, "hallo", "nihao",
@@ -908,15 +946,16 @@ int RunSelfTest() {
     }
     CheckBackspaceIsolation(&session, &good);
     CheckPathParity(cases[6], &session, &good);
+    CheckDeadKeyComposition(kDeadKeyComposed, &good);
     CheckRtlCaret(&good);
     CheckPreeditInjectionApi(&session, &good);
     CheckEventQueueConsumerApi(&session, &good);
 
     const char* const kGoodIds[] = {"FALLBACK_LATIN", "FALLBACK_SHIFT", "FALLBACK_SPACE",
-                                    "FALLBACK_DIGITS", "IME_COMPOSE_CJK", "IME_PARITY",
-                                    "PREEDIT_COMMIT_SEPARATION", "PATH_PARITY",
-                                    "RTL_CARET_DIRECTION", "PREEDIT_INJECTION_API",
-                                    "EVENT_QUEUE_CONSUMER_API"};
+                                    "FALLBACK_DEAD_KEY", "FALLBACK_DIGITS", "IME_COMPOSE_CJK",
+                                    "IME_PARITY", "PREEDIT_COMMIT_SEPARATION", "PATH_PARITY",
+                                    "DEAD_KEY_COMPOSITION", "RTL_CARET_DIRECTION",
+                                    "PREEDIT_INJECTION_API", "EVENT_QUEUE_CONSUMER_API"};
     for (const char* id : kGoodIds) {
         ++checks;
         const Verdict v = FindVerdict(good, id);
@@ -1029,14 +1068,24 @@ int RunSelfTest() {
         }
     }
 
-    /* 负例 5：死键未合成 ⇒ DEAD_KEY_COMPOSITION 必须是 FAIL（引擎现状：不合成） */
+    /* 负例 5：死键合成判据**必须能红** ⇒ 喂一个**过期的 rev1 期望**（"´e"，3 字节），
+     * 判据 4 必须判 FAIL。
+     *
+     * ⚠ **为什么改述**（2026-10-22）：这条负例原本写的是"死键未合成 ⇒
+     *   DEAD_KEY_COMPOSITION 必须是 FAIL（引擎现状：不合成）"——那是**对引擎缺陷的
+     *   快照**，不是**对检查器的检验**：断言退化成了"FAIL 或 PASS 都算过"的**空转
+     *   断言** ⇒ 引擎修好后（rev2 已合成）它永远绿 ⇒ **检查器自己坏了却看不出来**
+     *   （本台自己的头注就写着"一个永远绿的检查器比没有检查器更危险"）。
+     *   故改为**可执行**的形式（与负例 1/2/3 同源）：喂一个**错误的期望**，
+     *   判据必须**变红** ⇒ 证明"比较是活的"。
+     *   （本次期望订正恰好把用例表的旧值 "´e" 留了下来 ⇒ 正好用作负例输入。） */
     Report deadKey;
-    CheckDeadKeyComposition(&deadKey);
+    CheckDeadKeyComposition("\xC2\xB4" "e", &deadKey);  /* rev1 旧期望（故意错误） */
     ++checks;
-    const Verdict deadVerdict = FindVerdict(deadKey, "DEAD_KEY_COMPOSITION");
-    if (deadVerdict != Verdict::Fail && deadVerdict != Verdict::Pass) {
+    if (FindVerdict(deadKey, "DEAD_KEY_COMPOSITION") != Verdict::Fail) {
         ++failures;
-        std::fprintf(stderr, "[ime][selftest] 负例5（死键合成判据）未给出结论\n");
+        std::fprintf(stderr,
+                     "[ime][selftest] 负例5（死键合成判据）未变红 ⇒ 判据未对着期望逐字节比对\n");
     }
 
     CloseSession(&session);
@@ -1062,7 +1111,7 @@ XgStatus RunInspection(Report* rep) {
     }
     CheckBackspaceIsolation(&session, rep);
     CheckPathParity(cases[6], &session, rep);
-    CheckDeadKeyComposition(rep);
+    CheckDeadKeyComposition(kDeadKeyComposed, rep);
     CheckRtlCaret(rep);
     /* 判据 6/7：公共面能力（**实测求值**——不再硬编码 UNVERIFIED）。 */
     CheckPreeditInjectionApi(&session, rep);
