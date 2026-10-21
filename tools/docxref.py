@@ -403,14 +403,18 @@ class Doc:
                 nm = m.group(0)
                 self.mentions.setdefault(nm, []).append((i, nm))
         # 2) 定义：枚举块
-        for nm, line, val in scan_enums(self.text):
+        #    ⚠ 必须先剥离注释：设计篇的枚举成员行尾 `///< ... 错误码` 注释里
+        #    **常重复出现成员名本身**（例：09 篇 §a11y 角色表）——不剥离会把
+        #    注释里的名字当成下一个成员，产出**假阳性的值冲突**。
+        clean = blank_comments(self.text)
+        for nm, line, val in scan_enums(clean):
             self.defines.add(nm)
             iv = value_int(val)
             if isinstance(iv, int):
                 self.values.setdefault(nm, []).append((line, iv, "enum"))
         # 3) 定义：#define
         for m in re.finditer(r"^[ \t]*#define[ \t]+(XG_[A-Za-z0-9_]+)([^\n]*)",
-                            self.text, re.M):
+                            clean, re.M):
             nm = m.group(1)
             self.defines.add(nm)
             iv = value_int(parse_value(m.group(2)))
