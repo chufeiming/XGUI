@@ -556,6 +556,36 @@ XgStatus StubSetFocusUnavailable(XgWidget, bool) {
     return XG_UNSUPPORTED;
 }
 
+/// 自检桩：`XgWidget_AskFocusOrder` **可用**（返回的"Tab 序"就是朗读序本身）。
+///
+/// ⚠ 作用：让负例 5b 场景里**唯一**的故障是 `XgWidget_SetFocus` 不可用 ⇒ 判据
+///   细节必须点名的正是 `XgWidget_SetFocus`，不依赖引擎的 AskFocusOrder 是否健康。
+///
+/// @param[in]  root  被检树根。
+/// @param[out] out   控件数组（两段式）。
+/// @param[in]  cap   数组容量。
+/// @param[out] count 实际个数（可空）。
+/// @return XG_OK 成功；其它为引擎状态码。
+XgStatus StubAskFocusOrderUsable(XgWidget root, XgWidget* out, int32_t cap, int32_t* count) {
+    std::vector<XgHandle> nodes;
+    const XgStatus st = AskA11yTree(root, &nodes);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (count != nullptr) {
+        *count = static_cast<int32_t>(nodes.size());
+    }
+    if (out == nullptr || cap <= 0) {
+        return XG_OK;
+    }
+    const size_t n = (nodes.size() < static_cast<size_t>(cap)) ? nodes.size()
+                                                                : static_cast<size_t>(cap);
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = nodes[i];
+    }
+    return XG_OK;
+}
+
 /// 判据 8：焦点顺序 == Tab 顺序（**公共面已补焦点环 API ⇒ 本判据可评估**）。
 ///
 /// 三个口径**同时**成立才算满足：
@@ -1228,9 +1258,9 @@ int RunSelfTest() {
                          "[a11y][selftest] 负例5a（XgWidget_AskFocusOrder 缺失）未判红或未点名\n");
         }
     }
-    ++checks;  /* 5b：XgWidget_SetFocus 导出不可用（桩 = 返回 XG_UNSUPPORTED） */
+    ++checks;  /* 5b：XgWidget_SetFocus 导出不可用（唯一故障 = SetFocus 不可用） */
     {
-        const FocusCapability brokenSet = {&XgWidget_AskFocusOrder, &StubSetFocusUnavailable};
+        const FocusCapability brokenSet = {&StubAskFocusOrderUsable, &StubSetFocusUnavailable};
         Report degraded;
         CheckFocusOrder(focusRoot, &degraded, brokenSet);
         if (FindVerdict(degraded, "FOCUS_EQ_TAB") == Verdict::Pass ||
