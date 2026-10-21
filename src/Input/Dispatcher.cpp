@@ -536,18 +536,24 @@ XgMergePolicy mergePolicyFor(XgEventType type) {
 XgMergeKey mergeKeyFor(const XgEvent& ev) {
     XgMergeKey key;
     key.kind = static_cast<uint16_t>(ev.type);
-    key.a = static_cast<uint32_t>(ev.origin & 0xFFFFFFFFu);
+    /* ⚠ **合并键必须按窗口隔离**：本层的队列是**进程级**的（事件可由任意线程投递），
+     *   若只用设备号做键，两个窗口的同设备指针移动会被误合并成一条——一条窗口的
+     *   移动事件被另一窗口的移动事件顶掉。故把 `origin`（承载输入的窗口）折进
+     *   键里：文档的 (deviceId) 语义保留，同时杜绝跨窗口误合并。 */
+    const uint32_t origin = static_cast<uint32_t>(ev.origin & 0xFFFFFFFFu);
+    const uint32_t originMix = origin * 2654435761u;
+    key.a = origin;
     key.b = 0u;
     switch (ev.type) {
         case XG_EVENT_POINTER_MOVE:
-            key.a = ev.u.pointer.deviceId;
+            key.a = originMix ^ ev.u.pointer.deviceId;
             break;
         case XG_EVENT_POINTER_WHEEL:
-            key.a = ev.u.pointer.deviceId;
+            key.a = originMix ^ ev.u.pointer.deviceId;
             key.b = ev.u.pointer.button;
             break;
         case XG_EVENT_KEY_REPEAT:
-            key.a = ev.u.key.deviceId;
+            key.a = originMix ^ ev.u.key.deviceId;
             key.b = ev.u.key.key;
             break;
         case XG_EVENT_TOUCH_UPDATE:

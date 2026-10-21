@@ -304,6 +304,31 @@ XG_TEST(InputDispatcher, LimitsStatsAndTrace) {
     CHECK_EQ(XgEventQueue_SetTrace(false), XG_OK);
 }
 
+XG_TEST(InputDispatcher, MergeIsScopedPerWindow) {
+    resetInput();
+    Recorder rec;
+    const XgHandle target = makeTarget(25);
+    CHECK_EQ(registerRecorder(target, &rec), XG_OK);
+
+    /* 两个窗口的同设备指针移动不得互相合并（合并键按 origin 隔离） */
+    XgEvent first = makePointerEvent(XG_EVENT_POINTER_MOVE, target, 10.0f, 20.0f);
+    first.origin = makeTarget(90);
+    CHECK_EQ(XgEventQueue_Post(target, &first, XG_POST_DEFAULT), XG_OK);
+    XgEvent second = makePointerEvent(XG_EVENT_POINTER_MOVE, target, 30.0f, 40.0f);
+    second.origin = makeTarget(91);
+    CHECK_EQ(XgEventQueue_Post(target, &second, XG_POST_DEFAULT), XG_OK);
+    CHECK_EQ(XgEventQueue_AskCount(), 2);
+
+    /* 同一窗口内的同设备移动仍然合并（对照：确实合并了） */
+    XgEvent third = makePointerEvent(XG_EVENT_POINTER_MOVE, target, 50.0f, 60.0f);
+    third.origin = makeTarget(90);
+    CHECK_EQ(XgEventQueue_Post(target, &third, XG_POST_DEFAULT), XG_OK);
+    CHECK_EQ(XgEventQueue_AskCount(), 2);
+    XgMergeStats stats;
+    CHECK_EQ(XgEventQueue_AskMergeStats(&stats), XG_OK);
+    CHECK_EQ(stats.mergedCount, 1);
+}
+
 XG_TEST(InputDispatcher, SameInputSequenceIsDeterministic) {
     resetInput();
     Recorder first;
