@@ -287,7 +287,10 @@ XgStatus XgPlatform_AskDisplay(int32_t index, XgDisplayDesc* out) {
  * 诊断快照
  * ──────────────────────────────────────────────────────────────────────── */
 XgStatus XgPlatform_DumpDiagnostics(char* buf, int32_t cap, int32_t* len) {
-    char text[1024];
+    /* 诊断文本现在含"窗口列表 + 表面列表" ⇒ 内部缓冲从 1 KiB 放宽到 8 KiB。
+       ⚠ 超出 8 KiB 仍会**截断尾部**（内核不动态分配诊断串）；调用方缓冲不足时
+       走的是标准两段式（XG_OVERFLOW + 需求长度）⇒ 换大缓冲重问即可。 */
+    char text[8192];
     int32_t textLen = 0;
     text[0] = '\0';
 
