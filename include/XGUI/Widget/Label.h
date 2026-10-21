@@ -10,7 +10,8 @@
  *      **标签是"纯显示"控件，但绝不是"无语义"的控件**（09 篇 §7.5）：可见且
  *      可绘制的控件若没有可访问影子，开发构建下**断言失败**、CI 门禁**判红**。
  *      故标签默认取 `XG_A11Y_ROLE_LABEL` 进入 a11y 树作为静态文本——它不可
- *      聚焦、不可交互，但**必须**能被屏幕阅读器读到。
+ *      聚焦、不可交互，但**必须**能被屏幕阅读器读到。若某块标签只是装饰性
+ *      占位，宿主应调 `XgA11y_MarkDecorative()` 把它移出 a11y 树。
  *
  *      **标签的对齐不是本头的 API，而是样式属性**（09 篇 §5.4）：对齐由
  *      `XG_STYLE_PROP_TEXT_ALIGN` 表达，样式在**绑定期**编译成扁平属性表，
@@ -27,6 +28,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：标签值模型骨架）
+ *      2026-10-21  rev2  追加换行开关（补齐行为层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_LABEL_H
 #define XGUI_WIDGET_LABEL_H
@@ -78,6 +80,31 @@ XgStatus XgLabel_SetText(XgLabel label, const char* text);
  * @see XgLabel_SetText()
  */
 XgStatus XgLabel_AskText(XgLabel label, const char** out, int32_t* len);
+
+/**
+ * @brief 设置是否换行。[STABLE]
+ * @param[in] label 标签控件句柄。
+ * @param[in] wrap  true 表示按控件宽度折行，false 表示单行显示。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   label 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 换行改变测量结果 ⇒ 设置后触发该控件到根的路径上的子树级失效。
+ * @see XgLabel_AskWrap()
+ */
+XgStatus XgLabel_SetWrap(XgLabel label, bool wrap);
+
+/**
+ * @brief 查询是否换行。[STABLE]
+ * @param[in]  label 标签控件句柄。
+ * @param[out] out   是否换行（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   label 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgLabel_SetWrap()
+ */
+XgStatus XgLabel_AskWrap(XgLabel label, bool* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
