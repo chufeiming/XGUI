@@ -564,6 +564,7 @@ XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_PostToThread	XgThreadId tid, XgEvent* 
 XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_RegisterHandler	XgHandle target, XgEventHandlerFn fn, void* user
 XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_SetLimits	int64_t queueLimit, int64_t poolCapacity
 XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_SetTrace	bool enabled
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_Take	XgEvent* out, int32_t max, int32_t* taken
 XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_UnregisterHandler	XgHandle target
 XGUI/Input/Dispatcher.h	MACRO	XG_DISPATCH_DEPTH_MAX	64
 XGUI/Input/Dispatcher.h	MACRO	XG_EVENT_QUEUE_LIMIT	4096
@@ -795,6 +796,7 @@ XGUI/Input/IME.h	FUNC	XgIme_AskState	XgImeContext ctx, XgImeState* out
 XGUI/Input/IME.h	FUNC	XgIme_Cancel	XgImeContext ctx
 XGUI/Input/IME.h	FUNC	XgIme_Commit	XgImeContext ctx, const char* text, int32_t len
 XGUI/Input/IME.h	FUNC	XgIme_SetFocus	XgImeContext ctx, XgHandle target
+XGUI/Input/IME.h	FUNC	XgIme_SetPreedit	XgImeContext ctx, const char* text, int32_t len
 XGUI/Input/IME.h	FUNC	XgIme_SynthesizeText	const XgKeyEvent* keyEv, const char** out, int32_t* len
 XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_0	0x20
 XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_1	0x21
@@ -2594,16 +2596,19 @@ XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_RENDERED	4
 XGUI/Widget/Widget.h	FUNC	XgStyle_AskDefault	XgWidgetKind kind, XgStylePropId prop, XgStyleValue* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskBounds	XgWidget w, XgRectF* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskChildren	XgWidget w, XgHandle* buf, int32_t cap, int32_t* count
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskFocusOrder	XgWidget root, XgWidget* out, int32_t cap, int32_t* count
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskKind	XgWidget w, XgWidgetKind* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskParent	XgWidget w, XgHandle* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskState	XgWidget w, XgWidgetState* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_AskStats	XgWidgetStats* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_Create	XgWidgetKind kind, XgHandle parent, XgWidget* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_DestroyNow	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_PaintTree	XgWidget root, void* cmdSink, const XgRectI* viewport
 XGUI/Widget/Widget.h	FUNC	XgWidget_PumpDeferredDeletes	void
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRelayout	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRepaint	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_RequestDestroy	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetFocus	XgWidget w, bool focus
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetHooks	XgWidget w, const XgWidgetHooks* hooks
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetKind	XgWidget w, XgWidgetKind kind
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetPaintHandler	XgWidget w, XgWidgetPaintFn fn, void* user

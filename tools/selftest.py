@@ -589,7 +589,10 @@ def reg_benchgate_ab_verdict(root: str) -> tuple[bool, str]:
 
 #: L5（Input）层公共头的导出函数数**真值**。
 #: 47 = 修正前的 48 减去被误记成函数的函数指针 typedef（`XgEventHandlerFn`）。
-EXPECTED_INPUT_EXPORTS = 47
+#: 49 = 47 + 负责人 2026-10-22 冻结的两个新导出（`XgIme_SetPreedit` /
+#:      `XgEventQueue_Take`）——它们是**契约缺口的补齐**（平台 IME 后端此前
+#:      无法注入预编辑串、事件循环无法消费队列）。
+EXPECTED_INPUT_EXPORTS = 49
 
 
 def _load_abi(root: str):
