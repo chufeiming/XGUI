@@ -7,8 +7,9 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **白盒装配：直接包含实现源文件**（原因同 TestRibbon.cpp：可选库
- *      `xgui_component` 按设计不进核心，单元测试目标未链接它）。
+ *      **链库形态**：只包含组件公共头（`Component/CodeEditor/CodeEditor.h`），
+ *      实现由可选库 `xgui_component` 提供、测试目标链接该库（理由与禁回退项同
+ *      TestRibbon.cpp：只有链库才能测出"库没被构建 / 没进链接行"这类缺陷）。
  *
  *      **token 着色规则由测试提供**：组件只搬运 token（着色规则是数据，不是
  *      语义），故测试里给一个最小分类器并断言它被**按行**调用。
@@ -16,13 +17,14 @@
  *      **负例为何非空转**：每条负例都配一条**同入口同形状的正例**，断言正例
  *      成功且**状态确实变了**（行内容 / 选区 / 可见行集合）。
  *------------------------------------------------------------------------------
- *  依赖:   xgtest（断言与用例注册）、component/codeeditor/codeeditor
+ *  依赖:   xgtest（断言与用例注册）、xgui_component（可选库：提供代码编辑器实现）
  *  导出:   无（测试用例注册）
  *  不变量: 无
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
+ *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -30,7 +32,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "Component/CodeEditor/CodeEditor.cpp"
+#include "Component/CodeEditor/CodeEditor.h"
 
 #include <thread>
 

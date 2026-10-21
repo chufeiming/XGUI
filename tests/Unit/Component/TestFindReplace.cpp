@@ -7,8 +7,10 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **白盒装配：直接包含实现源文件**（原因同 TestRibbon.cpp：可选库
- *      `xgui_component` 按设计不进核心，单元测试目标未链接它）。
+ *      **链库形态**：只包含组件公共头（`Component/FindReplace/FindReplace.h`），
+ *      实现（含层内正则引擎 `Regex.cpp`）由可选库 `xgui_component` 提供、测试目标
+ *      链接该库（理由与禁回退项同 TestRibbon.cpp：只有链库才能测出"库没被构建 /
+ *      没进链接行"这类缺陷）。
  *
  *      **文档由测试提供**：这里实现一个内存文档（问长度 / 读 / 写），组件经
  *      回调访问它 ⇒ 测试同时验证"组件不拥有文档"的契约。
@@ -16,13 +18,14 @@
  *      **负例为何非空转**：每条负例都配一条**同入口同形状的正例**，断言正例
  *      成功且**状态确实变了**（匹配区间 / 文档内容 / 查询串）。
  *------------------------------------------------------------------------------
- *  依赖:   xgtest（断言与用例注册）、component/findreplace/findreplace
+ *  依赖:   xgtest（断言与用例注册）、xgui_component（可选库：提供查找替换实现）
  *  导出:   无（测试用例注册）
  *  不变量: 无
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
+ *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -30,8 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "Component/FindReplace/FindReplace.cpp"
-#include "Component/FindReplace/Regex.cpp"
+#include "Component/FindReplace/FindReplace.h"
 
 #include <thread>
 
