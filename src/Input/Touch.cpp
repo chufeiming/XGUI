@@ -18,7 +18,8 @@
  *      **笔与触摸共用载荷**：笔有压感与倾斜，触摸恒为压力 1.0——语义差异由字段
  *      自身表达，不靠事件类型推断。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、input/touch、input/internal/inputcore（同层与向下）
+ *  依赖:   core/status、core/thread、input/touch、input/dispatcher、
+ *          input/internal/inputcore（同层与向下）
  *  导出:   XgTouch_AskPointCount/AskPoint/SetMaxPoints
  *  不变量: 触点数 <= maxPoints <= XG_TOUCH_MAX_POINTS；同一 id 在存活期内唯一
  *  线程:   状态由互斥保护；查询为只读

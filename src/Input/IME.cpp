@@ -29,8 +29,8 @@
  *      **返回值的所有权**：`XgIme_AskPreedit` 与 `XgIme_SynthesizeText` 返回的
  *      文本指针均为 **borrowed**（仅在当前调用栈内有效，调用方禁止释放）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/thread、input/ime、input/event、
- *          input/internal/inputcore（同层与向下）
+ *  依赖:   core/status、core/handle、core/thread、core/diag、input/ime、
+ *          input/event、input/internal/inputcore（同层与向下）
  *  导出:   XgIme_AskState/AskPreedit/AskCaps/Commit/Cancel/SetFocus/SynthesizeText
  *  不变量: 同一 IME 上下文至多一个会话；状态迁移只允许
  *          IDLE↔COMPOSING→COMMITTING→IDLE 与 →SUSPENDED→IDLE；

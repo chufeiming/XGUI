@@ -25,8 +25,8 @@
  *      栈内有效，调用方禁止释放）：`XgEvent_AskText` 返回的文本指向事件内联区或
  *      侧表数据区；`XgEvent_AskSidecar` 返回的侧表视图随派发结束失效。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/thread、core/mem、input/event、
- *          input/internal/inputcore（同层与向下）
+ *  依赖:   core/status、core/handle、core/thread、core/mem、core/diag、
+ *          input/event、input/internal/inputcore（同层与向下）
  *  导出:   XgEvent_Init/AskType/AskSerial/SetTarget/AskTarget/AskText/AskSidecar、
  *          XgEventType_Text/IsPointer/IsKey/IsTouch/IsIme/IsGesture、
  *          XgEventPool_AskStats
