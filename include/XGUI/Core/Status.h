@@ -201,8 +201,6 @@ typedef enum XgSeverity {
 #define XG_A11Y_MAPPING_MISSING  XG_MAKE_STATUS(XG_SEG_A11Y, 4)  ///< 角色缺少平台映射（无障碍桥接侧无对应）
 #define XG_A11Y_NOT_REGISTERED   XG_MAKE_STATUS(XG_SEG_A11Y, 5)  ///< 对未注册的可访问对象操作
 #define XG_A11Y_ROLE_LOCKED      XG_MAKE_STATUS(XG_SEG_A11Y, 6)  ///< 尝试修改已确定的角色
-#define XG_A11Y_NOT_REGISTERED   XG_MAKE_STATUS(XG_SEG_A11Y, 5)  ///< 对未注册的可访问对象操作
-#define XG_A11Y_ROLE_LOCKED      XG_MAKE_STATUS(XG_SEG_A11Y, 6)  ///< 尝试修改已确定的角色
 
 /**
  * @brief 取错误码所属模块段（高 16 位）。[STABLE]

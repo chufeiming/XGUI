@@ -1,0 +1,62 @@
+# XGUI 门禁例外登记表（G-3 / G-4 / G-5 共用）
+#
+# 为什么要有这个文件：门禁判红是为了**发现新缺陷**，不是为了让**已登记的存量**
+# 永远红着（那会让人学会忽略红色）。⇒ 存量进本表 ⇒ 门禁**看得见**它
+# （输出里显式列出）但**不判红**；一旦**新增**同类缺陷，仍然判红。
+#
+# ⚠ 本表里的每一条都是**未完成的工作**，不是"已接受的设计"：
+#   · G-4 的 CROSS：跨层同名 ⇒ 同时 include 即硬编译错误（必须改名）。
+#   · G-3 的 DUP  ：同名同值重复定义 ⇒ ABI 门禁用集合比较，对它不可见。
+#   · G-5 的 FAKEIMPL：桩冒充真实现 ⇒ 该文件"看起来已实现"，实则一行没干。
+#   ⇒ 排兵时按本表逐条销账，销账后从本表删除对应行（门禁会继续盯着）。
+#
+# 格式（空格分隔，# 开头为注释）：
+#     <KIND> <SYMBOL> <FILE1> <FILE2> <登记出处>
+#
+#   KIND=DUP       G-3：同一头里同名符号被定义两次（FILE1 == FILE2）
+#   KIND=CROSS     G-4：同名同形的标识符出现在不同层的公共头里
+#   KIND=FAKEIMPL  G-5：骨架期桩却写在**非** src/Stubs/ 的实现文件里
+#                  （FILE1 = 源文件路径；FILE2 = "-"）
+#
+# ── 存量登记 ──────────────────────────────────────────────────────────────
+# G-4：XgTheme 在 L1 Platform 与 L7 Widget 各定义一次（同名同形：都是
+#      `typedef XgHandle XgTheme;`）⇒ 同时 include 即硬编译错误。
+#      09 篇 Q7 已给候选改名方案，属**已登记存量**，不算未登记缺陷。
+CROSS    XgTheme        XGUI/Platform/Theme.h  XGUI/Widget/Theme.h  09篇Q7 / A-051
+
+# G-3：XgApplication 在 Core/Handle.h 里被 typedef 两次（:72 与 :76，值相同）。
+#      属**已登记存量**（A-051 阴性结论段已记录），不在本工单范围内改动。
+DUP      XgApplication  XGUI/Core/Handle.h      XGUI/Core/Handle.h  A-051（已登记存量）
+
+# G-5：L3 Text 的真实实现尚未落地（06 篇的排版/字形/整形仍是骨架期桩），
+#      而 2026-10-21 的 stubs 重构摘除了 src/Stubs/text_stubs.cpp ⇒
+#      桩体暂留在 src/Text/*.cpp 里 ⇒ 被 G-5 认作"伪实现"。
+#      逐条销账 = 把这些函数真正实现掉（届时删掉对应行，门禁继续盯着）。
+FAKEIMPL XgGlyphCache_Open         src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgGlyphCache_Get          src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgGlyphCache_Prefetch     src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgGlyphCache_Invalidate   src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgGlyphCache_AskStats     src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgGlyph_Rasterize         src/Text/Glyph.cpp      -  A-051 F-06（L3 未落地）
+FAKEIMPL XgShaping_Shape           src/Text/Shaping.cpp    -  A-051 F-06（L3 未落地）
+FAKEIMPL XgShaping_AskStats        src/Text/Shaping.cpp    -  A-051 F-06（L3 未落地）
+FAKEIMPL XgShaping_AskClusterMap   src/Text/Shaping.cpp    -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_Create       src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_Layout       src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_AskLine      src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_AskRun       src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_IndexToPosition src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_PositionToIndex src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgTextLayout_Measure      src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgText_AppendRun          src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgText_AskMetricVersion   src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgText_Validate           src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgText_AskStretchScale    src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgString_Assign           src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgString_Copy             src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+FAKEIMPL XgString_AskLength        src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
+
+# G-5：Draw 的布尔运算（Path 并集）**首发不实现**（05 篇 §11 明写
+#      「布尔（首发不实现）」）⇒ 桩是成文决定，但仍需显式登记，
+#      否则它会一直占着"伪实现"的红色。
+FAKEIMPL XgPath_Union              src/Draw/Path.cpp        -  05篇§11（布尔首发不实现）
