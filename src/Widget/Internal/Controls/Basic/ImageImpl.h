@@ -10,10 +10,11 @@
  *      **本头是 Internal 私有头**：禁止被任何公共头 include（17 篇 §1）。
  *      公共 API 只暴露句柄与 `XgImageWidget_*` 六个冻结导出。
  *
- *      **图像源是"借用的解码产物"，不是"句柄"**：冻结头 `Widget/Image.h` 收的是
- *      `const XgImageData*`（arena-scoped）——控件**不取得所有权、不复制像素**，
- *      宿主须在控件可见期间保活其 Arena。故本控件的状态里只存一个**指针**，
- *      不做深拷贝。
+ *      **图像源是"借用的句柄"**（rev4 订正）：冻结头 `Widget/Image.h` 收的是
+ *      `XgImage` 句柄——绘制管线的资源引用是**句柄 + 版本**（`XgPaintRef`），
+ *      控件若只持有像素指针就**发不出可被渲染层解析的命令**。故本控件的状态里
+ *      只存一个**句柄值**：不取得所有权、不复制像素，宿主须在控件可见期间保活
+ *      该图像句柄（句柄的生产者在 L2）。
  *
  *      **四种缩放模式是四种明确语义，不是"一个缩放因子"**（冻结头说明）：
  *      等比适配（FIT，留边）与等比铺满（FILL，裁边）都保持宽高比但裁剪策略相反；
@@ -37,12 +38,14 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、widget/image、widget/widget（仅允许向下或同层依赖）
  *  导出:   XgIImage_DefaultPaint、XgIImage_ResetRegistry、XgIImage_HitTest
- *  不变量: 图像源至多一个且恒为借用；替代文本恒为 NUL 结尾的 UTF-8；
- *          缩放模式恒为 NONE/FIT/FILL/STRETCH 之一
+ *  不变量: 图像源至多一个且恒为借用（句柄值，宿主保活）；替代文本恒为 NUL
+ *          结尾的 UTF-8；缩放模式恒为 NONE/FIT/FILL/STRETCH 之一
  *  线程:   thread-affine（入口绑定控件所属线程；跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：图像控件真实实现）
+ *      2026-10-21  rev2  图像源改回 `XgImage` 句柄（配合负责人 rev4 订正）：
+ *                    资源引用不再是"空句柄"，而是**句柄 + 版本 + 种类**
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_IMAGEIMPL_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_IMAGEIMPL_H
@@ -68,9 +71,10 @@ extern "C" {
  *       决定（NONE=原始尺寸、FIT=等比适配留边、FILL=等比铺满裁边、
  *       STRETCH=拉伸铺满），源矩形为整幅图像。
  * @note 无图像源时**不画**（不是画一个空壳）；未完成布局时同理。
- * @warning 图像资源引用目前**没有句柄生产者**（`XgImage` 句柄全仓无产出者，
- *         见冻结头 `Widget/Image.h` 的说明）⇒ 命令里的资源句柄为空，几何正确
- *         但像素落地依赖渲染层补上句柄解析（已作为契约缺口上报）。
+ * @note 资源引用 `ref` = **句柄 + 版本 + 种类**（`XG_RESOURCE_IMAGE`）：句柄取自
+ *       控件持有的借用手柄，版本号取自 L2 的 `XgImage_AskData()`（内容变化即
+ *       递增）⇒ 渲染层可校验世代与版本。借用的句柄已失效时**不画**（跳过，
+ *       不是错误）。
  */
 XgStatus XgIImage_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user);
 

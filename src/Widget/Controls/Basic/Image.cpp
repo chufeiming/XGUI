@@ -7,9 +7,15 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **图像源是"借用的解码产物"**：冻结头收 `const XgImageData*`（arena-scoped）
- *      ⇒ 控件**不取得所有权、不复制像素**，只存一个指针；宿主须在控件可见期间
- *      保活其 Arena。传 NULL 表示无图像。
+ *      **图像源是"借用的句柄"**（rev4 订正）：冻结头收 `XgImage` 句柄 ⇒ 控件
+ *      **不取得所有权、不复制像素**，只存一个句柄值；宿主须在控件可见期间保活
+ *      该图像句柄。传 `XG_HANDLE_NULL` 表示无图像。
+ *
+ *      **为什么是句柄而不是像素指针**（负责人 rev4 订正的来龙去脉）：绘制管线的
+ *      资源引用是**句柄 + 版本**（`XgPaintRef`：handle + version + kind，重放时
+ *      逐个校验世代与版本）⇒ 控件若只持有 `const XgImageData*`，**发不出可被
+ *      渲染层解析的 DRAW_IMAGE 命令**，像素永远落不了地。缺的是**生产者**，不是
+ *      接口该降级——故本控件改为持有句柄，句柄的生产者由 L2 负责。
  *
  *      **四种缩放模式落在"目标矩形"上**：等比适配（FIT）留边、等比铺满（FILL）
  *      裁边，二者都保持宽高比但裁剪策略相反；拉伸（STRETCH）放弃宽高比会失真；
@@ -30,12 +36,17 @@
  *          XgImageWidget_SetScaleMode、XgImageWidget_AskScaleMode、
  *          XgImageWidget_SetAltText、XgImageWidget_AskAltText、
  *          XgIImage_DefaultPaint、XgIImage_ResetRegistry、XgIImage_HitTest
- *  不变量: 图像源至多一个且恒为借用；替代文本恒为 NUL 结尾的 UTF-8；
- *          缩放模式恒为 NONE/FIT/FILL/STRETCH 之一；控件**不接收指针事件**
+ *  不变量: 图像源至多一个且恒为借用（句柄值，宿主保活）；替代文本恒为 NUL
+ *          结尾的 UTF-8；缩放模式恒为 NONE/FIT/FILL/STRETCH 之一；控件**不接收
+ *          指针事件**
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：图像控件真实实现）
+ *      2026-10-21  rev2  图像源改回 `XgImage` 句柄（配合负责人 rev4 订正）：
+ *                    状态字段由像素指针改为句柄值；默认绘制把句柄与版本填进
+ *                    `XgPaintCmdDrawImage.ref`（此前留空 ⇒ 渲染层无法解析，
+ *                    像素永远落不了地）
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ImageImpl.h"
 
@@ -71,7 +82,7 @@ constexpr XgImageScaleMode kDefaultScaleMode = XG_IMAGE_SCALE_NONE;
 /// 图像控件状态（每个控件一份；由其亲和线程独占访问）。
 struct ImageState {
     XgWidget          widget = XG_HANDLE_NULL;              ///< 控件句柄
-    const XgImageData* image = nullptr;                     ///< 图像源（**借用**；不复制像素）
+    XgImage           image = XG_HANDLE_NULL;               ///< 图像句柄（**借用**；不取得所有权）
     XgImageScaleMode  mode = kDefaultScaleMode;             ///< 缩放模式
     char*             alt = nullptr;                        ///< 替代文本副本（XgMem_Alloc；NUL 结尾）
     int32_t           altLen = 0;                           ///< 替代文本字节数（不含结尾 NUL）
@@ -277,29 +288,45 @@ extern "C" {
 
 /* ── 冻结的六个公开导出 ───────────────────────────────────────────────── */
 
-XgStatus XgImageWidget_SetImage(XgImageWidget widget, const XgImageData* image) {
+XgStatus XgImageWidget_SetImage(XgImageWidget widget, XgImage image) {
     ImageState* state = nullptr;
     XgStatus st = acquireWithSemantics(widget, &state);
     if (st != XG_OK) {
         return st;
     }
-    /* 借用：只存指针，不复制像素，也不取得所有权。 */
+    if (XgHandle_IsNull(image)) {
+        /* 无图像：清空图像源（合法，不是错误）。 */
+        state->image = XG_HANDLE_NULL;
+        (void)XgWidget_QueueRepaint(widget);
+        return XG_OK;
+    }
+    /* 借用：只存句柄值，不取得所有权、不复制像素。但**必须确认句柄是活的**——
+     * 否则控件会拿着一枚解析不了的句柄去发绘制命令（渲染层解析失败，命令被
+     * 跳过）。生产者的错误码原样上抛（悬空 ⇒ XG_STALE_HANDLE、跨线程 ⇒
+     * XG_WRONG_THREAD），且**状态不变**（原来的图像源仍在）。 */
+    const XgImageData* data = nullptr;
+    st = XgImage_AskData(image, &data, nullptr);
+    if (st != XG_OK) {
+        return st;
+    }
     state->image = image;
     (void)XgWidget_QueueRepaint(widget);
     return XG_OK;
 }
 
-XgStatus XgImageWidget_AskImage(XgImageWidget widget, const XgImageData** out) {
+XgStatus XgImageWidget_AskImage(XgImageWidget widget, XgImage* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    *out = XG_HANDLE_NULL;
     ImageState* state = nullptr;
     XgStatus st = lookupImage(widget, &state);
     if (st != XG_OK) {
         return st;
     }
-    *out = (state != nullptr) ? state->image : nullptr;
+    if (state != nullptr) {
+        *out = state->image;
+    }
     return XG_OK;
 }
 
@@ -409,7 +436,7 @@ XgStatus XgIImage_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     /* 默认可访问角色：**首次交互**时登记（`acquireWithSemantics`），绘制时再兜底
      * 登记一次（幂等）——宿主若从未配置过本控件，绘制是它唯一被引擎看见的时刻。 */
     ensureSemantics(w);
-    if (state == nullptr || state->image == nullptr) {
+    if (state == nullptr || XgHandle_IsNull(state->image)) {
         return XG_OK;  /* 无图像源：没有可提交的内容（不是错误，也不是空壳） */
     }
     if (ctx->cmdSink == nullptr) {
@@ -421,9 +448,17 @@ XgStatus XgIImage_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
         return XG_OK;  /* 未完成布局：没有可画的矩形 */
     }
 
+    /* 借用的图像句柄：解析出像素数据与**版本号**（版本号供渲染层校验"内容已变、
+     * 需重建"）。句柄已失效（宿主销毁了它）⇒ 跳过绘制（不是错误）。 */
+    const XgImageData* data = nullptr;
+    uint32_t version = 0u;
+    st = XgImage_AskData(state->image, &data, &version);
+    if (st != XG_OK || data == nullptr) {
+        return XG_OK;
+    }
     /* 图像的**元信息**决定目标矩形的计算基准（原始像素尺寸）。 */
     XgImageInfo info;
-    st = XgImage_AskInfo(state->image, &info);
+    st = XgImage_AskInfo(data, &info);
     if (st != XG_OK) {
         return XG_OK;  /* 图像不可用：跳过绘制（不是错误） */
     }
@@ -434,7 +469,7 @@ XgStatus XgIImage_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     const uint8_t* pixels = nullptr;
     int32_t stride = 0;
     XgTextureFormat format = XG_TEXFMT_RGBA8;
-    st = XgImage_AskPixels(state->image, &pixels, &stride, &format);
+    st = XgImage_AskPixels(data, &pixels, &stride, &format);
     if (st != XG_OK || pixels == nullptr) {
         return XG_OK;
     }
@@ -450,11 +485,11 @@ XgStatus XgIImage_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     XgPaintCmd cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.type = XG_PAINT_CMD_DRAW_IMAGE;
-    /* ⚠ **资源句柄暂无生产者**：`XgImage` 句柄全仓没有产出者（冻结头已登记该
-     *   缺口）⇒ 此处只能留空。几何（目标矩形）是对的，像素落地待渲染层补句柄
-     *   解析（已作为契约缺口上报给主智能体）。 */
-    cmd.payload.drawImage.ref.handle = XG_HANDLE_NULL;
-    cmd.payload.drawImage.ref.version = 0u;
+    /* **资源引用 = 句柄 + 版本 + 种类**（`XgPaintRef`）：渲染层据此校验世代与
+     * 版本 ⇒ 句柄必须是**真的**（rev4 订正前此处留空，命令无法被解析，
+     * 像素永远落不了地）。 */
+    cmd.payload.drawImage.ref.handle = state->image;
+    cmd.payload.drawImage.ref.version = version;
     cmd.payload.drawImage.ref.kind = XG_RESOURCE_IMAGE;
     cmd.payload.drawImage.dst = toDeviceRect(dest, ctx->scale);
     cmd.payload.drawImage.src = XgRectI_Make(0, 0, static_cast<int32_t>(info.width),
