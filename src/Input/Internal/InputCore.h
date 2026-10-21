@@ -207,8 +207,8 @@ struct InputState {
 
     /* 事件池（节点） */
     std::vector<XgEventNode*> poolFree;   ///< 空闲节点
-    int64_t poolBytes = 0;                 ///< 池占用字节
-    int64_t poolCapacity = kDefaultPoolBytes;  ///< 池容量上限（字节）
+    int64_t poolBytes = 0;                 ///< 池占用字节（节点部分）
+    int64_t poolCapacity = kDefaultPoolBytes;  ///< **共享预算**（节点 + 侧表）
     int64_t allocCount = 0;                ///< 累计分配次数
     int64_t freeCount = 0;                 ///< 累计回收次数
     int64_t liveEvents = 0;                ///< 在用节点数

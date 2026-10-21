@@ -242,6 +242,7 @@ XgStatus XgIme_Commit(XgImeContext ctx, const char* text, int32_t len) {
         len = static_cast<int32_t>(strlen(text));
     }
     XgHandle focus = XG_HANDLE_NULL;
+    XgImeState before = XG_IME_IDLE;
     {
         InputState& st = xgui::input::inputState();
         std::lock_guard<std::mutex> lock(st.mutex);
@@ -254,6 +255,7 @@ XgStatus XgIme_Commit(XgImeContext ctx, const char* text, int32_t len) {
         if (focus == XG_HANDLE_NULL) {
             return XG_INPUT_IME_REJECTED;  /* 无投递路径 ⇒ 拒绝，不静默丢文本 */
         }
+        before = session->state;
         if (session->state == XG_IME_COMPOSING) {
             session->state = XG_IME_COMMITTING;
         }
@@ -268,6 +270,13 @@ XgStatus XgIme_Commit(XgImeContext ctx, const char* text, int32_t len) {
     const XgStatus posted = xgui::input::postEvent(focus, &ev, XG_POST_DEFAULT);
     if (posted != XG_OK) {
         xgui::input::releaseSidecar(&ev);
+        /* 投递失败 ⇒ 回滚状态（不留在"即将提交"的半截态） */
+        InputState& st = xgui::input::inputState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        ImeSession* session = findSession(st, ctx);
+        if (session != nullptr) {
+            session->state = before;
+        }
         return posted;
     }
     {

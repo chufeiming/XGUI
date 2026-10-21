@@ -860,6 +860,8 @@ void noteDeviceEvent(const XgEvent& ev) {
                         /* 限额闸门：超限的触点被丢弃并计数（可观测） */
                         st.touch.dropped += 1;
                         st.stats.rejectedCount += 1;
+                        XgDiag_Emit(XG_DIAG_WARN, XG_INPUT_TOUCH_LIMIT,
+                                    "touch point limit exceeded", __FILE__, __LINE__);
                     }
                 }
             }
