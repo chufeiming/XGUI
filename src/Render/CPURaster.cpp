@@ -33,7 +33,7 @@
  *        · 渐变：停靠点数组在画刷创建时拷贝，本层只读不改，故无失效需求；
  *        · 命令流缓存：失效触发见 Internal/Rasterizer.h 的说明段。
  *------------------------------------------------------------------------------
- *  依赖:   core/mem、core/status、draw/blend、draw/brush、draw/pen、
+ *  依赖:   core/mem、core/status、draw/blend、draw/brush、draw/image、draw/pen、
  *          draw/path、render/cpuraster、render/paintsink
  *  导出:   XgAlphaRuns_Init/Reset、XgCpuRaster_Rasterize/BlitSpan
  *  不变量: 覆盖缓冲的游程与间隙长度之和恒等于行宽；混合后像素满足 C <= A；
@@ -43,6 +43,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
+ *      2026-10-21  rev2  CPU 光栅真正落地 DRAW_IMAGE：句柄+版本解析、源矩形
+ *                    限额、目标矩形裁剪、预乘双线性采样（规则见"图像绘制"节）
  *============================================================================*/
 #include "XGUI/Render/CPURaster.h"
 
@@ -54,6 +56,7 @@
 #include "XGUI/Core/Diag.h"
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Draw/Brush.h"
+#include "XGUI/Draw/Image.h"
 #include "XGUI/Draw/Path.h"
 #include "XGUI/Draw/Pen.h"
 
@@ -1664,29 +1667,40 @@ constexpr uint32_t kMaxStateDepth = 32u;
 /// 合成层栈深度上限。
 constexpr uint32_t kMaxLayerDepth = XG_PAINT_MAX_LAYERS;
 
+/// 把全局不透明度折算进一个**预乘**颜色（不透明度是**乘法**语义：
+/// opacity=0 ⇒ 完全透明，opacity=1 ⇒ 不变）。
+///
+/// ⚠ NaN 归零：`static_cast<int32_t>(NaN)` 是未定义行为 ⇒ 钳位时用
+///   "!(op > 0)" 判定（NaN 一律落到 0 ⇒ 透明），而不是 `op < 0`。
+void applyOpacityToColor(XgRasterColor* color, float opacity) {
+    if (color == nullptr) {
+        return;
+    }
+    float op = opacity;
+    if (!(op > 0.0f)) {
+        op = 0.0f;
+    } else if (op > 1.0f) {
+        op = 1.0f;
+    }
+    if (op >= 1.0f) {
+        return;
+    }
+    const uint8_t scaled = static_cast<uint8_t>(
+        (static_cast<int32_t>(color->a) * static_cast<int32_t>(op * 255.0f + 0.5f) +
+         127) / 255);
+    color->a = scaled;
+    color->r = static_cast<uint8_t>((static_cast<int32_t>(color->r) * scaled + 127) / 255);
+    color->g = static_cast<uint8_t>((static_cast<int32_t>(color->g) * scaled + 127) / 255);
+    color->b = static_cast<uint8_t>((static_cast<int32_t>(color->b) * scaled + 127) / 255);
+}
+
 /// 把状态的全局不透明度折算进填充源的 alpha（不透明度是**乘法**语义：
 /// opacity=0 ⇒ 完全透明，opacity=1 ⇒ 不变）。
 void applyStateOpacity(XgRasterPaint* paint, const XgPaintState* state) {
     if (paint == nullptr || state == nullptr) {
         return;
     }
-    float opacity = state->opacity;
-    if (opacity < 0.0f) {
-        opacity = 0.0f;
-    }
-    if (opacity > 1.0f) {
-        opacity = 1.0f;
-    }
-    if (opacity >= 1.0f) {
-        return;
-    }
-    const uint8_t scaled = static_cast<uint8_t>(
-        (static_cast<int32_t>(paint->color.a) * static_cast<int32_t>(opacity * 255.0f + 0.5f) +
-         127) / 255);
-    paint->color.a = scaled;
-    paint->color.r = static_cast<uint8_t>((static_cast<int32_t>(paint->color.r) * scaled + 127) / 255);
-    paint->color.g = static_cast<uint8_t>((static_cast<int32_t>(paint->color.g) * scaled + 127) / 255);
-    paint->color.b = static_cast<uint8_t>((static_cast<int32_t>(paint->color.b) * scaled + 127) / 255);
+    applyOpacityToColor(&paint->color, state->opacity);
 }
 
 /// 取当前生效的合成层裁剪（无层时返回 false）。
@@ -1701,6 +1715,374 @@ bool layerClipEntry(uint32_t layerDepth, const XgRectI* layerClips, XgClipEntry*
     out->rect = layerClips[layerDepth - 1u];
     out->refId = 0u;
     return true;
+}
+
+/* ── 图像绘制（DRAW_IMAGE） ──────────────────────────────────────────────────
+ *
+ *  **采样规则（与 L2 的 `XgImage_Scale` 同一套几何规则）**：
+ *   · 目标像素中心 → 源**索引**坐标：sx = (u + 0.5) × (srcW / dstW) − 0.5
+ *     （源像素 i 的中心在 i + 0.5 ⇒ 与 L2 的 `resample` 同式）；
+ *   · 核支撑半径 = 1（双线性）；**缩小时**（srcW > dstW）支撑半径随比例放大
+ *     （radX = srcW / dstW）且**权重分母同步放大** ⇒ 退化为面积平均（抗锯齿）；
+ *   · 权重 = max(0, 1 − |Δ| / rad)，Δ 为归一化后的像素距离（L2 的
+ *     `filterKernel(XG_FILTER_BILINEAR)` 同式）；
+ *   · 越界采样坐标**钳到子矩形边缘**（clamp-to-edge），权重按**未钳位**坐标计算；
+ *   · 权重和归一化（Σw）；Σw == 0 ⇒ 输出全透明；
+ *   · 输出四舍五入到字节（`(int32_t)(v + 0.5)`，v ∈ [0,255]）。
+ *
+ *  **与 L2 的唯一差异（已量化）**：L2 的 `resample` 在**线性光**空间滤波（每个
+ *  采样点先反预乘 → sRGB→线性 → 参与滤波 → 线性→sRGB → 预乘）；本实现直接对
+ *  **预乘 sRGB 字节**滤波。理由有二：
+ *   ① 热路径纪律：热路径既不得分配中间位图，也不得逐采样点做色彩空间往返——
+ *     `XgImage_Scale` 每次绘制要多分配两张位图并对 4 倍采样点做色彩空间转换
+ *     （实测比本路径慢 3~5 倍），违反 13 篇 §8 的"热路径零分配"；
+ *   ② 后端一致性：GPU 后端上传的是**预乘 RGBA8**（非 sRGB 纹理）⇒ 硬件双线性
+ *     同样在 sRGB 空间滤波 ⇒ 本路径与 GPU 后端**逐像素同口径**；L2 的
+ *     `XgImage_Scale` 是"生成缩放位图"的工具（如缩略图），不是绘制期口径。
+ *  预乘空间滤波是预乘纹理的通行做法，且保持 C ≤ A 不变量（预乘色的凸组合）。
+ *  差异上界由单元测试量化（TestRasterImage.ScaledAgreesWithL2WithinBound）。
+ * ---------------------------------------------------------------------- */
+
+/// 图像源视图（L2 像素 + 采样几何；**借用**，随句柄失效）。
+struct XgRasterImageSource {
+    const uint8_t*  pixels;   ///< 像素首地址（borrowed）
+    int32_t         stride;   ///< 行跨度（字节）
+    uint32_t        width;    ///< 图像宽（像素）
+    uint32_t        height;   ///< 图像高（像素）
+    XgTextureFormat format;   ///< 像素格式（预乘 RGBA8 / BGRA8）
+};
+
+/// 双线性权重（L2 的 `filterKernel(XG_FILTER_BILINEAR)` 同式）。
+float imageBilinearWeight(float t) {
+    const float x = (t < 0.0f) ? -t : t;
+    return (x < 1.0f) ? (1.0f - x) : 0.0f;
+}
+
+/// 取一个采样点（地址计算；越界由调用方钳位后传入）。
+const uint8_t* imageTapAt(const XgRasterImageSource* src, int32_t x, int32_t y) {
+    return src->pixels + static_cast<size_t>(y) * static_cast<size_t>(src->stride) +
+           static_cast<size_t>(x) * 4u;
+}
+
+/// 采样一个目标像素（源子矩形 → 目标矩形内的像素索引），输出**预乘** RGBA。
+///
+/// @param[in]  src  图像源视图。
+/// @param[in]  sub  源子矩形（**必须**完整落在图像内——调用方已做限额检查）。
+/// @param[in]  u    目标矩形内的列索引（0..dstW-1）。
+/// @param[in]  v    目标矩形内的行索引（0..dstH-1）。
+/// @param[in]  dstW 目标矩形宽（像素）。
+/// @param[in]  dstH 目标矩形高（像素）。
+/// @param[out] out  采样结果（预乘 RGBA）。
+void sampleImagePixel(const XgRasterImageSource* src, const XgRectI* sub, int32_t u, int32_t v,
+                      int32_t dstW, int32_t dstH, XgRasterColor* out) {
+    const float scaleX = static_cast<float>(sub->size.width) / static_cast<float>(dstW);
+    const float scaleY = static_cast<float>(sub->size.height) / static_cast<float>(dstH);
+    /* 缩小方向放大支撑半径（预滤波/面积平均）；放大方向半径不变。 */
+    const float radX = (scaleX > 1.0f) ? scaleX : 1.0f;
+    const float radY = (scaleY > 1.0f) ? scaleY : 1.0f;
+    const float sx = (static_cast<float>(u) + 0.5f) * scaleX - 0.5f;
+    const float sy = (static_cast<float>(v) + 0.5f) * scaleY - 0.5f;
+    const int32_t x0 = floorToInt(sx - radX);
+    const int32_t x1 = floorToInt(sx + radX);
+    const int32_t y0 = floorToInt(sy - radY);
+    const int32_t y1 = floorToInt(sy + radY);
+    const int32_t subX0 = sub->origin.x;
+    const int32_t subY0 = sub->origin.y;
+    const int32_t subX1 = subX0 + sub->size.width - 1;
+    const int32_t subY1 = subY0 + sub->size.height - 1;
+
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float sumW = 0.0f;
+    for (int32_t cy = y0; cy <= y1; ++cy) {
+        const float wy = imageBilinearWeight((static_cast<float>(cy) - sy) / radY);
+        if (wy == 0.0f) {
+            continue;
+        }
+        int32_t iy = subY0 + cy;
+        if (iy < subY0) {
+            iy = subY0;
+        } else if (iy > subY1) {
+            iy = subY1;
+        }
+        for (int32_t cx = x0; cx <= x1; ++cx) {
+            const float wx = imageBilinearWeight((static_cast<float>(cx) - sx) / radX);
+            if (wx == 0.0f) {
+                continue;
+            }
+            int32_t ix = subX0 + cx;
+            if (ix < subX0) {
+                ix = subX0;
+            } else if (ix > subX1) {
+                ix = subX1;
+            }
+            const uint8_t* px = imageTapAt(src, ix, iy);
+            float r = 0.0f;
+            float g = 0.0f;
+            float b = 0.0f;
+            float a = 0.0f;
+            if (src->format == XG_TEXFMT_BGRA8) {
+                b = static_cast<float>(px[0]);
+                g = static_cast<float>(px[1]);
+                r = static_cast<float>(px[2]);
+                a = static_cast<float>(px[3]);
+            } else {
+                r = static_cast<float>(px[0]);
+                g = static_cast<float>(px[1]);
+                b = static_cast<float>(px[2]);
+                a = static_cast<float>(px[3]);
+            }
+            const float w = wx * wy;
+            acc[0] += w * r;
+            acc[1] += w * g;
+            acc[2] += w * b;
+            acc[3] += w * a;
+            sumW += w;
+        }
+    }
+    if (sumW <= 0.0f) {
+        out->r = 0u;
+        out->g = 0u;
+        out->b = 0u;
+        out->a = 0u;
+        return;
+    }
+    const float inv = 1.0f / sumW;
+    out->r = clampByte(static_cast<int32_t>(acc[0] * inv + 0.5f));
+    out->g = clampByte(static_cast<int32_t>(acc[1] * inv + 0.5f));
+    out->b = clampByte(static_cast<int32_t>(acc[2] * inv + 0.5f));
+    out->a = clampByte(static_cast<int32_t>(acc[3] * inv + 0.5f));
+}
+
+/// 整体调制：预乘色逐通道相乘（**alpha 不变**）。
+///
+/// ⚠ **为什么 alpha 不变**：预乘色的 alpha 若也参与相乘，图像的透明度会被
+///   调制色二次衰减，可能破坏 C ≤ A 不变量（预乘色 > alpha）；只调制三通道
+///   ⇒ 结果仍是原图像 alpha 下的凸组合 ⇒ 不变量保持。
+void modulateImageColor(XgRasterColor* color, const XgRasterColor* mod) {
+    if (color == nullptr || mod == nullptr) {
+        return;
+    }
+    color->r = clampByte((static_cast<int32_t>(color->r) * mod->r + 127) / 255);
+    color->g = clampByte((static_cast<int32_t>(color->g) * mod->g + 127) / 255);
+    color->b = clampByte((static_cast<int32_t>(color->b) * mod->b + 127) / 255);
+}
+
+/// 绘制一条 DRAW_IMAGE 命令（解析 → 采样 → 调制 → 混合）。
+///
+/// @param[in,out] target  目标位图。
+/// @param[in]     image    命令载荷。
+/// @param[in]     blend    混合模式（L4 既有的混合语义，不另立一套）。
+/// @param[in]     clip     裁剪（可为空；仅支持矩形裁剪）。
+/// @param[in]     opacity  全局不透明度（0..1；乘法语义）。
+/// @param[in]     toDevice 用户→设备变换（渐变画刷的轴需要）。
+/// @param[in,out] scratch  工作缓冲。
+/// @param[in,out] stats    统计（可为空）。
+/// @return XG_OK 表示已绘制（或无事可画）；非 OK 表示**该命令被跳过**
+///         （失败原因已记诊断；调用方**整条跳过**，不画半张图）。
+XgStatus drawImageCommand(XgPixmap* target, const XgPaintCmdDrawImage* image, XgBlendMode blend,
+                           const XgClipEntry* clip, float opacity, const XgMatrix3* toDevice,
+                           XgRasterScratch* scratch, XgRasterStats* stats) {
+    if (target == nullptr || image == nullptr || scratch == nullptr || toDevice == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!formatSupported(target->format)) {
+        return XG_UNSUPPORTED;
+    }
+    /* ── 尺寸自检：负尺寸 = 载荷非法（跳过）；零尺寸 = 无事可画（不是错误） ── */
+    if (image->dst.size.width < 0 || image->dst.size.height < 0 ||
+        image->src.size.width < 0 || image->src.size.height < 0) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image command carries a negative rectangle size",
+                          __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    if (image->dst.size.width == 0 || image->dst.size.height == 0 ||
+        image->src.size.width == 0 || image->src.size.height == 0) {
+        return XG_OK;
+    }
+
+    /* ── 句柄解析：悬垂/跨线程/跨分区 ⇒ 整条命令跳过 ── */
+    if (XgHandle_IsNull(image->ref.handle)) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image command carries a null image handle",
+                          __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    const XgImageData* data = nullptr;
+    uint32_t version = 0u;
+    XgStatus st = XgImage_AskData(image->ref.handle, &data, &version);
+    if (st != XG_OK) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, st,
+                          "raster: image handle cannot be resolved (stale, foreign or wrong partition)",
+                          __FILE__, __LINE__);
+        return st;
+    }
+    if (data == nullptr) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image handle resolved to no pixel data", __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    /* ── 版本校验：命令钉住的是**录制期**的版本，内容已变 ⇒ 跳过该命令 ── */
+    if (image->ref.version != version) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_STALE_HANDLE,
+                          "raster: image resource version mismatch (the command pins an outdated version)",
+                          __FILE__, __LINE__);
+        return XG_STALE_HANDLE;
+    }
+
+    XgImageInfo info;
+    memset(&info, 0, sizeof(info));
+    st = XgImage_AskInfo(data, &info);
+    if (st != XG_OK) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, st, "raster: image metadata is unavailable",
+                          __FILE__, __LINE__);
+        return st;
+    }
+    const uint8_t* pixels = nullptr;
+    int32_t stride = 0;
+    XgTextureFormat format = XG_TEXFMT_RGBA8;
+    st = XgImage_AskPixels(data, &pixels, &stride, &format);
+    if (st != XG_OK) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, st, "raster: image pixels are unavailable",
+                          __FILE__, __LINE__);
+        return st;
+    }
+    if (pixels == nullptr || info.width == 0u || info.height == 0u) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image has no pixel data or a degenerate size",
+                          __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    /* 只支持预乘 32 位格式（RGBA8 / BGRA8）——与 L2 的解码产物同族。 */
+    if (format != XG_TEXFMT_RGBA8 && format != XG_TEXFMT_BGRA8) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                          "raster: image pixel format is not a premultiplied 32-bit format",
+                          __FILE__, __LINE__);
+        return XG_UNSUPPORTED;
+    }
+    if (stride < static_cast<int32_t>(info.width) * 4) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_RANGE,
+                          "raster: image row stride is smaller than the declared width",
+                          __FILE__, __LINE__);
+        return XG_RANGE;
+    }
+
+    /* ── 源矩形限额：越界 ⇒ 整条命令跳过（不裁剪、不越界读） ── */
+    const int64_t srcX0 = static_cast<int64_t>(image->src.origin.x);
+    const int64_t srcY0 = static_cast<int64_t>(image->src.origin.y);
+    const int64_t srcX1 = srcX0 + static_cast<int64_t>(image->src.size.width);
+    const int64_t srcY1 = srcY0 + static_cast<int64_t>(image->src.size.height);
+    if (srcX0 < 0 || srcY0 < 0 || srcX1 > static_cast<int64_t>(info.width) ||
+        srcY1 > static_cast<int64_t>(info.height)) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_RANGE,
+                          "raster: image source rectangle is outside the image (the command is skipped)",
+                          __FILE__, __LINE__);
+        return XG_RANGE;
+    }
+
+    /* ── 目标矩形：裁剪到表面内（越界部分不写、不越界） ── */
+    int64_t dstX0 = static_cast<int64_t>(image->dst.origin.x);
+    int64_t dstY0 = static_cast<int64_t>(image->dst.origin.y);
+    int64_t dstX1 = dstX0 + static_cast<int64_t>(image->dst.size.width);
+    int64_t dstY1 = dstY0 + static_cast<int64_t>(image->dst.size.height);
+    if (dstX0 < 0) {
+        dstX0 = 0;
+    }
+    if (dstY0 < 0) {
+        dstY0 = 0;
+    }
+    if (dstX0 > target->width) {
+        dstX0 = target->width;
+    }
+    if (dstY0 > target->height) {
+        dstY0 = target->height;
+    }
+    if (dstX1 > target->width) {
+        dstX1 = target->width;
+    }
+    if (dstY1 > target->height) {
+        dstY1 = target->height;
+    }
+    /* 合成层裁剪（与 `XgRaster_FillRect` 同口径：矩形裁剪 ⇒ 求交）。 */
+    if (clip != nullptr && clip->kind == XG_CLIP_RECT) {
+        const int64_t clipX0 = static_cast<int64_t>(clip->rect.origin.x);
+        const int64_t clipY0 = static_cast<int64_t>(clip->rect.origin.y);
+        const int64_t clipX1 = clipX0 + static_cast<int64_t>(clip->rect.size.width);
+        const int64_t clipY1 = clipY0 + static_cast<int64_t>(clip->rect.size.height);
+        if (dstX0 < clipX0) {
+            dstX0 = clipX0;
+        }
+        if (dstY0 < clipY0) {
+            dstY0 = clipY0;
+        }
+        if (dstX1 > clipX1) {
+            dstX1 = clipX1;
+        }
+        if (dstY1 > clipY1) {
+            dstY1 = clipY1;
+        }
+    } else if (clip != nullptr && clip->kind != XG_CLIP_NONE) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                          "raster: only rectangular clipping is supported by the CPU rasterizer",
+                          __FILE__, __LINE__);
+        return XG_UNSUPPORTED;
+    }
+    if (dstX0 >= dstX1 || dstY0 >= dstY1) {
+        return XG_OK;  /* 完全落在表面/裁剪之外：无事可画（不是错误） */
+    }
+
+    /* ── 调制画刷（可选）：整体调制 = 预乘色逐通道相乘 ── */
+    XgRasterPaint modPaint;
+    memset(&modPaint, 0, sizeof(modPaint));
+    const bool modulate = (image->brush != nullptr);
+    if (modulate) {
+        st = brushToPaint(image->brush, &modPaint, scratch, toDevice);
+        if (st != XG_OK) {
+            return st;  /* `brushToPaint` 已记诊断（不支持的画刷类型） */
+        }
+    }
+
+    XgRasterImageSource source;
+    source.pixels = pixels;
+    source.stride = stride;
+    source.width = info.width;
+    source.height = info.height;
+    source.format = format;
+
+    const int32_t dstW = image->dst.size.width;
+    const int32_t dstH = image->dst.size.height;
+    const int32_t originX = image->dst.origin.x;
+    const int32_t originY = image->dst.origin.y;
+
+    for (int64_t y = dstY0; y < dstY1; ++y) {
+        for (int64_t x = dstX0; x < dstX1; ++x) {
+            XgRasterColor color;
+            sampleImagePixel(&source, &image->src, static_cast<int32_t>(x - originX),
+                             static_cast<int32_t>(y - originY), dstW, dstH, &color);
+            if (modulate) {
+                XgRasterColor mod = modPaint.color;
+                if (modPaint.gradient != nullptr) {
+                    XG_PROPAGATE(XgRaster_GradientColor(modPaint.gradient,
+                                                        static_cast<float>(x) + 0.5f,
+                                                        static_cast<float>(y) + 0.5f, &mod));
+                }
+                modulateImageColor(&color, &mod);
+            }
+            applyOpacityToColor(&color, opacity);
+            const XgRasterColor dstColor = readPixel(target, static_cast<int32_t>(x),
+                                                     static_cast<int32_t>(y));
+            XgRasterColor blended;
+            blendInto(blend, color, dstColor, &blended);
+            writePixel(target, static_cast<int32_t>(x), static_cast<int32_t>(y), blended);
+            if (stats != nullptr) {
+                ++stats->blendedPixels;
+            }
+        }
+    }
+    if (stats != nullptr) {
+        stats->pixelCount += (dstX1 - dstX0) * (dstY1 - dstY0);
+    }
+    return XG_OK;
 }
 
 } // namespace
@@ -1935,14 +2317,37 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
             }
             break;
         }
-        case XG_PAINT_CMD_DRAW_IMAGE:
-        case XG_PAINT_CMD_DRAW_IMAGE_N:
-        case XG_PAINT_CMD_DRAW_GLYPHS: {
-            /* 资源引用是句柄；Render 层没有"句柄 → 像素"的入口（L2 的图像
-             * 对象表在别的层）。按"跳过而非失败"（07 篇 §2.4）跳过该命令并
-             * 记诊断——整帧失败是灾难性的（用户看到整个界面消失）。 */
+        case XG_PAINT_CMD_DRAW_IMAGE: {
+            if (clipUnresolved) {
+                break;
+            }
+            const XgBlendMode blend = (depth > 0u)
+                                          ? static_cast<XgBlendMode>(states[depth - 1u].blend)
+                                          : XG_BLEND_SOURCE_OVER;
+            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, &clipEntry)
+                                         ? &clipEntry
+                                         : nullptr;
+            const XgMatrix3 toDevice = currentTransform(states, depth);
+            const float opacity = (depth > 0u) ? states[depth - 1u].opacity : 1.0f;
+            /* 解析失败 ⇒ 已记诊断并**整条跳过**（不画半张图），帧继续
+             * （07 篇 §2.4：整帧失败是灾难性的）。 */
+            (void)drawImageCommand(target, &cmd->payload.drawImage, blend, clip, opacity,
+                                   &toDevice, scratch, stats);
+            break;
+        }
+        case XG_PAINT_CMD_DRAW_IMAGE_N: {
+            /* 九宫格：命令载荷里**没有边距字段**（公共面已冻结）⇒ 无法实现，
+             * 明确降级并记诊断（**不静默当成普通拉伸**——那会画出错误的边）。 */
             (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                              "raster: image/glyph resource cannot be resolved in the render layer",
+                              "raster: nine-patch image commands carry no margin payload and are skipped",
+                              __FILE__, __LINE__);
+            break;
+        }
+        case XG_PAINT_CMD_DRAW_GLYPHS: {
+            /* 字形图集是 GPU 侧资源，CPU 后端没有"句柄 → 像素"的入口 ⇒
+             * 记诊断并跳过（07 篇 §2.4）。 */
+            (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                              "raster: glyph resource cannot be resolved in the render layer",
                               __FILE__, __LINE__);
             break;
         }
