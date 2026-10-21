@@ -1524,8 +1524,12 @@ void compileNode(StyleEngine& eng, const CascadeSource* sources, int32_t sourceC
  * 增量失效
  * ------------------------------------------------------------------------ */
 /// 比对两张属性表，产出几何类/外观类差异标记。
+///
+/// @param[out] geom    true = 有几何类属性变化。
+/// @param[out] visual  true = 有外观类属性变化。
+/// @param[out] inherit true = 有**可继承属性**的有效值变化（⇒ 后代继承到的值变了）。
 void diffTables(const CompiledTable& oldTable, const CompiledTable& newTable, bool* geom,
-                bool* visual) {
+                bool* visual, bool* inherit) {
     int32_t i = 0;
     int32_t j = 0;
     while (i < oldTable.count || j < newTable.count) {
@@ -1563,6 +1567,10 @@ void diffTables(const CompiledTable& oldTable, const CompiledTable& newTable, bo
             } else {
                 *visual = true;
             }
+            if (isInheritableProp(prop)) {
+                /* 可继承属性的有效值变了 ⇒ 后代继承到的值也变了 */
+                *inherit = true;
+            }
         }
         if (removed) {
             i++;
@@ -1576,25 +1584,39 @@ void diffTables(const CompiledTable& oldTable, const CompiledTable& newTable, bo
 }
 
 /// 重编译一个绑定并比对差异（增量失效的核心动作）。
-void recompileBinding(StyleEngine& eng, int32_t index) {
+///
+/// @param[in,out] eng   引擎引用（调用方必须已持有引擎锁）。
+/// @param[in]     index 绑定下标。
+/// @param[in]     force true = **无视**"指纹一致则跳过"的短路。
+/// @param[out]    inheritChanged true = 本绑定的**可继承属性**有效值变了
+///                              （⇒ 后代继承到的值变了，后代必须跟着重编）。
+/// @return true 表示本次真的替换了编译产物（属性表变了）。
+/// @note **force 的必要性**：指纹只覆盖"自己的命中规则集 + 引用到的变量"，
+///   **不含祖先的规则集**；而可继承属性是沿祖先链烘焙进本控件的属性表的
+///   ⇒ 祖先的状态变化改写了继承值时，指纹**不会**变 ⇒ 靠指纹短路会漏失效。
+bool recompileBinding(StyleEngine& eng, int32_t index, bool force = false,
+                      bool* inheritChanged = nullptr) {
     StyleBinding& binding = bindingAt(eng, index);
     CascadeSource sources[kLevelCount];
     const int32_t sourceCount = chainSources(eng, sources, kLevelCount);
     CompiledTable fresh;
     compileNode(eng, sources, sourceCount, index, &fresh);
     const uint64_t ruleFingerprint = hashInputs(eng, fresh.matched, fresh.varUsed);
-    if (ruleFingerprint == binding.ruleFingerprint) {
+    if (!force && ruleFingerprint == binding.ruleFingerprint) {
         /* 命中规则集未变 ⇒ 属性表必不变（纯函数性质）⇒ 跳过重编译 */
         eng.stats.skippedCount++;
-        return;
+        if (inheritChanged != nullptr) {
+            *inheritChanged = false;
+        }
+        return false;
     }
     bool geom = false;
     bool visual = false;
-    diffTables(binding.compiled, fresh, &geom, &visual);
+    bool inherit = false;
+    diffTables(binding.compiled, fresh, &geom, &visual, &inherit);
     binding.compiled = std::move(fresh);
     binding.ruleFingerprint = ruleFingerprint;
     binding.valueFingerprint = hashTable(binding.compiled);
-    eng.stats.recompileCount++;
     if (geom) {
         binding.dirtyGeom = true;
         eng.stats.invalidGeomCount++;
@@ -1603,18 +1625,119 @@ void recompileBinding(StyleEngine& eng, int32_t index) {
         binding.dirtyVisual = true;
         eng.stats.invalidVisualCount++;
     }
+    if (force && !geom && !visual) {
+        /* 强制重算但属性表逐字段相同 ⇒ 与"跳过"同义（不计重编译） */
+        eng.stats.skippedCount++;
+        if (inheritChanged != nullptr) {
+            *inheritChanged = false;
+        }
+        return false;
+    }
+    eng.stats.recompileCount++;
+    if (inheritChanged != nullptr) {
+        *inheritChanged = inherit;
+    }
+    return true;
 }
 
-/// 交互状态版本失效检查（**骨架期**：版本比对尚未接线，恒返回"无变化"）。
+/* ───────────────────────────────────────────────────────────────────────────
+ * 交互状态版本失效（A-048：兄弟模块失效通知协议）
+ * ------------------------------------------------------------------------
+ *
+ *  **为什么是"版本号"而不是"回调"**：交互状态写入发生在**持交互注册表锁**的
+ *  原语 `applyBit()` 里；若在那里回调样式引擎，就形成「交互锁 → 样式锁」，
+ *  而样式编译路径要**回访交互**（读状态掩码）⇒ 形成「样式锁 → 交互锁」
+ *  ⇒ **锁序反转 ⇒ 死锁**。跨模块的失效通知不是"顺手加一行回调"。
+ *
+ *  **采用的协议（零回调 ⇒ 零锁序环）**：
+ *      ① 交互层：状态位**真的**变了 ⇒ 该控件的状态版本号 +1（`applyBit` 内，
+ *         已在锁内 ⇒ 原子）；
+ *      ② 样式层：绑定记下"编译时看到的版本号"；
+ *      ③ 样式层读编译产物时：当前版本 ≠ 编译时版本 ⇒ 该绑定作废 ⇒ 重编译。
+ *  ⇒ 锁序恒为「样式锁 → 交互锁」（**只读**），而**交互层从不取样式锁**
+ *    ⇒ 无环。
+ * ------------------------------------------------------------------------ */
+
+/// 刷新一个绑定的交互状态快照（校版本号 ⇒ 刷新喂入的状态掩码）。
 ///
-/// @param[in] eng   引擎引用（调用方必须已持有引擎锁）。
-/// @param[in] index 绑定下标。
-/// @return true 表示该绑定（或其后代）因交互状态变化而被重编译。
-/// @note 锁序：样式锁 → 交互锁（**只读**）；交互层永不取样式锁 ⇒ 无环（A-048）。
+/// @param[in,out] eng   引擎引用（调用方必须已持有引擎锁）。
+/// @param[in]     index 绑定下标。
+/// @return true 表示该绑定的交互状态自上次编译以来**真的**变了。
+/// @note **锁序**：本函数取交互注册表锁（**只读**）⇒ 样式锁 → 交互锁；
+///       交互层**从不**取样式锁 ⇒ 无锁序环。
+bool refreshStateSnapshot(StyleEngine& eng, int32_t index) {
+    StyleBinding& binding = bindingAt(eng, index);
+    uint32_t version = 0u;
+    const uint32_t bits = xgui::widget::InteractionStateSnapshot(binding.widget, &version);
+    if (version == binding.stateVersion) {
+        return false;
+    }
+    binding.info.state = bits;
+    binding.stateVersion = version;
+    return true;
+}
+
+/// 收集一个绑定的子绑定下标（显式栈；禁递归 —— 树深由用户数据决定）。
+///
+/// @param[in]     eng   引擎引用（调用方必须已持有引擎锁）。
+/// @param[in]     index 绑定下标。
+/// @param[out]    out   子绑定下标序列（追加）。
+void collectChildren(StyleEngine& eng, int32_t index, std::vector<int32_t>* out) {
+    int32_t child = bindingAt(eng, index).firstChild;
+    while (child >= 0) {
+        out->push_back(child);
+        child = bindingAt(eng, child).nextSibling;
+    }
+}
+
+/// 交互状态版本失效检查：版本变了 ⇒ 刷新状态快照 ⇒ 该绑定作废 ⇒ 重编译。
+///
+/// @param[in,out] eng   引擎引用（调用方必须已持有引擎锁）。
+/// @param[in]     index 绑定下标。
+/// @return true 表示检测到交互状态变化并做了处理（可能重编译）。
+/// @note **后代传播**：可继承属性是沿祖先链**烘焙**进子控件属性表的 ⇒ 祖先的
+///       状态变化改写了继承值时，后代的属性表也过期了。但后代的指纹**不含**
+///       祖先的规则集 ⇒ 靠指纹短路会漏失效 ⇒ 必须**强制**重编。
 bool refreshStateLocked(StyleEngine& eng, int32_t index) {
-    (void)eng;
-    (void)index;
-    return false;
+    if (index < 0 || !bindingAt(eng, index).live) {
+        return false;
+    }
+    if (!refreshStateSnapshot(eng, index)) {
+        /* 版本未变 ⇒ 编译产物仍然新鲜 ⇒ **不重编**（失效判定不是恒真） */
+        return false;
+    }
+    /* 本节点：交互状态真变了 ⇒ 命中规则集可能变了 ⇒ 重编译 */
+    bool inheritChanged = false;
+    (void)recompileBinding(eng, index, false, &inheritChanged);
+    if (!inheritChanged) {
+        /* 本节点的可继承属性没变 ⇒ 后代继承到的值没变 ⇒ 后代不必重编 */
+        return true;
+    }
+    /* 后代：祖先的可继承值被改写 ⇒ 强制重编（显式栈遍历；禁递归） */
+    std::vector<int32_t> queue;
+    std::vector<uint8_t> inherited;
+    std::vector<int32_t> children;
+    collectChildren(eng, index, &children);
+    for (size_t c = 0; c < children.size(); ++c) {
+        queue.push_back(children[c]);
+        inherited.push_back(1u);
+    }
+    for (size_t i = 0; i < queue.size(); ++i) {
+        const int32_t node = queue[i];
+        bool nodeInheritChanged = false;
+        if (inherited[i] != 0u) {
+            /* 自己的交互状态也要先刷新（否则用旧掩码重算 ⇒ 值错） */
+            (void)refreshStateSnapshot(eng, node);
+            (void)recompileBinding(eng, node, true, &nodeInheritChanged);
+        }
+        std::vector<int32_t> kids;
+        collectChildren(eng, node, &kids);
+        for (size_t c = 0; c < kids.size(); ++c) {
+            queue.push_back(kids[c]);
+            inherited.push_back(nodeInheritChanged ? 1u : 0u);
+        }
+    }
+    return true;
 }
 
 /// 样式表替换后的增量失效：只有"命中了变化规则"或"新规则开始命中"的绑定被重编译。
@@ -1780,6 +1903,10 @@ XgStatus XgI_StyleBindWidget(XgHandle widget, const StyleWidgetInfo* info) {
     compileNode(eng, sources, sourceCount, index, &binding.compiled);
     binding.ruleFingerprint = hashInputs(eng, binding.compiled.matched, binding.compiled.varUsed);
     binding.valueFingerprint = hashTable(binding.compiled);
+    /* 记下"编译时看到的交互状态版本号"（A-048）：此后版本变了 ⇒ 产物过期 */
+    uint32_t version = 0u;
+    (void)xgui::widget::InteractionStateSnapshot(widget, &version);
+    binding.stateVersion = version;
     eng.stats.compileCount++;
     return XG_OK;
 }
@@ -1821,6 +1948,9 @@ XgStatus XgI_StyleAskDirty(XgHandle widget, uint32_t* flags) {
     if (index < 0) {
         return XG_NOT_FOUND;
     }
+    /* 问失效标记前先校交互状态版本：宿主轮询本接口来决定要不要重绘
+     * ⇒ 标记必须反映"交互状态变了 ⇒ 产物已作废重编"这一事实（A-048）。 */
+    (void)refreshStateLocked(eng, index);
     const StyleBinding& binding = bindingAt(eng, index);
     uint32_t result = 0u;
     if (binding.dirtyGeom) {
