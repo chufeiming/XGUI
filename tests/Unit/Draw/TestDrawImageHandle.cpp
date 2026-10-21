@@ -41,6 +41,7 @@
 #include <string.h>
 
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -274,6 +275,45 @@ XG_TEST(DrawImageHandle, HandleCarriesPartitionAndGeneration) {
     CHECK_EQ(XgImage_AskData(first, &got, nullptr), XG_STALE_HANDLE);
 
     CHECK_EQ(XgImage_Destroy(second), XG_OK);
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(DrawImageHandle, CreateStopsAtHandleTableQuota) {
+    XgArena* arena = nullptr;
+    XgImageData* data = nullptr;
+    CHECK(makeImage(&arena, &data));
+
+    const uint32_t base = XgI_DrawStore_Count();
+    std::vector<XgImage> handles;
+    XgStatus st = XG_OK;
+    for (uint32_t i = 0u; i < XG_DRAW_MAX_IMAGES + 8u; ++i) {
+        XgImage image = XG_HANDLE_NULL;
+        st = XgImage_Create(data, &image);
+        if (st != XG_OK) {
+            break;
+        }
+        handles.push_back(image);
+    }
+
+    /* 配额耗尽 ⇒ 响亮失败（XG_OOM），不是静默丢弃也不是伪成功 */
+    CHECK_EQ(st, XG_OOM);
+    CHECK_EQ(handles.size(), XG_DRAW_MAX_IMAGES - base);
+    CHECK_EQ(XgI_DrawStore_Count(), XG_DRAW_MAX_IMAGES);
+
+    /* 负例没有把出参写坏 */
+    XgImage sentinel = kSentinelImage;
+    CHECK_EQ(XgImage_Create(data, &sentinel), XG_OOM);
+    CHECK(sentinel == kSentinelImage);
+
+    uint32_t destroyed = 0u;
+    for (XgImage image : handles) {
+        if (XgImage_Destroy(image) == XG_OK) {
+            destroyed += 1u;
+        }
+    }
+    CHECK_EQ(destroyed, handles.size());
+    CHECK_EQ(XgI_DrawStore_Count(), base);
+
     XgArena_Destroy(arena);
 }
 
