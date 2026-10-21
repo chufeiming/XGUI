@@ -52,12 +52,21 @@ extern "C" {
 /// 区域设置对象句柄
 typedef XgHandle XgLocale;
 
-/// 文本方向 [STABLE]
-typedef enum XgTextDirection {
-    XG_DIRECTION_LTR      = 0,  ///< 从左到右
-    XG_DIRECTION_RTL      = 1,  ///< 从右到左
-    XG_DIRECTION_AUTO     = 2   ///< 由内容判定（按首强字符）
-} XgTextDirection;
+/// 文本方向（**本层的方向值**，非类型名）
+///
+/// ⚠ **为什么是常量而不是枚举**：L3 `Text/BiDi.h` 已定义 `XgTextDirection`
+///   （排版的**逻辑方向**正主，LTR/RTL 两值）。本层曾**同名**再定义一份
+///   （多一个 `AUTO`）⇒ **同时 include 两个头即硬编译错误**
+///   （`redeclaration of 'enum XgTextDirection'`，gcc 实测），
+///   且 21 篇明写"由 06 篇定义，本篇**只引用不重定义**"——本层破了自己的纪律。
+/// ⇒ **裁定**：**方向的类型正主唯一在 L3**；本层只提供**方向值常量**
+///   （值域比 L3 多一个 `AUTO`：由内容判定）⇒ 用常量而非枚举，
+///   既消除跨层同名，又不必反向依赖 L3 的头。
+/// @note 取值：`XG_DIRECTION_LTR` / `XG_DIRECTION_RTL` / `XG_DIRECTION_AUTO`。
+/// @see XgLocale_SetDirection()
+#define XG_DIRECTION_LTR  0  ///< 从左到右
+#define XG_DIRECTION_RTL  1  ///< 从右到左
+#define XG_DIRECTION_AUTO 2  ///< 由内容判定（按首强字符）
 
 /// 复数类别（对齐 CLDR 复数规则的关键类别）[STABLE]
 typedef enum XgPluralCategory {

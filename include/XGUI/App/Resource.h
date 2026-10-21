@@ -46,15 +46,21 @@ extern "C" {
 typedef XgHandle XgResourceBundle;
 
 /// 资源种类 [STABLE]
+///
+/// ⚠ **枚举成员名带层前缀**：L4 `Render/PaintCmd.h` 也有一个 `XG_RESOURCE_IMAGE`
+///   （命令引用的资源类别）⇒ **同名枚举成员跨层撞名 ⇒ 同时 include 即硬编译错误**
+///   （`redeclaration of enumerator`，gcc 实测）。
+///   ⇒ **裁定**：**改动 L9 侧**（本层尚无实现 ⇒ 零代价），保留 L4 的既有名字
+///   （它已实现且已冻结）。
 typedef enum XgResourceKind {
-    XG_RESOURCE_UNKNOWN  = 0,  ///< 未知种类
-    XG_RESOURCE_IMAGE    = 1,  ///< 图像
-    XG_RESOURCE_FONT     = 2,  ///< 字体
-    XG_RESOURCE_STYLE    = 3,  ///< 样式表
-    XG_RESOURCE_THEME    = 4,  ///< 主题包
-    XG_RESOURCE_LAYOUT   = 5,  ///< 布局预设
-    XG_RESOURCE_TEXT     = 6,  ///< 文本/翻译
-    XG_RESOURCE_RAW      = 7   ///< 原始字节
+    XG_RESOURCE_UNKNOWN    = 0,  ///< 未知种类
+    XG_RESOURCE_KIND_IMAGE = 1,  ///< 图像
+    XG_RESOURCE_FONT       = 2,  ///< 字体
+    XG_RESOURCE_STYLE      = 3,  ///< 样式表
+    XG_RESOURCE_THEME      = 4,  ///< 主题包
+    XG_RESOURCE_LAYOUT     = 5,  ///< 布局预设
+    XG_RESOURCE_TEXT       = 6,  ///< 文本/翻译
+    XG_RESOURCE_RAW        = 7   ///< 原始字节
 } XgResourceKind;
 
 /**
