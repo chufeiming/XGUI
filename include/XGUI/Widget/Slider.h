@@ -1,0 +1,111 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Slider.h
+ *  模块:   widget（L7 控件与样式） / slider（滑块：范围、步长、当前值与方向）
+ *  职责:   滑块控件的取值范围、步长、当前值、方向与拖动开关
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **滑块的值是连续量，故用 double 而不是整数**：进度条的值来自"已传输
+ *      字节数 / 总字节数"这类整数量（故 Progress 用 int64_t），而滑块的值
+ *      天然是连续量（音量 0.0–1.0、时间轴毫秒）。把连续量塞进整数会逼调用
+ *      方自行换算，换算比例一旦在两处不同就会出现"显示值与实际值差一档"。
+ *
+ *      **范围变化夹值、步长吸附、两者都不静默**：范围收窄时当前值被**夹**到
+ *      新范围内（与 Progress 同一口径：内核给出确定的当前状态，而不是让
+ *      上层面对一个越界的旧值）；但显式写入越界值则返回 `XG_RANGE`。
+ *
+ *      **"是否可拖动"是行为不是外观**：滑块可以只读展示（例如只显示当前值
+ *      的滑杆），此时仍可聚焦并用键盘调整，但指针拖动被关闭。禁用态则走
+ *      共享的 `XG_STATE_DISABLED` 语义位，本头不另开开关。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
+ *  导出:   XgSlider、XG_ROLE_SLIDER_DEFAULT、XgSlider_*
+ *  不变量: 范围最小值 <= 最大值；步长 >= 0；当前值恒落在 [min, max] 内
+ *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（L7 基础控件公共头：滑块值模型骨架）
+ *============================================================================*/
+#ifndef XGUI_WIDGET_SLIDER_H
+#define XGUI_WIDGET_SLIDER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+#include "XGUI/Widget/A11y.h"
+#include "XGUI/Widget/Widget.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 滑块控件句柄 [STABLE]
+///
+/// 与 `XgWidget` 同型：由 `XgWidget_Create(XG_WIDGET_KIND_SLIDER, parent, &w)`
+/// 创建后直接当作 `XgSlider` 使用。不另设一套创建路径。
+typedef XgHandle XgSlider;
+
+/// 滑块控件的默认可访问角色 [STABLE]
+#define XG_ROLE_SLIDER_DEFAULT XG_A11Y_ROLE_SLIDER
+
+/**
+ * @brief 设置取值范围。[STABLE]
+ * @param[in] slider 滑块控件句柄。
+ * @param[in] min    最小值。
+ * @param[in] max    最大值（>= min）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   slider 无效，或 max 小于 min。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 范围变化会把当前值**夹**到新范围内（不报错）。
+ * @see XgSlider_AskRange()
+ */
+XgStatus XgSlider_SetRange(XgSlider slider, double min, double max);
+
+/**
+ * @brief 查询取值范围。[STABLE]
+ * @param[in]  slider 滑块控件句柄。
+ * @param[out] outMin 最小值（失败时不写）。
+ * @param[out] outMax 最大值（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   slider 无效，或 outMin/outMax 至少一个为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgSlider_SetRange()
+ */
+XgStatus XgSlider_AskRange(XgSlider slider, double* outMin, double* outMax);
+
+/**
+ * @brief 设置当前值。[STABLE]
+ * @param[in] slider 滑块控件句柄。
+ * @param[in] value  当前值。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   slider 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_RANGE       值超出范围（**不静默截断**）。
+ * @see XgSlider_AskValue()
+ */
+XgStatus XgSlider_SetValue(XgSlider slider, double value);
+
+/**
+ * @brief 查询当前值。[STABLE]
+ * @param[in]  slider 滑块控件句柄。
+ * @param[out] out    当前值（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   slider 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgSlider_SetValue()
+ */
+XgStatus XgSlider_AskValue(XgSlider slider, double* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XGUI_WIDGET_SLIDER_H */
