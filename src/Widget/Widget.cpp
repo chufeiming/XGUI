@@ -32,9 +32,11 @@
  *      **热路径零分配**：重绘/重排标记只改布尔位与祖先链指针，**不分配**。
  *      绘制派发复用线程局部的栈缓冲（首次使用后不再增长），避免每帧堆分配。
  *------------------------------------------------------------------------------
- *  依赖:   widget/internal/widgetcore、core/mem、core/thread、core/status、
- *          core/handle、draw/rect、layout/layout、widget/widget、widget/style
- *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 16 个导出）
+ *  依赖:   widget/internal/widgetcore、widget/internal/interactionstate、
+ *          core/mem、core/thread、core/status、core/handle、draw/rect、
+ *          layout/layout、widget/widget、widget/style、widget/a11y、
+ *          widget/interaction
+ *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 21 个导出）
  *  不变量: ① 活节点恰有一个槽位，句柄 (slot, gen) 与槽位表一致；
  *          ② 父链与子链双向一致（摘除时两侧同改）；
  *          ③ DEFERRED_DELETE 节点不在任何父链上，但句柄仍可解析；
@@ -44,10 +46,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
+ *      2026-10-22  rev2  补三条公共导出：XgWidget_PaintTree（"控件树→像素"的
+ *                      公共入口，薄封装层内绘制）、XgWidget_SetFocus（焦点环：
+ *                      至多一个）、XgWidget_AskFocusOrder（文档序 Tab 序，
+ *                      与朗读序同构）
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
 #include "Widget/Internal/DefaultPaint.h"
+#include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
 #include "Widget/Internal/WidgetCore.h"
 
@@ -60,6 +67,7 @@
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Layout/Scroll.h"
+#include "XGUI/Widget/A11y.h"
 #include "XGUI/Widget/Interaction.h"
 
 namespace {
@@ -118,6 +126,10 @@ struct PaintFrame {
 thread_local std::vector<XgWNode*>  gWalkStack;
 thread_local std::vector<int32_t>    gDepthStack;
 thread_local std::vector<PaintFrame> gPaintStack;
+
+/// 焦点环专用的两个缓冲（**不与 gWalkStack 混用**——避免嵌套调用互相踩）
+thread_local std::vector<XgWNode*>  gFocusStack;
+thread_local std::vector<XgWidget>  gFocusOrder;
 
 /// 记录最大树深度（CAS 循环：并发下不倒退）
 void noteDepth(int32_t depth) {
@@ -387,6 +399,128 @@ void coreMarkSubtreeDeferred(XgWNode* root) {
         for (XgWNode* child = current->firstChild; child != nullptr;
              child = child->nextSibling) {
             gWalkStack.push_back(child);
+        }
+    }
+}
+
+/* ── 焦点环（focus ring）与 Tab 序 ─────────────────────────────────────────── */
+
+/**
+ * 控件是否持有键盘焦点（读交互状态位）。
+ *
+ * ⚠ **焦点位住在交互层的旁表里**（`XG_STATE_FOCUSED`），不在控件节点上——
+ *   那样 a11y 状态映射、样式失效与焦点环读的是**同一份事实**，不会出现
+ *   "a11y 说有焦点、焦点环说没有"的双源分叉。
+ */
+bool coreHasFocus(const XgWNode* node) {
+    return (xgui::widget::InteractionStateBits(node->handle) & XG_STATE_FOCUSED) != 0u;
+}
+
+/// 控件是否被禁用（`XG_STATE_DISABLED` 置位）。
+bool coreIsDisabled(const XgWNode* node) {
+    return (xgui::widget::InteractionStateBits(node->handle) & XG_STATE_DISABLED) != 0u;
+}
+
+/**
+ * 该控件是否被 a11y 侧标为**装饰性**（不进朗读序列 ⇒ 不进 Tab 序）。
+ *
+ * **判据（三条同时成立）**：控件**有可访问影子**（已注册）、却**不在朗读
+ * 序列里**（a11y 父为空）、且它**有已注册的祖先**。最后一条排除"孤儿
+ * 影子"——自己就是朗读序列之根的控件，a11y 父同样为空，但它是**正常**的。
+ *
+ * 装饰性标记的实现正是"把影子摘出朗读序列"，故这三条恰好刻画了它。
+ * ⚠ 本层**不读 a11y 的私有表**（兄弟模块的内部状态），只问公共查询面。
+ */
+bool coreIsDecorative(const XgWNode* node) {
+    XgHandle a11yParent = XG_HANDLE_NULL;
+    const XgStatus st = XgA11y_AskParent(node->handle, &a11yParent);
+    if (st == XG_A11Y_NOT_REGISTERED) {
+        return false;  /* 没有影子 ⇒ 没有装饰标记 */
+    }
+    if (st != XG_OK) {
+        return false;  /* 读不到 ⇒ 不武断判装饰 */
+    }
+    if (a11yParent != XG_HANDLE_NULL) {
+        return false;  /* 在朗读序列里 ⇒ 不是装饰 */
+    }
+    for (const XgWNode* ancestor = node->parent; ancestor != nullptr;
+         ancestor = ancestor->parent) {
+        XgA11yRole role = XG_A11Y_ROLE_NONE;
+        if (XgA11y_AskRole(ancestor->handle, &role) == XG_OK &&
+            role != XG_A11Y_ROLE_NONE) {
+            return true;  /* 有已注册的祖先 ⇒ 本控件已被摘出朗读序列 */
+        }
+    }
+    return false;
+}
+
+/**
+ * 该控件是否**可获焦**（进 Tab 序）。
+ *
+ * 判据（公共面冻结的契约）：未被禁用（`XG_STATE_DISABLED` 未置）且**非装饰**。
+ * 绘制项（`isItem`）没有交互语义 ⇒ 不可获焦。
+ */
+bool coreFocusable(const XgWNode* node) {
+    if (node->isItem) {
+        return false;
+    }
+    if (coreIsDisabled(node)) {
+        return false;
+    }
+    return !coreIsDecorative(node);
+}
+
+/**
+ * 按**文档序**收集子树内可获焦的控件（父先于子、兄弟按挂载序）。
+ *
+ * ⚠ **显式栈、禁递归**（01 篇 L018）：树深由用户数据决定。
+ * ⚠ 兄弟顺序取**子链顺序**（= 挂载序），**不取注册序**——注册时刻与"谁先念"
+ *   无关；朗读序与 Tab 序必须同构（09 篇 §7.1），二者都以文档序为准。
+ */
+void coreCollectFocusOrder(XgWNode* root, std::vector<XgWidget>* out) {
+    out->clear();
+    gFocusStack.clear();
+    gFocusStack.push_back(root);
+    while (!gFocusStack.empty()) {
+        XgWNode* current = gFocusStack.back();
+        gFocusStack.pop_back();
+        if (current->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+            continue;  /* 已摘除 ⇒ 不可见 */
+        }
+        if (coreFocusable(current)) {
+            out->push_back(current->handle);
+        }
+        /* 逆序压栈 ⇒ 出栈顺序即子链顺序（= 文档序） */
+        for (XgWNode* child = current->lastChild; child != nullptr;
+             child = child->prevSibling) {
+            gFocusStack.push_back(child);
+        }
+    }
+}
+
+/**
+ * 清掉**同树**内其它控件的焦点（焦点至多一个）。
+ *
+ * ⚠ "同一窗口内"在本层落为"**同一棵控件树**内"：L7 没有窗口对象，L8 的
+ *   窗口托管一棵控件树 ⇒ 树根就是窗口内的焦点域边界。
+ */
+void coreClearOtherFocus(XgWNode* target) {
+    XgWNode* root = target;
+    while (root->parent != nullptr) {
+        root = root->parent;
+    }
+    gFocusStack.clear();
+    gFocusStack.push_back(root);
+    while (!gFocusStack.empty()) {
+        XgWNode* current = gFocusStack.back();
+        gFocusStack.pop_back();
+        if (current != target && current->state != XG_WIDGET_STATE_DEFERRED_DELETE &&
+            coreHasFocus(current)) {
+            (void)xgui::widget::InteractionFocusOut(current->handle);
+        }
+        for (XgWNode* child = current->lastChild; child != nullptr;
+             child = child->prevSibling) {
+            gFocusStack.push_back(child);
         }
     }
 }
@@ -1207,4 +1341,94 @@ XgStatus XgWidget_PumpDeferredDeletes(void) {
 
 XgStatus XgWidget_Shutdown(void) {
     return XgWidgetCore_Shutdown();
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 焦点环与"控件树 → 像素"（公共面新增的三个导出）
+ * ──────────────────────────────────────────────────────────────────────── */
+
+XgStatus XgWidget_PaintTree(XgWidget root, void* cmdSink, const XgRectI* viewport) {
+    if (cmdSink == nullptr) {
+        return XG_BAD_PARAM;  /* 没有接收器 ⇒ 无处可画 */
+    }
+    XgPaintCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.structSize = static_cast<int32_t>(sizeof(XgPaintCtx));
+    ctx.cmdSink = cmdSink;
+    ctx.style = nullptr;
+    ctx.scale = 1.0f;
+    ctx.deviceScale = 1.0f;
+    XgRectF clip;
+    if (viewport != nullptr) {
+        (void)XgRectI_ToRectF(viewport, &clip);
+        ctx.clip = &clip;
+    } else {
+        ctx.clip = nullptr;  /* ⇒ 层内用根控件自身几何 */
+    }
+    /* **薄封装**：遍历、裁剪与"绘制期禁改状态"的记账全在层内入口里，
+     * 本导出只负责把公共面的参数翻译成层内上下文 ⇒ 行为与层内入口
+     * **逐条一致**（不会出现"两套遍历、两套裁剪规则"的漂移）。 */
+    return XgWidgetCore_PaintTree(root, &ctx);
+}
+
+XgStatus XgWidget_SetFocus(XgWidget w, bool focus) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;  /* 已摘除待释放 ⇒ 不再是可聚焦对象 */
+    }
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;  /* 绘制期禁改状态（既有纪律） */
+    }
+    if (!focus) {
+        if (coreHasFocus(node)) {
+            (void)xgui::widget::InteractionFocusOut(node->handle);
+            (void)XgWidget_QueueRepaint(node->handle);
+        }
+        return XG_OK;  /* 撤销焦点是幂等的 */
+    }
+    if (coreIsDisabled(node)) {
+        /* 禁用的控件不可获焦 ⇒ 明确拒绝（不静默忽略）。 */
+        return XG_BAD_PARAM;
+    }
+    /* 焦点至多一个：授予新焦点 ⇒ 同树内旧焦点先撤销。 */
+    coreClearOtherFocus(node);
+    /* 程序聚焦**不置** FOCUS_VISIBLE（与指针聚焦同款语义：焦点环只由
+     * 键盘导航点亮——09 篇 §4.2 的 T3/T6 与 T7 之分）。 */
+    (void)xgui::widget::InteractionFocusIn(node->handle, false);
+    (void)XgWidget_QueueRepaint(node->handle);
+    return XG_OK;
+}
+
+XgStatus XgWidget_AskFocusOrder(XgWidget root, XgWidget* out, int32_t cap, int32_t* count) {
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(root, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (out == nullptr && cap != 0) {
+        return XG_BAD_PARAM;  /* out 为空但 cap 非零 ⇒ 不是两段式查询 */
+    }
+    if (out != nullptr && cap <= 0) {
+        return XG_BAD_PARAM;
+    }
+    coreCollectFocusOrder(node, &gFocusOrder);
+    const int32_t total = static_cast<int32_t>(gFocusOrder.size());
+    if (count != nullptr) {
+        *count = total;
+    }
+    if (out == nullptr) {
+        return XG_OK;  /* 两段式：只报需求个数 */
+    }
+    if (cap < total) {
+        return XG_OVERFLOW;  /* 容量不足（需求个数已写入 count） */
+    }
+    for (int32_t i = 0; i < total; ++i) {
+        out[i] = gFocusOrder[static_cast<size_t>(i)];
+    }
+    return XG_OK;
 }
