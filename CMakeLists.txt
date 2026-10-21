@@ -373,7 +373,12 @@ if(Python3_FOUND)
     # 把静态门禁注册成 ctest 条目——`ctest` 一次跑完全部门禁，
     # 避免"人记得跑门禁"这种依赖自觉的流程。
     set(XGUI_GATE_SCRIPTS lint.py depscan.py plancheck.py ghostapi.py deadopts.py
-                         a11y_gate.py doc/indexcheck.py)
+                         a11y_gate.py doc/indexcheck.py
+                         # G-1~G-5 与 G-分区（E3 批次新增）：**必须进 ctest 列表**，
+                         # 否则它们只被 tools/gates.py 编排 ⇒ 不受 ctest 覆盖
+                         # （"门禁在跑"与"门禁每次提交都被跑"是两件事）。
+                         sigcheck.py errcodecheck.py dupcheck.py crosscheck.py
+                         implcheck.py partcheck.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"
@@ -407,6 +412,15 @@ if(Python3_FOUND)
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/selftest.py"
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 300)
+    endif()
+    # G6 性能门禁：**必须显式传 --check**（record/check 互斥），且它走**同会话 A/B**
+    # 紧邻配对测量（首次需为基线版本建独立 worktree + 独立构建目录，约 1 分钟）⇒
+    # 超时给足。它返回 77 表示"不可信、跳过"⇒ 统一 SKIP 语义由下面的循环声明。
+    if(EXISTS "${XGUI_TOOLS_DIR}/benchgate.py")
+        add_test(NAME xgui_gate_benchgate
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/benchgate.py" --check
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(xgui_gate_benchgate PROPERTIES TIMEOUT 600)
     endif()
     # 所有门禁测试统一声明 SKIP 语义
     get_property(_xgui_gate_tests DIRECTORY PROPERTY TESTS)
