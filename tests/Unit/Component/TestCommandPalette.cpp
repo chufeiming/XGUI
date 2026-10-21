@@ -32,6 +32,8 @@
 
 #include "Component/CommandPalette/CommandPalette.cpp"
 
+#include <thread>
+
 namespace {
 
 /// 命令执行回调的调用计数。
@@ -242,6 +244,26 @@ XG_TEST(ComponentPalette, ActivateRunsCommand) {
     /* 负例：下标越界 ⇒ XG_RANGE 且**调用计数不变** */
     CHECK_EQ(XgCommandPalette_Activate(palette, 42), XG_RANGE);
     CHECK_EQ(gActivateCount, 1);
+    XgCommandPalette_Destroy(palette);
+}
+
+XG_TEST(ComponentPalette, CrossThreadAccessRejected) {
+    XgCommandPalette* palette = makePalette();
+    CHECK(palette != nullptr);
+    if (palette == nullptr) {
+        return;
+    }
+    /* 跨线程访问 ⇒ XG_WRONG_THREAD（线程亲和是契约，不是建议） */
+    XgStatus crossStatus = XG_OK;
+    XgCommandPaletteState state = XG_COMMAND_PALETTE_STATE_IDLE;
+    std::thread worker([&palette, &crossStatus, &state]() {
+        crossStatus = XgCommandPalette_AskState(palette, &state);
+    });
+    worker.join();
+    CHECK_EQ(crossStatus, XG_WRONG_THREAD);
+
+    /* 对照：本线程访问仍然正常 */
+    CHECK_EQ(XgCommandPalette_AskState(palette, &state), XG_OK);
     XgCommandPalette_Destroy(palette);
 }
 

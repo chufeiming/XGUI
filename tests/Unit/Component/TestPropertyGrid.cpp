@@ -29,6 +29,8 @@
 
 #include "Component/PropertyGrid/PropertyGrid.cpp"
 
+#include <thread>
+
 namespace {
 
 /// 造一个含一个分类、两个属性的属性表。
@@ -188,6 +190,29 @@ XG_TEST(ComponentPropertyGrid, ReadOnlyBlocksWrite) {
     memset(&read, 0, sizeof(read));
     CHECK_EQ(XgPropertyGrid_AskValue(grid, "width", &read), XG_OK);
     CHECK_EQ(read.intValue, 999);
+    XgPropertyGrid_Destroy(grid);
+}
+
+XG_TEST(ComponentPropertyGrid, CrossThreadAccessRejected) {
+    XgPropertyGrid* grid = makeGrid();
+    CHECK(grid != nullptr);
+    if (grid == nullptr) {
+        return;
+    }
+    /* 跨线程访问 ⇒ XG_WRONG_THREAD（线程亲和是契约，不是建议） */
+    XgStatus crossStatus = XG_OK;
+    XgPropertyGridCounts counts;
+    memset(&counts, 0, sizeof(counts));
+    std::thread worker([&grid, &crossStatus, &counts]() {
+        crossStatus = XgPropertyGrid_AskCounts(grid, &counts);
+    });
+    worker.join();
+    CHECK_EQ(crossStatus, XG_WRONG_THREAD);
+
+    /* 对照：本线程访问仍然正常 */
+    memset(&counts, 0, sizeof(counts));
+    CHECK_EQ(XgPropertyGrid_AskCounts(grid, &counts), XG_OK);
+    CHECK_EQ(counts.propertyCount, 2);
     XgPropertyGrid_Destroy(grid);
 }
 

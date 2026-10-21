@@ -33,6 +33,8 @@
 
 #include "Component/Ribbon/Ribbon.cpp"
 
+#include <thread>
+
 namespace {
 
 /// 命令回调的调用计数（负例用它证明"没有触发任何命令"）。
@@ -309,6 +311,29 @@ XG_TEST(ComponentRibbon, ActiveTabSwitch) {
     memset(buf, 0, sizeof(buf));
     CHECK_EQ(XgRibbon_AskActiveTab(ribbon, buf, sizeof(buf)), XG_OK);
     CHECK(strcmp(buf, "tab.b") == 0);
+    XgRibbon_Destroy(ribbon);
+}
+
+XG_TEST(ComponentRibbon, CrossThreadAccessRejected) {
+    XgRibbon* ribbon = makeRibbon();
+    CHECK(ribbon != nullptr);
+    if (ribbon == nullptr) {
+        return;
+    }
+    /* 跨线程访问 ⇒ XG_WRONG_THREAD（线程亲和是契约，不是建议） */
+    XgStatus crossStatus = XG_OK;
+    XgRibbonCounts counts;
+    memset(&counts, 0, sizeof(counts));
+    std::thread worker([&ribbon, &crossStatus, &counts]() {
+        crossStatus = XgRibbon_AskCounts(ribbon, &counts);
+    });
+    worker.join();
+    CHECK_EQ(crossStatus, XG_WRONG_THREAD);
+
+    /* 对照：本线程访问仍然正常（状态没被跨线程访问破坏） */
+    memset(&counts, 0, sizeof(counts));
+    CHECK_EQ(XgRibbon_AskCounts(ribbon, &counts), XG_OK);
+    CHECK_EQ(counts.itemCount, 1);
     XgRibbon_Destroy(ribbon);
 }
 

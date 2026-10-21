@@ -33,6 +33,8 @@
 #include "Component/FindReplace/FindReplace.cpp"
 #include "Component/FindReplace/Regex.cpp"
 
+#include <thread>
+
 namespace {
 
 /// 内存文档（宿主角色的最小实现）。
@@ -245,6 +247,29 @@ XG_TEST(ComponentFindReplace, ReplaceAllUpdatesDocument) {
     bad.length = 5;
     CHECK_EQ(XgFindReplace_Replace(fr, &bad, "zz"), XG_RANGE);
     CHECK(strcmp(doc.text, "cc bb cc") == 0);
+    XgFindReplace_Destroy(fr);
+}
+
+XG_TEST(ComponentFindReplace, CrossThreadAccessRejected) {
+    MemDoc doc;
+    initDoc(&doc, "abc");
+    XgFindReplace* fr = makeFindReplace(&doc, false, false);
+    CHECK(fr != nullptr);
+    if (fr == nullptr) {
+        return;
+    }
+    /* 跨线程访问 ⇒ XG_WRONG_THREAD（线程亲和是契约，不是建议） */
+    XgStatus crossStatus = XG_OK;
+    char findBuf[XG_FIND_REPLACE_QUERY_MAX];
+    memset(findBuf, 0, sizeof(findBuf));
+    std::thread worker([&fr, &crossStatus, &findBuf]() {
+        crossStatus = XgFindReplace_AskQuery(fr, findBuf, sizeof(findBuf), nullptr, 0);
+    });
+    worker.join();
+    CHECK_EQ(crossStatus, XG_WRONG_THREAD);
+
+    /* 对照：本线程访问仍然正常 */
+    CHECK_EQ(XgFindReplace_AskQuery(fr, findBuf, sizeof(findBuf), nullptr, 0), XG_OK);
     XgFindReplace_Destroy(fr);
 }
 

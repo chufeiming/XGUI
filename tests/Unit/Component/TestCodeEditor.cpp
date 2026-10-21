@@ -32,6 +32,8 @@
 
 #include "Component/CodeEditor/CodeEditor.cpp"
 
+#include <thread>
+
 namespace {
 
 /// token 着色回调被调用的行号（证明"按行调用"）。
@@ -162,6 +164,28 @@ XG_TEST(ComponentCodeEditor, IndentAndUnindent) {
     CHECK_EQ(XgCodeEditor_Indent(ed, 1, 1, 1), XG_OK);
     checkLine(ed, 0, "alpha");
     checkLine(ed, 1, "    beta");
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, CrossThreadAccessRejected) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta"), XG_OK);
+    /* 跨线程访问 ⇒ XG_WRONG_THREAD（线程亲和是契约，不是建议） */
+    XgStatus crossStatus = XG_OK;
+    int32_t lines = 0;
+    std::thread worker([&ed, &crossStatus, &lines]() {
+        crossStatus = XgCodeEditor_AskLineCount(ed, &lines);
+    });
+    worker.join();
+    CHECK_EQ(crossStatus, XG_WRONG_THREAD);
+
+    /* 对照：本线程访问仍然正常 */
+    CHECK_EQ(XgCodeEditor_AskLineCount(ed, &lines), XG_OK);
+    CHECK_EQ(lines, 2);
     XgCodeEditor_Destroy(ed);
 }
 
