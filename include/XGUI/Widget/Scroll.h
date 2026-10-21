@@ -31,6 +31,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：滚动容器值模型骨架）
+ *      2026-10-21  rev2  追加轴使能与滚动条可见性（补齐呈现层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_SCROLL_H
 #define XGUI_WIDGET_SCROLL_H
@@ -91,6 +92,62 @@ XgStatus XgScrollWidget_SetContentSize(XgScrollWidget scroll, float width, float
  * @see XgScrollWidget_SetContentSize()
  */
 XgStatus XgScrollWidget_AskViewport(XgScrollWidget scroll, XgRectF* out);
+
+/**
+ * @brief 设置某轴是否参与滚动。[STABLE]
+ * @param[in] scroll  滚动容器控件句柄。
+ * @param[in] axis    滚动轴。
+ * @param[in] enabled true 表示该轴可滚动，false 表示该轴被钉住。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   scroll 无效或 axis 非法。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 关闭某轴会把该轴的范围压为 0（`XgScroll_SetRange()` 语义），偏移随之
+ *       归零；滚动**状态**仍归 L6，本接口只表达"该轴是否可用"。
+ * @see XgScrollWidget_AskAxisEnabled()
+ */
+XgStatus XgScrollWidget_SetAxisEnabled(XgScrollWidget scroll, XgScrollAxis axis, bool enabled);
+
+/**
+ * @brief 查询某轴是否参与滚动。[STABLE]
+ * @param[in]  scroll 滚动容器控件句柄。
+ * @param[in]  axis   滚动轴。
+ * @param[out] out    该轴是否可滚动（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   scroll、axis 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgScrollWidget_SetAxisEnabled()
+ */
+XgStatus XgScrollWidget_AskAxisEnabled(XgScrollWidget scroll, XgScrollAxis axis, bool* out);
+
+/**
+ * @brief 设置某轴的滚动条是否可见。[STABLE]
+ * @param[in] scroll  滚动容器控件句柄。
+ * @param[in] axis    滚动轴。
+ * @param[in] visible true 表示显示滚动条，false 表示隐藏（内容仍可滚动）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   scroll 无效或 axis 非法。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 隐藏滚动条不改变视口尺寸（视口仍扣除其占位），以免滚动条的出现与
+ *       消失引起内容跳动。
+ * @see XgScrollWidget_AskBarVisible()
+ */
+XgStatus XgScrollWidget_SetBarVisible(XgScrollWidget scroll, XgScrollAxis axis, bool visible);
+
+/**
+ * @brief 查询某轴的滚动条是否可见。[STABLE]
+ * @param[in]  scroll 滚动容器控件句柄。
+ * @param[in]  axis   滚动轴。
+ * @param[out] out    滚动条是否可见（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   scroll、axis 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgScrollWidget_SetBarVisible()
+ */
+XgStatus XgScrollWidget_AskBarVisible(XgScrollWidget scroll, XgScrollAxis axis, bool* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
