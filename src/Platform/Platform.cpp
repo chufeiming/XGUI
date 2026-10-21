@@ -208,6 +208,7 @@ XgStatus XgPlatform_Shutdown(void) {
     }
     /* 逆序释放：先销毁表面（持有后端资源）与变换绑定，再销毁后端 */
     XgI_SurfaceShutdown();
+    XgI_WindowShutdown();
     XgI_HiDpiShutdown();
     if (gPlatform.entry != nullptr && gPlatform.entry->ops->destroy != nullptr) {
         gPlatform.entry->ops->destroy(gPlatform.backend);
@@ -323,9 +324,63 @@ XgStatus XgPlatform_DumpDiagnostics(char* buf, int32_t cap, int32_t* len) {
     }
     XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\ntheme generation: ");
     appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, XgI_ThemeGeneration());
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nwindows: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(XgI_WindowCount()));
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " (live: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(XgI_WindowLiveCount()));
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, ")");
+    for (int32_t i = 0; i < XgI_WindowCount(); ++i) {
+        XgWindowSnapshot win;
+        memset(&win, 0, sizeof(win));
+        if (XgI_WindowSnapshot(i, &win) != XG_OK) {
+            continue;
+        }
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\n  [");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, static_cast<uint64_t>(i));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "] state=");
+        appendHex(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                  static_cast<uint64_t>(win.state));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " flags=");
+        appendHex(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                  static_cast<uint64_t>(win.flags));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " ");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(win.width));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "x");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(win.height));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " title=\"");
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                       win.title != nullptr ? win.title : "");
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\"");
+    }
     XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nsurfaces: ");
     appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
                static_cast<uint64_t>(XgI_SurfaceCount()));
+    for (int32_t i = 0; i < XgI_SurfaceCount(); ++i) {
+        XgSurfaceSnapshot surf;
+        memset(&surf, 0, sizeof(surf));
+        if (XgI_SurfaceSnapshot(i, &surf) != XG_OK) {
+            continue;
+        }
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\n  [");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, static_cast<uint64_t>(i));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "] ");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(surf.width));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "x");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+                   static_cast<uint64_t>(surf.height));
+        XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, " lost=");
+        appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen, surf.lost ? 1u : 0u);
+    }
+    int32_t deviceCount = 0;
+    XgInputDevice_AskCount(&deviceCount);
+    XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\ninput devices: ");
+    appendUint(text, static_cast<int32_t>(sizeof(text)), &textLen,
+               static_cast<uint64_t>(deviceCount));
     uint32_t formats = 0u;
     XgI_ClipboardFormatsMask(&formats);
     XgI_AppendText(text, static_cast<int32_t>(sizeof(text)), &textLen, "\nclipboard formats: ");

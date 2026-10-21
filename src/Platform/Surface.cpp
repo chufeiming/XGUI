@@ -337,6 +337,30 @@ int32_t XgI_SurfaceCount(void) {
     return count;
 }
 
+XgStatus XgI_SurfaceSnapshot(int32_t index, XgSurfaceSnapshot* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    int32_t seen = 0;
+    for (uint32_t i = 0; i < gSurfaces.highWater; ++i) {
+        const SurfaceSlot* slot = &gSurfaces.slots[i];
+        if (!slot->used) {
+            continue;
+        }
+        if (seen != index) {
+            ++seen;
+            continue;
+        }
+        out->handle = XgHandle_Make(i, slot->gen, XG_PARTITION_SURFACE);
+        out->width = slot->width;
+        out->height = slot->height;
+        out->format = slot->format;
+        out->lost = slot->lost;
+        return XG_OK;
+    }
+    return XG_RANGE;
+}
+
 void XgI_SurfaceShutdown(void) {
     const XgBackendOps* ops = XgI_PlatformOps();
     for (uint32_t i = gSurfaces.highWater; i > 0u; --i) {

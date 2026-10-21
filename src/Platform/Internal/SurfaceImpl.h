@@ -63,6 +63,16 @@ extern "C" {
 #define XG_PARTITION_DISPLAY 2u  ///< 显示器
 #define XG_PARTITION_THEME   3u  ///< 主题
 #define XG_PARTITION_CURSOR  4u  ///< 光标
+/* 窗口表与表面表同属**共享组 G-1**（分区 1）⇒ 两表的**槽位空间必须不相交**：
+   表面槽位自 0 起，窗口槽位自 XG_WINDOW_SLOT_BASE 起 ⇒ 跨类误传（把表面句柄
+   当窗口句柄）必然判为 XG_STALE_HANDLE，**假命中不可能**。
+   ⚠ 分区号取 1 是**共享组 G-1** 的成员（权威表：txt/XGUI/11 篇 §6.4）；
+     窗口表若要独占分区号，须由负责人在权威表登记（下一空闲低号 = 6）。 */
+#define XG_PARTITION_WINDOW  1u  ///< 顶层窗口（与表面表同分区 G-1；槽位空间不相交）
+/* 窗口槽位基址：2^23。取 2^23（而非 2^24）是为了让**句柄低 32 位**仍然唯一
+   标识一个窗口（slot < 2^24 ⇒ 低 32 位 = (slot<<8)|gen 单射）——公共头的
+   `XgWindowDesc::parent` 是 **uint32_t**，装不下 64 位句柄，只能承载"短句柄"。 */
+#define XG_WINDOW_SLOT_BASE  0x00800000u  ///< 窗口槽位基址（与表面表槽位空间隔离）
 
 /* ── 两段式文本交付 ─────────────────────────────────────────────────────── */
 
@@ -218,6 +228,60 @@ XgStatus XgI_SurfaceResize(XgHandle surface, uint32_t width, uint32_t height,
 XgStatus XgI_SurfaceAskGeometry(XgHandle surface, XgSurfaceGeometry* out);
 int32_t  XgI_SurfaceCount(void);
 void     XgI_SurfaceShutdown(void);
+
+/* ── 表面快照（私有；诊断快照用） ───────────────────────────────────────── */
+typedef struct XgSurfaceSnapshot {
+    XgHandle handle;
+    uint32_t width;        ///< 宽（物理像素）
+    uint32_t height;       ///< 高（物理像素）
+    uint32_t format;       ///< 实际格式位
+    bool     lost;         ///< 是否已失效
+} XgSurfaceSnapshot;
+
+/** 取第 index 个表面（含已失效者）的快照（诊断用）。 */
+XgStatus XgI_SurfaceSnapshot(int32_t index, XgSurfaceSnapshot* out);
+
+/* ── 窗口（平台层持有句柄表；平台无关的状态机） ─────────────────────────── */
+
+/**
+ * 窗口快照（私有）。
+ * @note 公共面**没有**窗口枚举导出（诊断只能靠本快照，见契约缺口登记）。
+ *       `title` 为 **borrowed** 指针（随窗口销毁失效，调用方禁止释放）。
+ */
+typedef struct XgWindowSnapshot {
+    XgHandle    handle;
+    uint32_t    flags;          ///< 窗口标志位（XG_WINDOW_FLAG_*）
+    uint32_t    state;          ///< 状态位（XG_WINDOW_STATE_*）
+    uint32_t    surfaceFormat;  ///< 期望的表面格式位
+    int32_t     x;              ///< 左（逻辑像素）
+    int32_t     y;              ///< 上（逻辑像素）
+    int32_t     width;          ///< 宽（逻辑像素）
+    int32_t     height;         ///< 高（逻辑像素）
+    XgHandle    parent;         ///< 逻辑父窗口（空 = 顶层）
+    const char* title;          ///< 标题（borrowed；可空）
+    bool        hasNative;      ///< 是否有平台原生句柄
+} XgWindowSnapshot;
+
+/** 存活窗口数（**不含**已丢失者：窗口丢失即"不再存活"，见公共头状态迁移约定）。 */
+int32_t  XgI_WindowLiveCount(void);
+
+/** 窗口表条目数（**含**已丢失者：诊断用）。 */
+int32_t  XgI_WindowCount(void);
+
+/** 取第 index 个窗口的快照（诊断用；index 覆盖存活与已丢失者）。 */
+XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out);
+
+/**
+ * 标记窗口"已被平台销毁"（状态迁移，**不可逆**）。
+ * @param[in] window 目标窗口。
+ * @return XG_OK / XG_STALE_HANDLE（句柄悬空）/ XG_WRONG_THREAD（跨线程）
+ * @note 平台后端上报窗口丢失（用户注销、显示器热插拔迁走、宿主崩溃）时调用；
+ *       标记后句柄仍可查询，但一切改变平台状态的操作返回 XG_PLATFORM_WINDOW_LOST。
+ */
+XgStatus XgI_WindowMarkLost(XgHandle window);
+
+/** 平台关闭时清扫窗口表（释放标题与槽位）。 */
+void     XgI_WindowShutdown(void);
 
 /* ── 设备变换绑定（HiDPI 是唯一的坐标折算点） ──────────────────────────── */
 XgStatus XgI_HiDpiBind(XgHandle window, const XgDeviceTransform* transform);

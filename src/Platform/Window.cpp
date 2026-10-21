@@ -1,0 +1,763 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Window.cpp
+ *  模块:   platform（L1 平台抽象） / window（顶层窗口）
+ *  职责:   窗口句柄表、创建/销毁/显隐、标题与几何、状态位与原生句柄查询
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **L1 拥有窗口的"平台无关状态机"**：几何、标题、状态位、逻辑父子关系
+ *      都是**内核语义**，与窗口系统无关；具体平台后端（Win32/X11/Wayland）只
+ *      负责把"映射/解除映射/改几何"落到自己的窗口系统上 ⇒ 本文件实现状态机，
+ *      后端钩子留位（原生句柄字段 + 私有 XgI_WindowMarkLost）。
+ *
+ *      **窗口丢失是状态迁移，不是错误**（公共头硬约定）：平台销毁窗口后，句柄
+ *      仍可查询（AskState/AskTitle/AskBounds 照常工作），但一切**改变平台状态**
+ *      的操作（Show/Hide/SetTitle/SetBounds/Destroy）必须返回
+ *      XG_PLATFORM_WINDOW_LOST。XGUI 选**不可逆**：不复刻 Qt 的"复活"路径。
+ *
+ *      **没有窗口后端时，窗口是"虚拟窗口"**：本批次唯一的后端是离屏后端，它
+ *      不创建真实平台窗口 ⇒ L1 仍能创建窗口对象（状态机完整可用），但
+ *      XgWindow_AskNativeHandle **如实**返回 XG_UNSUPPORTED（当前平台不暴露
+ *      原生窗口句柄）——**绝不返回伪指针**。宿主可据能力位（离屏后端不发布
+ *      任何域 0 窗口能力位）事先知道"这个平台没有真实窗口"。
+ *
+ *      **逻辑父子 ≠ 平台父子**：父窗口是**逻辑**关系（模态/关联），三平台语义
+ *      完全不同（公共头已声明"不支持平台父子窗口"）。父窗口销毁 ⇒ 其逻辑子
+ *      窗口**一并销毁**（子不可 outlive 父）；销毁用**显式工作表**（禁递归）。
+ *
+ *      **槽位空间与表面表隔离**：窗口表与表面表同属分区 1（共享组 G-1）⇒ 两表
+ *      槽位空间必须不相交，否则跨类误传会"假命中"（静默拿到别人的对象）。
+ *      窗口槽位自 XG_WINDOW_SLOT_BASE（2^23）起，表面槽位自 0 起 ⇒ 永不互撞。
+ *
+ *      **父窗口字段装不下 64 位句柄（契约缺口）**：公共头 `XgWindowDesc::parent`
+ *      是 uint32_t，而 XgHandle 是 64 位（partition|slot|gen）⇒ 本实现把它当作
+ *      **短句柄**（父句柄的低 32 位）：调用方传
+ *      `desc.parent = (uint32_t)(parentHandle & 0xFFFFFFFFu)`，L1 在存活窗口中
+ *      **唯一匹配**（匹配到多个 ⇒ XG_BAD_PARAM，不猜；匹配不到 ⇒
+ *      XG_STALE_HANDLE）。父窗口的槽位被回收后世代号变化 ⇒ 短句柄必然失配 ⇒
+ *      绝不会把"别人的窗口"当成父窗口。**建议负责人把该字段改为 XgHandle**。
+ *
+ *      **受控全局可变状态**：窗口句柄表是**进程级唯一的对象表**（与 Core 的
+ *      对象表同性质）——句柄的世代号、线程亲和、槽位回收都在这里裁决，是
+ *      "静态全局可变状态"规则的登记例外（17 篇 §编码规范 / 23 篇台账）。
+ *------------------------------------------------------------------------------
+ *  依赖:   platform/internal/surfaceimpl、core/status、core/handle、core/thread、core/mem
+ *  导出:   XgWindow_Create/Destroy/Show/Hide/SetTitle/AskTitle/SetBounds/
+ *          AskBounds/AskState/AskNativeHandle
+ *  不变量: LOST 与 VISIBLE 互斥；宽高非负；子窗口不 outlive 父窗口；
+ *          标题字节数 <= 65536；窗口槽位空间与表面表不相交
+ *  线程:   ctx-confined（窗口属创建它的线程；跨线程访问返回 XG_WRONG_THREAD）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
+ *============================================================================*/
+#include "Platform/Internal/SurfaceImpl.h"
+
+#include <string.h>
+
+#include "XGUI/Core/Mem.h"
+#include "XGUI/Core/Thread.h"
+#include "XGUI/Platform/Window.h"
+
+namespace {
+
+constexpr uint32_t kInitialCapacity = 8u;
+constexpr uint8_t  kMaxGen = 255u;
+
+/* 标题长度上限（防炸弹输入；公共头未给上限常量，无法新增公共面 ⇒ 内部上限） */
+constexpr int32_t kMaxTitleBytes = 65536;
+
+/* 窗口标志位全集（公共头 XG_WINDOW_FLAG_*） */
+constexpr uint32_t kAllFlags = XG_WINDOW_FLAG_RESIZABLE | XG_WINDOW_FLAG_NO_DECOR |
+                               XG_WINDOW_FLAG_NO_TASKBAR | XG_WINDOW_FLAG_TOOL_WINDOW |
+                               XG_WINDOW_FLAG_TRANSPARENT | XG_WINDOW_FLAG_FULLSCREEN |
+                               XG_WINDOW_FLAG_KEEP_ON_TOP | XG_WINDOW_FLAG_TRANSIENT |
+                               XG_WINDOW_FLAG_MODAL | XG_WINDOW_FLAG_ACCEPT_FOCUS;
+
+/* 表面格式位全集（公共头 XG_SURFACE_FORMAT_*） */
+constexpr uint32_t kAllFormats = XG_SURFACE_FORMAT_R8G8B8A8 | XG_SURFACE_FORMAT_B8G8R8A8 |
+                                 XG_SURFACE_FORMAT_R16G16B16A16 | XG_SURFACE_FORMAT_SRGB |
+                                 XG_SURFACE_FORMAT_DEPTH24 | XG_SURFACE_FORMAT_STENCIL8 |
+                                 XG_SURFACE_FORMAT_MSAA4;
+
+/* ── 窗口槽位 ───────────────────────────────────────────────────────────── */
+struct WindowSlot {
+    XgHandle    handle;        ///< 本槽位的句柄（slot+gen+分区）
+    uint32_t    flags;         ///< 窗口标志位
+    uint32_t    state;         ///< 状态位（XG_WINDOW_STATE_*）
+    uint32_t    surfaceFormat; ///< 期望的表面格式位
+    int32_t     x;             ///< 左（逻辑像素）
+    int32_t     y;             ///< 上（逻辑像素）
+    int32_t     width;         ///< 宽（逻辑像素）
+    int32_t     height;        ///< 高（逻辑像素）
+    XgHandle    parent;        ///< 逻辑父窗口（空 = 顶层）
+    XgHandle    firstChild;    ///< 逻辑子窗口链表头
+    XgHandle    nextSibling;   ///< 同级链表下一个
+    char*       title;         ///< 标题（owned：内核拷贝，调用方不得释放）
+    int32_t     titleBytes;    ///< 标题字节数（不含结尾 NUL）
+    const void* native;        ///< 平台原生句柄（borrowed；无窗口后端时为空）
+    uint8_t     gen;           ///< 世代号（防 ABA）
+    bool        used;          ///< 槽位是否在用
+    bool        doomed;        ///< 是否待销毁（销毁工作表标记）
+    XgThreadId  owner;         ///< 归属线程（ctx-confined）
+};
+
+/* ── 句柄表 ─────────────────────────────────────────────────────────────── */
+struct WindowTable {
+    WindowSlot* slots;
+    uint32_t    capacity;
+    uint32_t    highWater;
+};
+
+WindowTable gWindows = {nullptr, 0u, 0u};
+
+/* 扩容（失败时旧表保持有效） */
+XgStatus ensureCapacity(uint32_t need) {
+    if (need <= gWindows.capacity) {
+        return XG_OK;
+    }
+    uint32_t cap = gWindows.capacity == 0u ? kInitialCapacity : gWindows.capacity;
+    while (cap < need) {
+        cap *= 2u;
+    }
+    void* mem = nullptr;
+    const XgStatus st = XgMem_Realloc(gWindows.slots,
+                                       sizeof(WindowSlot) * static_cast<size_t>(cap), &mem);
+    if (st != XG_OK) {
+        return st;
+    }
+    memset(static_cast<char*>(mem) +
+               sizeof(WindowSlot) * static_cast<size_t>(gWindows.capacity),
+           0, sizeof(WindowSlot) * static_cast<size_t>(cap - gWindows.capacity));
+    gWindows.slots = static_cast<WindowSlot*>(mem);
+    gWindows.capacity = cap;
+    return XG_OK;
+}
+
+/* 按句柄找槽位（分区 + 世代号 + 槽位空间三重校验：防 ABA 与跨类误传） */
+WindowSlot* findSlot(XgHandle handle) {
+    if (XgHandle_IsNull(handle)) {
+        return nullptr;
+    }
+    if (XgHandle_AskPartition(handle) != XG_PARTITION_WINDOW) {
+        return nullptr;
+    }
+    const uint32_t raw = XgHandle_AskSlot(handle);
+    if (raw < XG_WINDOW_SLOT_BASE) {
+        return nullptr;  /* 表面表/其它表的槽位 ⇒ 不是窗口 */
+    }
+    const uint32_t index = raw - XG_WINDOW_SLOT_BASE;
+    if (index >= gWindows.capacity) {
+        return nullptr;
+    }
+    WindowSlot* slot = &gWindows.slots[index];
+    if (!slot->used || slot->gen != XgHandle_AskGen(handle)) {
+        return nullptr;
+    }
+    return slot;
+}
+
+/* 解析句柄：存在性 + 世代号 + 线程亲和 */
+XgStatus resolve(XgHandle handle, WindowSlot** out) {
+    WindowSlot* slot = findSlot(handle);
+    if (slot == nullptr) {
+        return XG_STALE_HANDLE;
+    }
+    const XgStatus affinity = XgThread_AssertAffinity(slot->owner);
+    if (affinity != XG_OK) {
+        return affinity;
+    }
+    *out = slot;
+    return XG_OK;
+}
+
+/* 分配槽位（世代号饱和的槽位不再复用：防 ABA 回绕） */
+XgStatus allocSlot(WindowSlot** outSlot, XgHandle* outHandle) {
+    uint32_t index = gWindows.highWater;
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        if (!gWindows.slots[i].used && gWindows.slots[i].gen < kMaxGen) {
+            index = i;
+            break;
+        }
+    }
+    if (index == gWindows.highWater) {
+        const XgStatus st = ensureCapacity(index + 1u);
+        if (st != XG_OK) {
+            return st;
+        }
+        gWindows.highWater = index + 1u;
+    }
+    WindowSlot* slot = &gWindows.slots[index];
+    slot->gen = static_cast<uint8_t>(slot->gen + 1u);
+    slot->used = true;
+    slot->doomed = false;
+    slot->owner = XgThread_Current();
+    slot->handle = XgHandle_Make(XG_WINDOW_SLOT_BASE + index, slot->gen, XG_PARTITION_WINDOW);
+    *outSlot = slot;
+    *outHandle = slot->handle;
+    return XG_OK;
+}
+
+/* 释放槽位内容（世代号保留：下次复用时递增 ⇒ 旧句柄必然失配） */
+void releaseSlot(WindowSlot* slot) {
+    if (slot == nullptr) {
+        return;
+    }
+    if (slot->title != nullptr) {
+        XgMem_Free(slot->title);
+    }
+    slot->title = nullptr;
+    slot->titleBytes = 0;
+    slot->native = nullptr;
+    slot->used = false;
+    slot->doomed = false;
+    slot->parent = XG_HANDLE_NULL;
+    slot->firstChild = XG_HANDLE_NULL;
+    slot->nextSibling = XG_HANDLE_NULL;
+}
+
+/* 把窗口从父窗口的子链表里摘掉（父窗口仍存活时调用） */
+void unlinkFromParent(WindowSlot* slot) {
+    if (slot->parent == XG_HANDLE_NULL) {
+        slot->nextSibling = XG_HANDLE_NULL;
+        return;
+    }
+    WindowSlot* parent = findSlot(slot->parent);
+    if (parent != nullptr) {
+        if (XgHandle_Equal(parent->firstChild, slot->handle)) {
+            parent->firstChild = slot->nextSibling;
+        } else {
+            XgHandle cur = parent->firstChild;
+            while (cur != XG_HANDLE_NULL) {
+                WindowSlot* sib = findSlot(cur);
+                if (sib == nullptr) {
+                    break;
+                }
+                if (XgHandle_Equal(sib->nextSibling, slot->handle)) {
+                    sib->nextSibling = slot->nextSibling;
+                    break;
+                }
+                cur = sib->nextSibling;
+            }
+        }
+    }
+    slot->parent = XG_HANDLE_NULL;
+    slot->nextSibling = XG_HANDLE_NULL;
+}
+
+/* 标记整棵逻辑子树为"待销毁"（反复扫描至稳定：禁递归） */
+void markDoomed(WindowSlot* root) {
+    root->doomed = true;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+            WindowSlot* s = &gWindows.slots[i];
+            if (!s->used || !s->doomed) {
+                continue;
+            }
+            XgHandle child = s->firstChild;
+            while (child != XG_HANDLE_NULL) {
+                WindowSlot* c = findSlot(child);
+                if (c == nullptr) {
+                    break;
+                }
+                if (!c->doomed) {
+                    c->doomed = true;
+                    changed = true;
+                }
+                child = c->nextSibling;
+            }
+        }
+    }
+}
+
+/* 该窗口是否还有待销毁的子窗口（决定它能否先被销毁） */
+bool hasDoomedChild(const WindowSlot* slot) {
+    XgHandle child = slot->firstChild;
+    while (child != XG_HANDLE_NULL) {
+        const WindowSlot* c = findSlot(child);
+        if (c == nullptr) {
+            break;
+        }
+        if (c->doomed) {
+            return true;
+        }
+        child = c->nextSibling;
+    }
+    return false;
+}
+
+/* 销毁一棵逻辑子树（叶子优先：反复扫描，禁递归） */
+XgStatus destroyTree(XgHandle root) {
+    WindowSlot* rootSlot = findSlot(root);
+    if (rootSlot == nullptr) {
+        return XG_STALE_HANDLE;
+    }
+    markDoomed(rootSlot);
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+            WindowSlot* s = &gWindows.slots[i];
+            if (!s->used || !s->doomed) {
+                continue;
+            }
+            if (hasDoomedChild(s)) {
+                continue;  /* 子窗口先走 */
+            }
+            unlinkFromParent(s);
+            XgI_HiDpiUnbind(s->handle);
+            releaseSlot(s);
+            progress = true;
+        }
+    }
+    return XG_OK;
+}
+
+/* UTF-8 合法性：拒绝截断、过长编码、代理区与超上限码点 */
+bool validUtf8(const char* text, int32_t bytes) {
+    int32_t i = 0;
+    while (i < bytes) {
+        const uint8_t lead = static_cast<uint8_t>(text[i]);
+        int32_t extra = 0;
+        uint32_t code = 0u;
+        if (lead < 0x80u) {
+            ++i;
+            continue;
+        }
+        if ((lead & 0xE0u) == 0xC0u) {
+            extra = 1;
+            code = lead & 0x1Fu;
+        } else if ((lead & 0xF0u) == 0xE0u) {
+            extra = 2;
+            code = lead & 0x0Fu;
+        } else if ((lead & 0xF8u) == 0xF0u) {
+            extra = 3;
+            code = lead & 0x07u;
+        } else {
+            return false;  /* 连续字节或非法首字节 */
+        }
+        if (i + extra >= bytes) {
+            return false;  /* 截断的多字节序列 */
+        }
+        for (int32_t k = 1; k <= extra; ++k) {
+            const uint8_t cont = static_cast<uint8_t>(text[i + k]);
+            if ((cont & 0xC0u) != 0x80u) {
+                return false;
+            }
+            code = (code << 6) | (cont & 0x3Fu);
+        }
+        if (extra == 1 && code < 0x80u) {
+            return false;  /* 过长编码 */
+        }
+        if (extra == 2 && code < 0x800u) {
+            return false;
+        }
+        if (extra == 3 && code < 0x10000u) {
+            return false;
+        }
+        if (code > 0x10FFFFu) {
+            return false;
+        }
+        if (code >= 0xD800u && code <= 0xDFFFu) {
+            return false;  /* UTF-16 代理区 */
+        }
+        i += extra + 1;
+    }
+    return true;
+}
+
+/* 写入标题（内核拷贝；传空 = 置空） */
+XgStatus setTitleText(WindowSlot* slot, const char* utf8) {
+    if (utf8 == nullptr) {
+        if (slot->title != nullptr) {
+            XgMem_Free(slot->title);
+            slot->title = nullptr;
+        }
+        slot->titleBytes = 0;
+        return XG_OK;
+    }
+    const int32_t bytes = static_cast<int32_t>(strlen(utf8));
+    if (bytes > kMaxTitleBytes) {
+        return XG_RANGE;  /* 超长标题：内核内部上限（防炸弹输入） */
+    }
+    if (!validUtf8(utf8, bytes)) {
+        return XG_BAD_PARAM;  /* 非法 UTF-8 */
+    }
+    void* mem = nullptr;
+    const XgStatus st = XgMem_Alloc(static_cast<size_t>(bytes) + 1u, &mem);
+    if (st != XG_OK) {
+        return st;
+    }
+    char* copy = static_cast<char*>(mem);
+    if (bytes > 0) {
+        memcpy(copy, utf8, static_cast<size_t>(bytes));
+    }
+    copy[bytes] = '\0';
+    if (slot->title != nullptr) {
+        XgMem_Free(slot->title);
+    }
+    slot->title = copy;
+    slot->titleBytes = bytes;
+    return XG_OK;
+}
+
+/* 窗口是否已丢失（平台已销毁：状态迁移，不可逆） */
+bool isLost(const WindowSlot* slot) {
+    return (slot->state & XG_WINDOW_STATE_LOST) != 0u;
+}
+
+/* 按"短句柄"（句柄低 32 位）在窗口表中唯一匹配（父窗口字段用） */
+XgStatus resolveShortParent(uint32_t shortId, WindowSlot** out) {
+    WindowSlot* found = nullptr;
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        WindowSlot* s = &gWindows.slots[i];
+        if (!s->used || s->doomed) {
+            continue;
+        }
+        if (static_cast<uint32_t>(s->handle & 0xFFFFFFFFu) != shortId) {
+            continue;
+        }
+        if (found != nullptr) {
+            return XG_BAD_PARAM;  /* 短句柄歧义：不猜 */
+        }
+        found = s;
+    }
+    if (found == nullptr) {
+        return XG_STALE_HANDLE;
+    }
+    *out = found;
+    return XG_OK;
+}
+
+} // namespace
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 公共 API
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgWindow_Create(const XgWindowDesc* desc, XgHandle* out) {
+    if (desc == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (desc->structSize != static_cast<int32_t>(sizeof(XgWindowDesc))) {
+        return XG_BAD_PARAM;
+    }
+    if (desc->width < 0 || desc->height < 0) {
+        return XG_BAD_PARAM;
+    }
+    if ((desc->flags & ~kAllFlags) != 0u) {
+        return XG_BAD_PARAM;  /* 保留位不得乱填 */
+    }
+    if ((desc->surfaceFormat & ~kAllFormats) != 0u) {
+        return XG_BAD_PARAM;
+    }
+    if (!XgI_PlatformReady()) {
+        return XG_PLATFORM_NO_BACKEND;  /* 窗口是平台对象：平台未初始化 */
+    }
+
+    /* 逻辑父窗口：短句柄唯一匹配；歧义即拒（不猜） */
+    WindowSlot* parentSlot = nullptr;
+    if (desc->parent != 0u) {
+        const XgStatus parentSt = resolveShortParent(desc->parent, &parentSlot);
+        if (parentSt != XG_OK) {
+            return parentSt;
+        }
+        if (isLost(parentSlot)) {
+            return XG_PLATFORM_WINDOW_LOST;  /* 父窗口已被平台销毁 */
+        }
+        const XgStatus affinity = XgThread_AssertAffinity(parentSlot->owner);
+        if (affinity != XG_OK) {
+            return affinity;
+        }
+    }
+
+    WindowSlot* slot = nullptr;
+    XgHandle handle = XG_HANDLE_NULL;
+    const XgStatus allocSt = allocSlot(&slot, &handle);
+    if (allocSt != XG_OK) {
+        return allocSt;
+    }
+    slot->flags = desc->flags;
+    slot->state = 0u;  /* 未映射：需显式 Show 才可见 */
+    slot->surfaceFormat = desc->surfaceFormat;
+    slot->x = desc->x;
+    slot->y = desc->y;
+    slot->width = desc->width;
+    slot->height = desc->height;
+    slot->title = nullptr;
+    slot->titleBytes = 0;
+    slot->native = nullptr;
+    slot->parent = XG_HANDLE_NULL;
+    slot->firstChild = XG_HANDLE_NULL;
+    slot->nextSibling = XG_HANDLE_NULL;
+
+    if (desc->title != nullptr) {
+        const XgStatus titleSt = setTitleText(slot, desc->title);
+        if (titleSt != XG_OK) {
+            releaseSlot(slot);  /* 回滚：不留半初始化窗口 */
+            return titleSt;
+        }
+    }
+
+    if (parentSlot != nullptr) {
+        slot->parent = parentSlot->handle;
+        slot->nextSibling = parentSlot->firstChild;
+        parentSlot->firstChild = handle;
+    }
+    *out = handle;
+    return XG_OK;
+}
+
+XgStatus XgWindow_Destroy(XgHandle window) {
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;  /* 平台已销毁：不可逆，无需再销毁 */
+    }
+    return destroyTree(window);
+}
+
+XgStatus XgWindow_Show(XgHandle window, uint32_t flags) {
+    if (XgHandle_IsNull(window)) {
+        return XG_BAD_PARAM;
+    }
+    if (flags != 0u) {
+        return XG_BAD_PARAM;  /* 保留位必须为 0 */
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;
+    }
+    slot->state |= XG_WINDOW_STATE_VISIBLE;
+    slot->state &= ~XG_WINDOW_STATE_MINIMIZED;  /* 映射即还原 */
+    return XG_OK;
+}
+
+XgStatus XgWindow_Hide(XgHandle window) {
+    if (XgHandle_IsNull(window)) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;
+    }
+    slot->state &= ~XG_WINDOW_STATE_VISIBLE;
+    slot->state &= ~XG_WINDOW_STATE_FOCUSED;  /* 隐藏的窗口不能持有焦点 */
+    return XG_OK;
+}
+
+XgStatus XgWindow_SetTitle(XgHandle window, const char* utf8) {
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;
+    }
+    return setTitleText(slot, utf8);
+}
+
+XgStatus XgWindow_AskTitle(XgHandle window, char* buf, int32_t cap, int32_t* len) {
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    const int32_t bytes = slot->titleBytes;
+    const int32_t need = bytes + 1;  /* 需求长度含结尾 NUL */
+    if (buf == nullptr) {
+        if (len != nullptr) {
+            *len = need;
+        }
+        return XG_OK;
+    }
+    if (cap <= 0) {
+        return XG_BAD_PARAM;
+    }
+    if (cap < need) {
+        if (len != nullptr) {
+            *len = need;
+        }
+        return XG_OVERFLOW;
+    }
+    if (bytes > 0) {
+        memcpy(buf, slot->title, static_cast<size_t>(bytes));
+    }
+    buf[bytes] = '\0';
+    if (len != nullptr) {
+        *len = bytes;
+    }
+    return XG_OK;
+}
+
+XgStatus XgWindow_SetBounds(XgHandle window, int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (width < 0 || height < 0) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;
+    }
+    slot->x = x;
+    slot->y = y;
+    slot->width = width;
+    slot->height = height;
+    return XG_OK;
+}
+
+XgStatus XgWindow_AskBounds(XgHandle window, int32_t* x, int32_t* y,
+                            int32_t* width, int32_t* height) {
+    if (x == nullptr || y == nullptr || width == nullptr || height == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    *x = slot->x;
+    *y = slot->y;
+    *width = slot->width;
+    *height = slot->height;
+    return XG_OK;
+}
+
+XgStatus XgWindow_AskState(XgHandle window, uint32_t* state) {
+    if (state == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    *state = slot->state;
+    return XG_OK;
+}
+
+XgStatus XgWindow_AskNativeHandle(XgHandle window, const void** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_PLATFORM_WINDOW_LOST;
+    }
+    if (slot->native == nullptr) {
+        /* 无窗口后端（离屏）：当前平台不暴露原生窗口句柄 ⇒ 如实报"能力缺失"，
+           **绝不返回伪指针**（伪指针会被上层当真实句柄解引用）。 */
+        return XG_UNSUPPORTED;
+    }
+    *out = slot->native;  /* borrowed：随窗口失效，调用方禁止释放 */
+    return XG_OK;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 内部访问（诊断快照 / 后端上报）
+ * ──────────────────────────────────────────────────────────────────────── */
+int32_t XgI_WindowLiveCount(void) {
+    int32_t count = 0;
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        const WindowSlot* slot = &gWindows.slots[i];
+        if (slot->used && !slot->doomed && !isLost(slot)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int32_t XgI_WindowCount(void) {
+    int32_t count = 0;
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        if (gWindows.slots[i].used) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    int32_t seen = 0;
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        const WindowSlot* slot = &gWindows.slots[i];
+        if (!slot->used) {
+            continue;
+        }
+        if (seen != index) {
+            ++seen;
+            continue;
+        }
+        out->handle = slot->handle;
+        out->flags = slot->flags;
+        out->state = slot->state;
+        out->surfaceFormat = slot->surfaceFormat;
+        out->x = slot->x;
+        out->y = slot->y;
+        out->width = slot->width;
+        out->height = slot->height;
+        out->parent = slot->parent;
+        out->title = slot->title;
+        out->hasNative = slot->native != nullptr;
+        return XG_OK;
+    }
+    return XG_RANGE;
+}
+
+XgStatus XgI_WindowMarkLost(XgHandle window) {
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (isLost(slot)) {
+        return XG_OK;  /* 幂等：重复上报不改变状态 */
+    }
+    slot->state |= XG_WINDOW_STATE_LOST;
+    slot->state &= ~XG_WINDOW_STATE_VISIBLE;  /* LOST 与 VISIBLE 互斥 */
+    slot->state &= ~XG_WINDOW_STATE_FOCUSED;
+    slot->native = nullptr;  /* 平台句柄随窗口消失 */
+    return XG_OK;
+}
+
+void XgI_WindowShutdown(void) {
+    for (uint32_t i = 0; i < gWindows.highWater; ++i) {
+        WindowSlot* slot = &gWindows.slots[i];
+        if (!slot->used) {
+            continue;
+        }
+        XgI_HiDpiUnbind(slot->handle);
+        releaseSlot(slot);
+    }
+    if (gWindows.slots != nullptr) {
+        XgMem_Free(gWindows.slots);
+    }
+    gWindows.slots = nullptr;
+    gWindows.capacity = 0u;
+    gWindows.highWater = 0u;
+}
