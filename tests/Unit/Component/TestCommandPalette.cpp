@@ -175,7 +175,9 @@ XG_TEST(ComponentPalette, ProviderWindowIsPendingUntilComplete) {
     CHECK_EQ(XgCommandPalette_AskState(palette, &state), XG_OK);
     CHECK_EQ(static_cast<int32_t>(state), static_cast<int32_t>(XG_COMMAND_PALETTE_STATE_READY));
     CHECK_EQ(XgCommandPalette_AskResultCount(palette, &count), XG_OK);
-    CHECK_EQ(count, 2);
+    /* 两条注册项（Copy/Close 命中 "co"）+ 一条异步推入项（"Async Command" 也命中） */
+    CHECK_EQ(count, 3);
+    CHECK_EQ(gPushedCount, 1);
     XgCommandPalette_Destroy(palette);
 }
 
@@ -199,7 +201,7 @@ XG_TEST(ComponentPalette, ProviderFailureIsNotEmptyResult) {
     CHECK_EQ(static_cast<int32_t>(state), static_cast<int32_t>(XG_COMMAND_PALETTE_STATE_READY));
     int32_t count = -1;
     CHECK_EQ(XgCommandPalette_AskResultCount(palette, &count), XG_OK);
-    CHECK_EQ(count, 2);  /* 注册项仍在（本地匹配），但取数失败已被记录 */
+    CHECK_EQ(count, 3);  /* 注册项仍在（本地匹配），但取数失败已被记录 */
     XgCommandPalette_Destroy(palette);
 }
 

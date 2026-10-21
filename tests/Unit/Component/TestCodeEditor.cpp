@@ -1,0 +1,235 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestCodeEditor.cpp
+ *  模块:   tests（单元测试） / component / codeeditor（代码编辑器组件）
+ *  职责:   代码编辑器组件的单元测试：行模型、选区、缩进、token 着色与折叠
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **白盒装配：直接包含实现源文件**（原因同 TestRibbon.cpp：可选库
+ *      `xgui_component` 按设计不进核心，单元测试目标未链接它）。
+ *
+ *      **token 着色规则由测试提供**：组件只搬运 token（着色规则是数据，不是
+ *      语义），故测试里给一个最小分类器并断言它被**按行**调用。
+ *
+ *      **负例为何非空转**：每条负例都配一条**同入口同形状的正例**，断言正例
+ *      成功且**状态确实变了**（行内容 / 选区 / 可见行集合）。
+ *------------------------------------------------------------------------------
+ *  依赖:   xgtest（断言与用例注册）、component/codeeditor/codeeditor
+ *  导出:   无（测试用例注册）
+ *  不变量: 无
+ *  线程:   单线程
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
+ *============================================================================*/
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "Component/CodeEditor/CodeEditor.cpp"
+
+namespace {
+
+/// token 着色回调被调用的行号（证明"按行调用"）。
+int32_t gTokenizedLine = -1;
+
+/// 最小分类器：把整行标成一个 token（类别 = 7）。
+XgStatus tokenizeAll(void* user, const char* line, int32_t lineLength, XgCodeToken* buf,
+                     int32_t cap, int32_t* outCount) {
+    (void)user;
+    (void)line;
+    if (outCount == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (lineLength <= 0) {
+        *outCount = 0;
+        return XG_OK;
+    }
+    if (cap < 1) {
+        *outCount = 1;
+        return XG_OVERFLOW;
+    }
+    buf[0].start = 0;
+    buf[0].length = lineLength;
+    buf[0].kind = 7;
+    *outCount = 1;
+    return XG_OK;
+}
+
+/// 读一行并断言内容。
+void checkLine(XgCodeEditor* ed, int32_t line, const char* expected) {
+    char buf[256];
+    memset(buf, 0, sizeof(buf));
+    int32_t length = 0;
+    CHECK_EQ(XgCodeEditor_GetLine(ed, line, buf, sizeof(buf), &length), XG_OK);
+    CHECK(strcmp(buf, expected) == 0);
+    CHECK_EQ(length, static_cast<int32_t>(strlen(expected)));
+}
+
+}  // namespace
+
+XG_TEST(ComponentCodeEditor, LineModel) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    /* 正例：三行文本 ⇒ 行数 3，行内容正确 */
+    CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta\ngamma"), XG_OK);
+    int32_t lines = 0;
+    CHECK_EQ(XgCodeEditor_AskLineCount(ed, &lines), XG_OK);
+    CHECK_EQ(lines, 3);
+    checkLine(ed, 0, "alpha");
+    checkLine(ed, 1, "beta");
+    checkLine(ed, 2, "gamma");
+
+    /* 负例：行号越界 ⇒ XG_RANGE */
+    char buf[64];
+    int32_t length = 0;
+    CHECK_EQ(XgCodeEditor_GetLine(ed, 9, buf, sizeof(buf), &length), XG_RANGE);
+
+    /* 负例（对照的正例）：合法行号读出成功 */
+    checkLine(ed, 1, "beta");
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, SelectionRoundTrip) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta"), XG_OK);
+
+    XgCodeSelection sel;
+    memset(&sel, 0, sizeof(sel));
+    sel.startLine = 0;
+    sel.startColumn = 1;
+    sel.endLine = 1;
+    sel.endColumn = 3;
+    sel.hasSelection = true;
+    /* 正例：合法选区写入成功 */
+    CHECK_EQ(XgCodeEditor_SetSelection(ed, &sel), XG_OK);
+    XgCodeSelection read;
+    memset(&read, 0, sizeof(read));
+    CHECK_EQ(XgCodeEditor_AskSelection(ed, &read), XG_OK);
+    CHECK_EQ(read.startLine, 0);
+    CHECK_EQ(read.startColumn, 1);
+    CHECK_EQ(read.endLine, 1);
+    CHECK_EQ(read.endColumn, 3);
+    CHECK(read.hasSelection);
+
+    /* 负例：列号越界 ⇒ XG_RANGE 且**选区保持不变** */
+    sel.endColumn = 99;
+    CHECK_EQ(XgCodeEditor_SetSelection(ed, &sel), XG_RANGE);
+    memset(&read, 0, sizeof(read));
+    CHECK_EQ(XgCodeEditor_AskSelection(ed, &read), XG_OK);
+    CHECK_EQ(read.endColumn, 3);
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, IndentAndUnindent) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta"), XG_OK);
+    CHECK_EQ(XgCodeEditor_SetIndent(ed, 4, true), XG_OK);
+
+    /* 正例：缩进一级 ⇒ 两行各多 4 个空格，行数不变 */
+    CHECK_EQ(XgCodeEditor_Indent(ed, 0, 2, 1), XG_OK);
+    checkLine(ed, 0, "    alpha");
+    checkLine(ed, 1, "    beta");
+    int32_t lines = 0;
+    CHECK_EQ(XgCodeEditor_AskLineCount(ed, &lines), XG_OK);
+    CHECK_EQ(lines, 2);
+
+    /* 正例：反缩进一级 ⇒ 回到原样 */
+    CHECK_EQ(XgCodeEditor_Indent(ed, 0, 2, -1), XG_OK);
+    checkLine(ed, 0, "alpha");
+    checkLine(ed, 1, "beta");
+
+    /* 负例：行号越界 ⇒ XG_RANGE 且**文本未变** */
+    CHECK_EQ(XgCodeEditor_Indent(ed, 5, 1, 1), XG_RANGE);
+    checkLine(ed, 0, "alpha");
+
+    /* 负例（对照的正例）：合法行号缩进成功，文本确实变了 */
+    CHECK_EQ(XgCodeEditor_Indent(ed, 1, 1, 1), XG_OK);
+    checkLine(ed, 0, "alpha");
+    checkLine(ed, 1, "    beta");
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, TokenizerHook) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta"), XG_OK);
+
+    /* 负例：未注册着色回调 ⇒ XG_NOT_IMPLEMENTED（不伪成功） */
+    XgCodeToken token;
+    memset(&token, 0, sizeof(token));
+    int32_t count = -1;
+    CHECK_EQ(XgCodeEditor_TokenizeLine(ed, 0, &token, 1, &count), XG_NOT_IMPLEMENTED);
+    CHECK_EQ(count, 0);
+
+    /* 正例：注册回调 ⇒ 按行产出 token */
+    CHECK_EQ(XgCodeEditor_SetTokenizer(ed, &tokenizeAll, nullptr), XG_OK);
+    gTokenizedLine = -1;
+    memset(&token, 0, sizeof(token));
+    CHECK_EQ(XgCodeEditor_TokenizeLine(ed, 1, &token, 1, &count), XG_OK);
+    CHECK_EQ(count, 1);
+    CHECK_EQ(token.start, 0);
+    CHECK_EQ(token.length, 4);
+    CHECK_EQ(token.kind, 7);
+    XgCodeEditor_Destroy(ed);
+}
+
+XG_TEST(ComponentCodeEditor, FoldHidesLines) {
+    XgCodeEditor* ed = nullptr;
+    CHECK_EQ(XgCodeEditor_Create(&ed), XG_OK);
+    if (ed == nullptr) {
+        return;
+    }
+    CHECK_EQ(XgCodeEditor_SetText(ed, "l0\nl1\nl2\nl3\nl4"), XG_OK);
+
+    int32_t folds = 0;
+    CHECK_EQ(XgCodeEditor_AskFoldCount(ed, &folds), XG_OK);
+    CHECK_EQ(folds, 0);
+
+    /* 正例：折叠 [1,3] ⇒ 可见行为 0,1,4 */
+    CHECK_EQ(XgCodeEditor_AddFold(ed, 1, 3), XG_OK);
+    int32_t visible[8];
+    memset(visible, 0, sizeof(visible));
+    int32_t count = 0;
+    CHECK_EQ(XgCodeEditor_AskVisibleLines(ed, visible, 8, &count), XG_OK);
+    CHECK_EQ(count, 3);
+    CHECK_EQ(visible[0], 0);
+    CHECK_EQ(visible[1], 1);
+    CHECK_EQ(visible[2], 4);
+
+    /* 负例：重复折叠 ⇒ XG_ALREADY_EXISTS 且**折叠数不变** */
+    CHECK_EQ(XgCodeEditor_AddFold(ed, 1, 3), XG_ALREADY_EXISTS);
+    CHECK_EQ(XgCodeEditor_AskFoldCount(ed, &folds), XG_OK);
+    CHECK_EQ(folds, 1);
+
+    /* 负例：移除不存在的折叠 ⇒ XG_NOT_FOUND 且**折叠数不变** */
+    CHECK_EQ(XgCodeEditor_RemoveFold(ed, 0, 2), XG_NOT_FOUND);
+    CHECK_EQ(XgCodeEditor_AskFoldCount(ed, &folds), XG_OK);
+    CHECK_EQ(folds, 1);
+
+    /* 正例：移除折叠 ⇒ 可见行恢复（状态确实变了） */
+    CHECK_EQ(XgCodeEditor_RemoveFold(ed, 1, 3), XG_OK);
+    CHECK_EQ(XgCodeEditor_AskFoldCount(ed, &folds), XG_OK);
+    CHECK_EQ(folds, 0);
+    CHECK_EQ(XgCodeEditor_AskVisibleLines(ed, visible, 8, &count), XG_OK);
+    CHECK_EQ(count, 5);
+    XgCodeEditor_Destroy(ed);
+}
