@@ -18,6 +18,14 @@
  *      静默"的取舍——一个内核自己都没登记的错误码，说明有代码路径绕过了契约，
  *      此时把它判成温和等于替它开脱。
  *
+ *      **公共头新增的码，必须同步登记到这里（rev3 补登记）**：
+ *        公共头加了码而本表没登记 ⇒ 该码**没有可读文本**（查表落哨兵
+ *        "XG_UNKNOWN" + 默认 SERIOUS）⇒ 宿主拿到它打印不出任何有意义的信息。
+ *        ⚠ 这一类偏差**现有门禁全都看不见**：sigcheck 只看函数签名、ghostapi
+ *          查的是符号在不在、exportcount 查的是公共头自身的导出一致性 ⇒
+ *          **只有"逐码查表结果"才看得见**（tests/Unit/Core/TestStatus.cpp 的
+ *          期望表就是这道网）。补登记的纪律：**公共面加了东西，实现侧必须跟上**。
+ *
  *      **查表是 O(1) 直查，不是线性扫描（rev2 性能修复）**：
  *        原实现逐条比较登记项的 (段号, 段内序号) ⇒ 查一个码的代价**随登记表
  *        长度线性增长**。实测：Platform 段从 4 条扩到 15 条后，查一个 Draw 段
@@ -38,6 +46,7 @@
  *  变更:
  *      2026-10-20  rev1  初版（W1-O100）
  *      2026-10-21  rev2  查表由线性扫描改为 O(1) 直查（性能回退修复，语义不变）
+ *      2026-10-21  rev3  补登记 XG_DRAW_IMAGE_OFFSET / XG_APP_IO_OPEN_FAILED
  *============================================================================*/
 #include "XGUI/Core/Status.h"
 
@@ -99,6 +108,7 @@ constexpr StatusEntry kStatusTable[] = {
     { XG_SEG_DRAW, 3, XG_SEV_SERIOUS, "DRAW_IMAGE_DECODE" },
     { XG_SEG_DRAW, 4, XG_SEV_SERIOUS, "DRAW_IMAGE_LIMIT" },
     { XG_SEG_DRAW, 5, XG_SEV_SERIOUS, "DRAW_DEGENERATE" },
+    { XG_SEG_DRAW, 6, XG_SEV_SERIOUS, "DRAW_IMAGE_OFFSET" },
 
     /* ── Text 段 ── */
     { XG_SEG_TEXT, 1, XG_SEV_SERIOUS, "TEXT_NO_FONT" },
@@ -145,6 +155,9 @@ constexpr StatusEntry kStatusTable[] = {
     { XG_SEG_WIDGET, 7, XG_SEV_MILD,    "WIDGET_KIND_LOCKED" },
     { XG_SEG_WIDGET, 8, XG_SEV_MILD,    "WIDGET_HOOK_CONFLICT" },
     { XG_SEG_WIDGET, 9, XG_SEV_MILD,    "WIDGET_VIEW_RANGE_INVALID" },
+
+    /* ── App 段 ── */
+    { XG_SEG_APP, 1, XG_SEV_SERIOUS, "APP_IO_OPEN_FAILED" },
 
     /* ── A11y 段 ── */
     { XG_SEG_A11Y, 1, XG_SEV_SERIOUS, "A11Y_NO_SEMANTIC" },

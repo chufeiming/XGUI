@@ -17,10 +17,12 @@
  *      XG_SEV_SERIOUS）。⇒ 生产实现与参照实现在**全码空间**上逐码对账，
  *        任何一条文本/严重级的漂移都会立刻红。
  *
- *      **登记表缺口按"当前行为"锁定**：公共头里 XG_DRAW_IMAGE_OFFSET 与
- *      XG_APP_IO_OPEN_FAILED 目前**未收录进登记表**（历史缺口，非本次引入），
- *      故它们的当前行为是哨兵文本 + 默认严重级——本用例照实锁定，将来若补
- *      登记，需同步更新这两行期望（见台账待裁项）。
+ *      **这张表同时是"公共头 ⇄ 实现侧登记表"的对账面**：公共头加了码而实现侧
+ *      漏登记 ⇒ 该码**没有可读文本**（查表落哨兵）⇒ 宿主打印不出有意义信息。
+ *      ⚠ 现有门禁全都看不见这一类偏差（sigcheck 只看函数签名、ghostapi 查符号
+ *        在不在、exportcount 查公共头自身一致性）⇒ **只有逐码查表结果看得见**。
+ *      本次补登记的 XG_DRAW_IMAGE_OFFSET / XG_APP_IO_OPEN_FAILED 正是这样暴露的
+ *      ⇒ 本表就是那道网：**公共头新增错误码时必须同步增改本表**。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（公共头）
  *  导出:   无（测试用例注册）
@@ -46,7 +48,11 @@ struct ExpectedRow {
     const char* text;
 };
 
-/* ── 期望表：登记表 79 条 + 公共头已定义但未收录的 2 条 ──────────────────── */
+/* ── 期望表：**公共头的每一个错误码各一行**（81 条，按段序，与登记表同序） ──
+ * ⚠ 这张表同时是"公共头 ⇄ 实现侧登记表"的对账面：公共头加码而实现侧漏登记，
+ *   本表就与实现分叉（本次补登记的两条码正是这样暴露出来的）。
+ *   ⇒ **公共头新增/改动错误码时，本表必须同步增改**（否则门禁全绿而行为已漂）。
+ * ---------------------------------------------------------------------- */
 const ExpectedRow kExpected[] = {
     { XG_BAD_PARAM,                    XG_SEV_SERIOUS, "BAD_PARAM" },
     { XG_OOM,                          XG_SEV_FATAL, "OOM" },
@@ -85,6 +91,7 @@ const ExpectedRow kExpected[] = {
     { XG_DRAW_IMAGE_DECODE,            XG_SEV_SERIOUS, "DRAW_IMAGE_DECODE" },
     { XG_DRAW_IMAGE_LIMIT,             XG_SEV_SERIOUS, "DRAW_IMAGE_LIMIT" },
     { XG_DRAW_DEGENERATE,              XG_SEV_SERIOUS, "DRAW_DEGENERATE" },
+    { XG_DRAW_IMAGE_OFFSET,            XG_SEV_SERIOUS, "DRAW_IMAGE_OFFSET" },
     { XG_TEXT_NO_FONT,                 XG_SEV_SERIOUS, "TEXT_NO_FONT" },
     { XG_TEXT_ENCODING,                XG_SEV_SERIOUS, "TEXT_ENCODING" },
     { XG_TEXT_TOO_LONG,                XG_SEV_SERIOUS, "TEXT_TOO_LONG" },
@@ -121,15 +128,13 @@ const ExpectedRow kExpected[] = {
     { XG_WIDGET_KIND_LOCKED,           XG_SEV_MILD, "WIDGET_KIND_LOCKED" },
     { XG_WIDGET_HOOK_CONFLICT,         XG_SEV_MILD, "WIDGET_HOOK_CONFLICT" },
     { XG_WIDGET_VIEW_RANGE_INVALID,    XG_SEV_MILD, "WIDGET_VIEW_RANGE_INVALID" },
+    { XG_APP_IO_OPEN_FAILED,           XG_SEV_SERIOUS, "APP_IO_OPEN_FAILED" },
     { XG_A11Y_NO_SEMANTIC,             XG_SEV_SERIOUS, "A11Y_NO_SEMANTIC" },
     { XG_A11Y_TREE_BROKEN,             XG_SEV_SERIOUS, "A11Y_TREE_BROKEN" },
     { XG_A11Y_UNSUPPORTED,             XG_SEV_MILD, "A11Y_UNSUPPORTED" },
     { XG_A11Y_MAPPING_MISSING,         XG_SEV_SERIOUS, "A11Y_MAPPING_MISSING" },
     { XG_A11Y_NOT_REGISTERED,          XG_SEV_MILD, "A11Y_NOT_REGISTERED" },
     { XG_A11Y_ROLE_LOCKED,             XG_SEV_MILD, "A11Y_ROLE_LOCKED" },
-    /* ── 公共头已定义但登记表未收录（历史缺口，当前行为 = 哨兵 + 默认严重级） ── */
-    { XG_DRAW_IMAGE_OFFSET,            XG_SEV_SERIOUS, "XG_UNKNOWN" },
-    { XG_APP_IO_OPEN_FAILED,           XG_SEV_SERIOUS, "XG_UNKNOWN" },
 };
 
 constexpr int kExpectedCount = static_cast<int>(sizeof(kExpected) / sizeof(kExpected[0]));
@@ -181,7 +186,8 @@ void checkOne(XgStatus st) {
 /* ── 逐码：文本与严重级逐条比对期望值 ──────────────────────────────────────── */
 
 XG_TEST(Core, StatusTextPerCodeUnchanged) {
-    /* 期望表条数是"登记表规模"的快照：少一条 ⇒ 有人漏登记或改错了码 */
+    /* 期望表条数 == **公共头错误码总数**（81）：少一条 ⇒ 公共头加了码而本表没同步
+     * （那正是本次补登记暴露的那类偏差）；多一条 ⇒ 本表有公共头不存在的码。 */
     CHECK_EQ(kExpectedCount, 81);
     for (int i = 0; i < kExpectedCount; ++i) {
         const char* got = XgStatus_Text(kExpected[i].code);
@@ -237,9 +243,9 @@ XG_TEST(Core, StatusUnknownCodeSentinelUnchanged) {
     const XgStatus unknowns[] = {
         XG_MAKE_STATUS(XG_SEG_CORE, 18),        /* Core 段下一号（尚未登记） */
         XG_MAKE_STATUS(XG_SEG_PLATFORM, 16),    /* Platform 段下一号 */
-        XG_MAKE_STATUS(XG_SEG_DRAW, 6),         /* XG_DRAW_IMAGE_OFFSET 未收录 */
+        XG_MAKE_STATUS(XG_SEG_DRAW, 7),         /* Draw 段下一号（6 号已登记） */
         XG_MAKE_STATUS(XG_SEG_SHELL, 1),        /* Shell 段无登记码 */
-        XG_MAKE_STATUS(XG_SEG_APP, 1),          /* XG_APP_IO_OPEN_FAILED 未收录 */
+        XG_MAKE_STATUS(XG_SEG_APP, 2),          /* App 段下一号（1 号已登记） */
         XG_MAKE_STATUS(XG_SEG_EXT, 1),          /* 扩展段无登记码 */
         XG_MAKE_STATUS(0x0FFE, 0x7FFF),         /* 未定义段 */
         XG_MAKE_STATUS(XG_SEG_CORE, 0xFFFF),    /* 段内序号越界（注意：序号 0 是 XG_OK） */
