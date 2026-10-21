@@ -617,6 +617,9 @@ XgStatus compileAst(Builder* c, const Ast* ast, int32_t root) {
     while (sp > 0) {
         --sp;
         const Task task = tasks[sp];
+        if (task.node < 0 || task.node >= ast->count) {
+            return XG_BAD_PARAM;  /* 防御：节点下标越界（不应发生） */
+        }
         const Node& node = ast->nodes[task.node];
         if (task.phase == 0) {
             switch (node.type) {
@@ -675,10 +678,8 @@ XgStatus compileAst(Builder* c, const Ast* ast, int32_t root) {
                     break;
                 }
                 case NodeType::Cat:
-                case NodeType::Alt:
-                case NodeType::Star:
-                case NodeType::Plus:
-                case NodeType::Quest: {
+                case NodeType::Alt: {
+                    /* 两个子节点都要编译（串联/分支各有两个孩子） */
                     if (sp + 3 >= kMaxTasks) {
                         return XG_OVERFLOW;
                     }
@@ -687,6 +688,21 @@ XgStatus compileAst(Builder* c, const Ast* ast, int32_t root) {
                     ++sp;
                     tasks[sp].node = node.b;
                     tasks[sp].phase = 0;
+                    ++sp;
+                    tasks[sp].node = node.a;
+                    tasks[sp].phase = 0;
+                    ++sp;
+                    break;
+                }
+                case NodeType::Star:
+                case NodeType::Plus:
+                case NodeType::Quest: {
+                    /* 量词只有一个孩子（**b 未使用** ⇒ 不可压入任务栈） */
+                    if (sp + 2 >= kMaxTasks) {
+                        return XG_OVERFLOW;
+                    }
+                    tasks[sp].node = task.node;
+                    tasks[sp].phase = 1;
                     ++sp;
                     tasks[sp].node = node.a;
                     tasks[sp].phase = 0;
