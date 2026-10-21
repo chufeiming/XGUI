@@ -284,6 +284,12 @@ XgStatus BuildFixture(const Variant& variant, Fixture* out) {
 }
 
 /// 销毁夹具。
+///
+/// ⚠ **顺序要紧**：样式表是 **arena-scoped**（`XgStyleSheet_Parse(arena, …)`），
+///   而主题持有该样式表 ⇒ **必须先解绑样式表、再销毁 Arena**。
+///   反过来（先销毁 Arena）会让主题侧的变量依赖表指向已释放内存 ⇒
+///   下一次 `XgTheme_SetVariable` 触发 **heap-use-after-free**（ASan 实测）。
+///   ⇒ 这条顺序是**引擎契约要求**，本台据此记录并遵守（缺陷登记见交付报告）。
 void DestroyFixture(Fixture* fx) {
     if (fx == nullptr) {
         return;
@@ -293,6 +299,10 @@ void DestroyFixture(Fixture* fx) {
     }
     if (fx->root != XG_HANDLE_NULL) {
         (void)XgWidget_DestroyNow(fx->root);
+    }
+    if (fx->theme != XG_HANDLE_NULL) {
+        /* 先解绑样式表（释放主题对 arena 内存的引用） */
+        (void)XgTheme_SetStyleSheet(fx->theme, XG_HANDLE_NULL);
     }
     if (fx->arena != nullptr) {
         (void)XgArena_Destroy(fx->arena);
