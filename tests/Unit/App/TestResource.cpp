@@ -17,6 +17,12 @@
  *
  *      **负例为何非空转**：每个负例都配同入口同形状的正例，并断言
  *      ① 正例确实读到了内容，② 负例**读不到**（返回码/空指针）且状态没被改。
+ *
+ *      **两段式口径**：`XgResource_ReadBytes` 的"需求字节数"**含结尾 NUL**
+ *      （与厂内两段式文本交付 `XgI_CopyTwoStage` 同口径，见
+ *      `Platform/Internal/SurfaceImpl.h`）：查询（buf=NULL/cap=0）与缓冲不足
+ *      （XG_OVERFLOW）都写**需求长度**（载荷 + 1），成功则写**实际长度**
+ *      （不含结尾 NUL）且内容以 NUL 结尾。
  *------------------------------------------------------------------------------
  *  依赖:   framework/assert、framework/runner、app/resource、app/application
  *  导出:   无（测试用例注册）
@@ -25,6 +31,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L9 应用层真实实现：资源包测试）
+ *      2026-10-21  rev2  修 ReadBytes 用例的两段式期望：需求字节数含结尾 NUL
+ *                       （10 ⇒ 11），并补 NUL 结尾断言、cap 恰等于载荷长度的
+ *                       边界负例、非法 buf/cap 组合负例与两段式闭环正例
  *============================================================================*/
 #include <stddef.h>
 #include <stdio.h>
@@ -104,7 +113,8 @@ XG_TEST(AppResource, OpenMountFindRead) {
     char buffer[64];
     int32_t len = 0;
     CHECK_EQ(XgResource_ReadBytes("icons/logo.txt", buffer, 64, &len), XG_OK);
-    CHECK_EQ(len, static_cast<int32_t>(payload.size()));
+    CHECK_EQ(len, static_cast<int32_t>(payload.size()));  /* 实际长度（不含结尾 NUL） */
+    CHECK_EQ(buffer[payload.size()], '\0');               /* 内容以 NUL 结尾（公共头契约） */
     CHECK(strcmp(buffer, payload.c_str()) == 0);
 
     CHECK_EQ(XgResource_Unmount(bundle), XG_OK);
@@ -221,23 +231,44 @@ XG_TEST(AppResource, ReadBytesOverflowAndTwoStage) {
     CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_OK);
     CHECK_EQ(XgResource_Mount(bundle), XG_OK);
     int32_t needed = 0;
-    /* 两段式：先查需求长度 */
+    /* 两段式：先查需求长度。**需求字节数含结尾 NUL**（与厂内两段式文本交付
+     * `XgI_CopyTwoStage` 同口径：查询写需求长度、成功写实际长度不含 NUL）⇒
+     * 10 字节载荷的需求长度是 11（不是 10）。 */
     CHECK_EQ(XgResource_ReadBytes("a.txt", nullptr, 0, &needed), XG_OK);
-    CHECK_EQ(needed, 10);
-    /* 负例：缓冲不足 ⇒ XG_OVERFLOW 且写回需求长度 */
+    CHECK_EQ(needed, 11);
+    /* 负例：缓冲不足 ⇒ XG_OVERFLOW 且写回需求长度（含结尾 NUL） */
     char small[4];
     int32_t smallLen = 0;
     CHECK_EQ(XgResource_ReadBytes("a.txt", small, 4, &smallLen), XG_OVERFLOW);
-    CHECK_EQ(smallLen, 10);
+    CHECK_EQ(smallLen, 11);
+    /* 负例（边界）：cap 恰等于载荷字节数（10）⇒ 仍差结尾 NUL ⇒ XG_OVERFLOW
+     * （若实现把需求长度报成 10，这里就会越界写 1 字节 ⇒ ASan 可抓） */
+    char exact[10];
+    int32_t exactLen = 0;
+    CHECK_EQ(XgResource_ReadBytes("a.txt", exact, 10, &exactLen), XG_OVERFLOW);
+    CHECK_EQ(exactLen, 11);
+    /* 负例：buf/cap 的其余非法组合 ⇒ XG_BAD_PARAM（buf 非空但 cap 为 0；
+     * buf 为空但 cap 非 0） */
+    char one[1];
+    int32_t badLen = 0;
+    CHECK_EQ(XgResource_ReadBytes("a.txt", one, 0, &badLen), XG_BAD_PARAM);
+    CHECK_EQ(XgResource_ReadBytes("a.txt", nullptr, 4, &badLen), XG_BAD_PARAM);
     /* 负例：资源不存在 */
     int32_t missLen = 0;
     CHECK_EQ(XgResource_ReadBytes("no.txt", small, 4, &missLen), XG_NOT_FOUND);
-    /* 正例对照：缓冲足够 ⇒ 读出全部内容 */
+    /* 正例对照：缓冲足够 ⇒ 读出全部内容（且以 NUL 结尾） */
     char buffer[32];
     int32_t len = 0;
     CHECK_EQ(XgResource_ReadBytes("a.txt", buffer, 32, &len), XG_OK);
     CHECK_EQ(len, 10);
     CHECK(memcmp(buffer, payload.data(), 10) == 0);
+    CHECK_EQ(buffer[10], '\0');
+    /* 正例对照（两段式闭环）：按查询给出的需求长度**精确**分配 ⇒ 恰好够用 */
+    char exactFit[11];
+    int32_t exactFitLen = 0;
+    CHECK_EQ(XgResource_ReadBytes("a.txt", exactFit, needed, &exactFitLen), XG_OK);
+    CHECK_EQ(exactFitLen, 10);
+    CHECK(strcmp(exactFit, payload.c_str()) == 0);
     CHECK_EQ(XgResource_Unmount(bundle), XG_OK);
     CHECK_EQ(XgResource_Close(bundle), XG_OK);
     removeFile();

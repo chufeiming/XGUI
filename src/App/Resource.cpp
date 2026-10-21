@@ -39,6 +39,18 @@
  *      `XgResource_ReadBytes` 读出的是 **owned**（写进调用方的缓冲）。
  *      混用这两种是悬垂指针的头号来源。
  *
+ *      **`XgResource_ReadBytes` 与厂内两段式文本交付同口径**（`XgI_CopyTwoStage`，
+ *      见 `Platform/Internal/SurfaceImpl.h`）：
+ *        · 资源内容恒以 **NUL 结尾**（与 `XgResource_Find` 的借用视图同形）⇒
+ *          **需求字节数 = 载荷字节数 + 1**；
+ *        · 两段式查询（buf=NULL 且 cap=0）写 `len` = 需求字节数（**含**结尾
+ *          NUL），返回 XG_OK；
+ *        · 缓冲不足（cap < 需求字节数）⇒ XG_OVERFLOW，`len` 写需求字节数；
+ *        · 成功 ⇒ 拷贝载荷 + NUL，`len` 写**实际长度（不含结尾 NUL）**。
+ *      ⚠ **口径反了会静默越界**：若把"需求字节数"报成载荷字节数，调用方按
+ *      两段式分配到的缓冲恰好装不下结尾 NUL ⇒ 写 NUL 时越界 1 字节；反之若
+ *      拷贝时不补 NUL，调用方按 strcmp 读就会读到缓冲外的垃圾。
+ *
  *      **本层自己做文件 IO**：L1 平台层没有文件 IO 导出（窗口/表面/显示器/
  *      主题/剪贴板/光标/输入设备），资源包是 L9 自己的概念 ⇒ 读文件不依赖 L1。
  *------------------------------------------------------------------------------
@@ -51,6 +63,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L9 应用层真实实现：资源包与资源查找）
+ *      2026-10-21  rev2  修 ReadBytes 的两段式口径：内容补 NUL 结尾、查询与
+ *                       溢出报"含结尾 NUL 的需求字节数"（与 XgI_CopyTwoStage
+ *                       同口径；此前报载荷字节数且不补 NUL ⇒ 调用方按两段式
+ *                       分配会差 1 字节，strcmp 读会越界）
  *============================================================================*/
 #include "App/Internal/AppStore.h"
 #include "App/Internal/AppTypes.h"
@@ -504,26 +520,36 @@ XgStatus XgResource_ReadBytes(const char* path, void* buf, int32_t cap, int32_t*
     if (st != XG_OK) {
         return st;  /* XG_NOT_FOUND：资源不存在 */
     }
-    if (buf == nullptr && cap == 0) {
+    /* **需求字节数含结尾 NUL**（与厂内两段式文本交付 `XgI_CopyTwoStage` 同口径）：
+     * 资源内容恒以 NUL 结尾（与 `XgResource_Find` 的借用视图同形）⇒ 需求 = 载荷 + 1。
+     * 条目字节上限 1 MiB（XG_APP_MAX_ENTRY_BYTES）⇒ 不会溢出 int32。 */
+    const int32_t need = static_cast<int32_t>(bytes) + 1;
+    if (buf == nullptr) {
+        /* 两段式查询：只有 (buf == NULL 且 cap == 0) 是合法组合（公共头的
+         * 两段式约定）；buf 为空但 cap 非 0 ⇒ 组合非法。 */
+        if (cap != 0) {
+            return XG_BAD_PARAM;
+        }
         if (len != nullptr) {
-            *len = static_cast<int32_t>(bytes);  /* 两段式：只查需求长度 */
+            *len = need;  /* 需求长度（含结尾 NUL） */
         }
         return XG_OK;
     }
-    if (buf == nullptr || cap <= 0) {
-        return XG_BAD_PARAM;
+    if (cap <= 0) {
+        return XG_BAD_PARAM;  /* buf 非空但 cap <= 0 */
     }
-    if (cap < static_cast<int32_t>(bytes)) {
+    if (cap < need) {
         if (len != nullptr) {
-            *len = static_cast<int32_t>(bytes);
+            *len = need;  /* 需求长度（含结尾 NUL） */
         }
         return XG_OVERFLOW;
     }
     if (bytes > 0u) {
         memcpy(buf, data, bytes);
     }
+    static_cast<uint8_t*>(buf)[bytes] = 0u;  /* 结尾 NUL（len 不含它） */
     if (len != nullptr) {
-        *len = static_cast<int32_t>(bytes);
+        *len = static_cast<int32_t>(bytes);  /* 实际长度（不含结尾 NUL） */
     }
     return XG_OK;
 }
