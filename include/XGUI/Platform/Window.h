@@ -21,14 +21,21 @@
  *      **几何一律逻辑像素**：平台折算在 L1 边界完成一次；上层不接触设备像素。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgWindowDesc、XgWindowFlags、XgWindowState、XG_WINDOW_FLAG_*、
- *          XG_WINDOW_STATE_*、XgWindow_Create/Destroy/Show/Hide/SetTitle/
- *          AskTitle/SetBounds/AskBounds/AskState/AskNativeHandle
- *  不变量: 同一窗口的状态位中 LOST 与 VISIBLE 互斥；宽高参数非负
+ *  导出:   XgWindowDesc、XgWindowFlags、XgWindowState、XgWindowInfo、
+ *          XG_WINDOW_FLAG_*、XG_WINDOW_STATE_*、XgWindow_Create/Destroy/Show/Hide/
+ *          SetTitle/AskTitle/SetBounds/AskBounds/AskState/AskNativeHandle/
+ *          AskCount/AskInfo
+ *  不变量: 同一窗口的状态位中 LOST 与 VISIBLE 互斥；宽高参数非负；
+ *          窗口枚举只含**存活**窗口（平台已销毁者不在其中）
  *  线程:   ctx-confined（窗口属创建它的线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-21  rev2  负责人冻结三处：`XgWindowDesc.parent` 由 uint32_t 改
+ *                      `XgHandle`（64 位句柄用 32 位存会静默截断 ⇒ 父句柄可能
+ *                      变成别的窗口）；补窗口枚举 `XgWindow_AskCount/AskInfo`
+ *                      （解 L9 的"窗口存活"判据缺口）；补 `XG_UNSUPPORTED`
+ *                      （无真实窗口后端）与 `XG_RANGE`（标题超长）两个未列返回码
  *============================================================================*/
 #ifndef XGUI_PLATFORM_WINDOW_H
 #define XGUI_PLATFORM_WINDOW_H
@@ -72,7 +79,10 @@ typedef struct XgWindowDesc {
     int32_t    width;         ///< 初始宽（逻辑像素，非负）
     int32_t    height;        ///< 初始高（逻辑像素，非负）
     uint32_t   flags;         ///< 窗口标志位（XG_WINDOW_FLAG_*）
-    uint32_t   parent;        ///< 父窗口句柄（0 = 顶层；**逻辑**父子，非平台子窗口）
+    XgHandle   parent;        ///< 父窗口句柄（XG_HANDLE_NULL = 顶层；**逻辑**父子，
+                              ///< 非平台子窗口）。⚠ 2026-10-21 由 `uint32_t` 改为
+                              ///< `XgHandle`：句柄是 **64 位**，用 32 位存会**静默截断**
+                              ///< （高位丢失 ⇒ 父句柄变成别的窗口）。
     uint32_t   surfaceFormat; ///< 期望的表面格式位（XG_SURFACE_FORMAT_*）
 } XgWindowDesc;
 
@@ -137,6 +147,7 @@ XgStatus XgWindow_Hide(XgHandle window);
  * @retval XG_BAD_PARAM            utf8 非 NUL 结尾的非法编码。
  * @retval XG_STALE_HANDLE         句柄悬空（世代号不匹配）。
  * @retval XG_PLATFORM_WINDOW_LOST 窗口已被平台销毁。
+ * @retval XG_RANGE                标题超过长度上限（64 KiB；**不截断**）。
  * @note 标题会被内核复制，调用方可在返回后立即释放 utf8。
  * @warning 窗口属创建它的线程；跨线程访问返回 XG_WRONG_THREAD。
  */
@@ -209,9 +220,57 @@ XgStatus XgWindow_AskState(XgHandle window, uint32_t* state);
  * @retval XG_BAD_PARAM            out 为空。
  * @retval XG_STALE_HANDLE         句柄悬空（世代号不匹配）。
  * @retval XG_PLATFORM_WINDOW_LOST 窗口已被平台销毁。
+ * @retval XG_UNSUPPORTED          当前平台**无真实窗口后端**（离屏/无 DISPLAY）
+ *                                ⇒ 不得写出参、不得返回伪指针（MILD 级）。
  * @note 所有权为 **borrowed**：随窗口失效，**禁止释放**；仅供后端互操作使用。
+ * @note 宿主若要预先知道"本平台有无真实窗口"，查能力位
+ *       `XG_PLATFORM_CAP_WINDOW_NATIVE`（见 `Platform.h`），**不要**靠本函数
+ *       返回 UNSUPPORTED 反推（那是错误路径，不是能力查询）。
  */
 XgStatus XgWindow_AskNativeHandle(XgHandle window, const void** out);
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 窗口枚举（2026-10-21 负责人冻结）
+ *
+ *  解决 L9 的依赖缺口 G3：「应用销毁时是否仍有窗口存活」此前**不可判定**
+ *  （L1 公共面没有枚举出口 ⇒ L9 只能拿"已挂载资源包"当替代判据）。
+ *  ⇒ 冻结为 L1 内的**只读快照**接口：值拷贝、不转移任何所有权、不跨层。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/// 窗口快照（版本化：structSize 打头）
+typedef struct XgWindowInfo {
+    int32_t  structSize;  ///< **必须** = sizeof(XgWindowInfo)（向前兼容守卫）
+    uint64_t handle;      ///< 窗口句柄（`XgHandle` 的位模式，当**不透明标识**用）
+    uint32_t state;       ///< 状态位（XG_WINDOW_STATE_*）
+    uint32_t flags;       ///< 窗口标志位（XG_WINDOW_FLAG_*）
+    int32_t  x;           ///< 左（逻辑像素）
+    int32_t  y;           ///< 上（逻辑像素）
+    int32_t  width;       ///< 宽（逻辑像素）
+    int32_t  height;      ///< 高（逻辑像素）
+} XgWindowInfo;
+
+/**
+ * @brief 取**存活**窗口数。[STABLE]
+ * @param[out] count 存活窗口数（失败时不写；可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM count 为空。
+ * @note **"存活"= 平台尚未销毁**：已丢失（`XG_WINDOW_STATE_LOST`）的窗口**不计入**。
+ * @see XgWindow_AskInfo()
+ */
+XgStatus XgWindow_AskCount(int32_t* count);
+
+/**
+ * @brief 按下标取窗口快照。[STABLE]
+ * @param[in]  index 窗口下标（`0 .. AskCount()-1`）。
+ * @param[out] out   窗口快照（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空或 structSize 不匹配。
+ * @retval XG_RANGE       index 越界（**不**静默返回最后一个）。
+ * @note 快照是**值拷贝**：不含标题（标题走 `XgWindow_AskTitle`，它有两段式语义）。
+ * @warning 窗口属创建它的线程；跨线程访问返回 XG_WRONG_THREAD。
+ * @see XgWindow_AskCount()
+ */
+XgStatus XgWindow_AskInfo(int32_t index, XgWindowInfo* out);
 
 #ifdef __cplusplus
 } /* extern "C" */

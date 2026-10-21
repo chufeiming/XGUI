@@ -55,6 +55,9 @@ extern "C" {
 #define XG_PLATFORM_CAP_WINDOW_RESIZE      0x00000002u  ///< 程序化 resize
 #define XG_PLATFORM_CAP_WINDOW_TRANSPARENT 0x00000004u  ///< 透明窗口
 #define XG_PLATFORM_CAP_WINDOW_NO_DECOR    0x00000008u  ///< 无边框窗口
+#define XG_PLATFORM_CAP_WINDOW_NATIVE     0x00000010u  ///< 平台有**真实窗口后端**
+                                              ///< （离屏/无 DISPLAY 环境不具备 ⇒
+                                              ///< 宿主据此知道"拿不到原生窗口"）
 
 /* 域 1：表面（位 8–15） */
 #define XG_PLATFORM_CAP_SURFACE_VSYNC      0x00000100u  ///< 垂直同步
