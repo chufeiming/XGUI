@@ -491,6 +491,16 @@ def generate_current(case: Case) -> tuple[bool, str]:
     """
     if not case.command:
         return (True, "场景未声明产出命令（沿用已有当前渲染）")
+    # ⚠ **当前渲染目录必须先存在**：产出者（drawbench 等）写 PNG 时**不会自己建目录**
+    #   ⇒ 干净构建树上 `<build>/golden/` 不存在 ⇒ 写文件 AccessDenied ⇒ 产出者失败
+    #   ⇒ 门禁判红，而**原因被掩盖成"渲染失败/像素不符"**（实测：干净树必红，
+    #   `mkdir` 之后即 PASS、像素差异 0）。
+    try:
+        cur_dir = os.path.dirname(case.current)
+        if cur_dir:
+            os.makedirs(cur_dir, exist_ok=True)
+    except OSError as exc:
+        return (False, f"当前渲染目录无法创建：{exc}")
     try:
         if os.path.exists(case.current):
             os.remove(case.current)

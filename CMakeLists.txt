@@ -344,6 +344,21 @@ if(EXISTS "${XGUI_TOOLS_DIR}/gallery/Main.cpp")
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# B2 批次：引擎配套工具（a11y / ime / layoutlab / theme / stress）
+#
+#  这些是**验收器**（输入 = 引擎自身状态，输出 = 诊断/度量）⇒ 它们作为根的
+#  **子目录**接入，才能继承根的编译旗（`-Werror -Wconversion -Wshadow
+#  -Wpedantic -fno-exceptions -fno-rtti`）与消毒器旗串 ⇒ 检查器自己也被
+#  同一套旗编译（否则"检查器能判红"这件事本身就不可信）。
+#  每个工具自注册一个 ctest 条目（只跑 --selftest）⇒ 保证"检查器自身能判红"。
+# ─────────────────────────────────────────────────────────────────────────────
+foreach(_b2tool a11y ime layoutlab theme stress)
+    if(EXISTS "${XGUI_TOOLS_DIR}/${_b2tool}/CMakeLists.txt")
+        add_subdirectory("${XGUI_TOOLS_DIR}/${_b2tool}")
+    endif()
+endforeach()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 单元/集成测试
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_TESTS AND EXISTS "${XGUI_TESTS_DIR}/CMakeLists.txt")
