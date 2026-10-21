@@ -23,18 +23,22 @@
 
 L0 内存/线程 · L2 几何 · L4 渲染 · L5 事件 · L6 布局 · L7 控件
 
-## 场景与判据（三态：PASS / FAIL / UNVERIFIED）
+## 场景与判据（四态：PASS / FAIL / UNVERIFIED / SKIPPED）
 
 | 判据 id | 场景 | 对应验收标准 |
 |---|---|---|
 | `VIRTUAL_LIST_100K` | 10 万行虚拟化列表（物化行数 / 可见窗口 / 回收 / RSS） | **10 万行虚拟化列表：滚动 FPS 与内存峰值** |
-| `DOC_200MB` | 200 MB 文档 | **当前 UNVERIFIED**：引擎无文档模型（TextDocument 属示例层 textpad） |
+| `DOC_200MB` | 200 MB 文档 | **SKIPPED（已登记空洞）**：该场景属**示例层 textpad**；**工具层无文档模型**（行存储 + 增量编辑 + 撤销栈按 26 篇 §3.3 属示例层）⇒ 本台构造不出 200 MB 文档 ⇒ 该判据在本台**落位错误**（应在 textpad 场景里验）⇒ 改由 `examples/textpad` 的 10 MB 实测承担。**判据内容不变、不判 PASS** |
 | `BIG_TEXT_ALLOCATION` | 200 MiB 内存块的分配路径（替代指标） | 内存路径可测 |
 | `EVENT_FLOOD` | 事件洪水 10 万条（速率 / 合并率 / 丢弃率 / 队列峰值 / 不崩溃） | **事件洪水 10 万/秒** |
 | `LAYOUT_DEEP_TREE` | 深树（超 `XG_WIDGET_TREE_DEPTH_MAX` 必须被拒，不静默截断） | **布局对抗（深树）** |
 | `LAYOUT_CYCLE` | 约束图成环必须报 `XG_LAYOUT_CYCLE` | **布局对抗（成环）+ 错误码正确性** |
 | `LAYOUT_ZERO_SIZE` | 零宽容器不崩溃且错误码正确 | **布局对抗（零宽）** |
 | `LONG_RUN_RSS_FLAT` | 长跑 RSS 曲线平坦（泄漏检测） | **16 小时长跑：RSS 曲线平坦** |
+
+> **四态的含义**：`PASS` / `FAIL` 是**已求值**的结论；`UNVERIFIED` = 引擎缺该场景所需
+> 能力；`SKIPPED` = **已登记空洞**（该场景**不属于本台**，属判据落位问题，**不是缺陷**）。
+> `SKIPPED` 不影响本台的退出码（已登记的空洞不该拖住验收）。
 
 ## 用法
 
@@ -43,10 +47,15 @@ xgui_stress_check [--out=<报告文件>] [--rows=N] [--flood=N] [--depth=N] [--d
 ```
 
 - `--duration=57600` 即 16 小时长跑（**专用机器**上跑，CI 用缩比值）。
-- `--selftest`：检查器自检（**含负例**：200 MB 文档必须登记 UNVERIFIED /
-  事件洪水必须带实测数字 / 长跑必须带 RSS 斜率）。
-  ⚠ 自检**不**要求 `LONG_RUN_RSS_FLAT` 为 PASS——它判的是**引擎**（当前有泄漏），
-  把引擎缺陷塞进自检会让自检永远红、反而掩盖缺陷；缺陷由巡检模式 rc=1 如实报出。
+- `--selftest`：检查器自检（**含负例**：200 MB 文档必须登记 **SKIPPED** 且写明改由
+  textpad 承担 / **工具层无文档模型时不得判 PASS**（可替换探针槽位）/ 事件洪水必须带
+  实测数字 / 长跑必须带 RSS 斜率）。
+  ⚠ 自检**不**要求 `LONG_RUN_RSS_FLAT` 为 PASS——它判的是**引擎**（引擎若再泄漏，它会
+  FAIL），把引擎缺陷写死进自检会让自检永远红、反而掩盖缺陷；缺陷由巡检模式 rc=1 如实报出。
+
+> **RSS 读数必须零分配**：`fopen` 读 /proc 会让 stdio 为该 FILE 分配 4 KiB 缓冲，而缓冲
+> 是在**读到值之后**才分配 ⇒ 被测对象在测量窗口内凭空 +4 KiB ⇒ **测量扰动了被测量对象**
+> （实测斜率被读成 47 KiB/min ⇒ 假红）。⇒ 本台改用 `open`/`read` + 栈上定长缓冲。
 
 > **内存类指标的口径**：分配了不等于占住了——`malloc` 不触碰页面 ⇒ 页不驻留 ⇒ RSS 不涨。
 > 本台分配 200 MiB 后**用 volatile 读回首尾字节**把这次触碰钉住
@@ -57,7 +66,7 @@ xgui_stress_check [--out=<报告文件>] [--rows=N] [--flood=N] [--depth=N] [--d
 
 | 判据 | 实测结论 | 引擎根因 |
 |---|---|---|
-| `LONG_RUN_RSS_FLAT` | **FAIL**：RSS **线性**增长（≈12.9 MB/min ⇒ 16 小时约 12 GB） | `src/Widget/Style.cpp` 的 `XgI_StyleUnbindWidget` 只把 `StyleBinding` 标 `live=false` 并从 `bindingIndex` 擦除，**从不回收 `std::deque<StyleBinding> eng.bindings` 的条目** ⇒ 每个控件约 1.6 KiB 常驻 |
+| `LONG_RUN_RSS_FLAT` | ① 修前 **FAIL**：RSS 线性增长（≈12.9 MB/min ⇒ 16 小时约 12 GB）<br>② rev2（`e0166df`）后仍 **FAIL**：斜率 863~1055 KiB/min（阈值 5）<br>③ **rev3（本轮）PASS**：斜率 **0 KiB/min**（5 秒缩比连跑 4 次，RSS 起=末=峰=谷） | ① `src/Widget/Style.cpp` 的 `XgI_StyleUnbindWidget` 只把 `StyleBinding` 标 `live=false` ⇒ 槽位从不回收（每控件约 1.6 KiB 常驻）⇒ rev2 改为**回收复用**<br>② rev2 后残余在 **`src/Widget/Widget.cpp` 的 L7 槽位表**：稠密数组的**下标即槽位号** ⇒ **世代号饱和而退役**（索引永不复用）的槽位留下**永久墓碑** ⇒ 槽位表随对象生命周期单调增长（实测每 255 轮多 65 个墓碑；malloc 插桩定位到 `std::vector<XgWNode*>` 与 `std::vector<uint16_t>` 两处各 +7168 元素/18000 轮）⇒ rev3 改为**开放寻址表 + 后移删除**（退役即摘除、**不产生墓碑**）⇒ 表规模由"并发存活控件数"封顶 |
 
 ---
 

@@ -730,6 +730,71 @@ XG_TEST(Widget, RelayoutMarksAncestorChain) {
     CHECK(!rootNode->dirtyRelayout);
 }
 
+/* ── 槽位退役与 ABA 防护（L7 槽位表换实现后必须守住的不变式） ─────────────────
+ *
+ * ⚠ **为什么要有这条用例**：L7 槽位表的实现换过（稠密数组 → 开放寻址表 +
+ *   后移删除），而「**退役的槽位号永不复用**」与「**世代号让旧句柄必然失配**」
+ *   是 ABA 防护的底线（Handle.h：「世代号是 ABA 防护：槽位回收复用后 gen++，
+ *   旧句柄必然失配」）。实现一旦图省事让退役槽位直接复用，**旧句柄就会静默
+ *   指向别的控件**——那比泄漏更危险（"点击到了另一个按钮"）。
+ *
+ * ⚠ **为什么轮数取 300**：句柄的世代号只有 8 位（1..255）⇒ 同一槽位被复用
+ *   255 次后**退役**（索引永不复用）⇒ 300 轮必然跨过饱和点 ⇒ 才真正测到
+ *   "退役槽位不被复用"这条路径。
+ * ------------------------------------------------------------------------ */
+XG_TEST(Widget, RetiredSlotIsNeverReusedAndStaleHandleStaysStale) {
+    constexpr int32_t kCycles = 300;
+
+    XgHandle handles[kCycles];
+    for (int32_t i = 0; i < kCycles; ++i) {
+        XgWidget w = XG_HANDLE_NULL;
+        CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_LABEL, XG_HANDLE_NULL, &w),
+                 static_cast<long long>(XG_OK));
+        handles[i] = w;
+        CHECK_EQ(XgWidget_DestroyNow(w), static_cast<long long>(XG_OK));
+    }
+
+    /* ① 出现过的句柄身份两两不同 ⇒ 旧句柄永不"复活"（ABA 防护未被削弱）。 */
+    for (int32_t i = 0; i < kCycles; ++i) {
+        for (int32_t j = i + 1; j < kCycles; ++j) {
+            CHECK(!XgHandle_Equal(handles[i], handles[j]));
+        }
+    }
+
+    /* ② 第一个句柄（300 轮之前的）必须**仍然悬空**，不得指向后来的控件。 */
+    XgWidgetKind kind = XG_WIDGET_KIND_NONE;
+    CHECK_EQ(XgWidget_AskKind(handles[0], &kind), static_cast<long long>(XG_STALE_HANDLE));
+
+    /* ③ 槽位号**不复用**：跨过世代号饱和点后，至少出现过两个不同的槽位号
+     *    （退役槽位的编号不再交给别的控件）。 */
+    bool sawDifferentSlot = false;
+    for (int32_t i = 1; i < kCycles; ++i) {
+        if (XgHandle_AskSlot(handles[i]) != XgHandle_AskSlot(handles[0])) {
+            sawDifferentSlot = true;
+            break;
+        }
+    }
+    CHECK(sawDifferentSlot);
+}
+
+XG_TEST(Widget, LongLivedWidgetSurvivesSlotRecycling) {
+    /* 长期存活的控件**不受**槽位回收影响：槽位表删除条目时若破坏其它键的
+     * 探测链，这个"见证者"控件就会查不到（后移删除的实现错 ⇒ 这里判红）。 */
+    XgWidget keeper = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL, &keeper),
+             static_cast<long long>(XG_OK));
+    for (int32_t i = 0; i < 300; ++i) {
+        XgWidget w = XG_HANDLE_NULL;
+        CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_LABEL, XG_HANDLE_NULL, &w),
+                 static_cast<long long>(XG_OK));
+        CHECK_EQ(XgWidget_DestroyNow(w), static_cast<long long>(XG_OK));
+    }
+    XgWidgetKind kind = XG_WIDGET_KIND_NONE;
+    CHECK_EQ(XgWidget_AskKind(keeper, &kind), static_cast<long long>(XG_OK));
+    CHECK_EQ(kind, XG_WIDGET_KIND_BUTTON);
+    CHECK_EQ(XgWidget_DestroyNow(keeper), static_cast<long long>(XG_OK));
+}
+
 /* ── 清扫（**必须是本文件最后一个用例**：释放本文件所有用例留下的节点） ──── */
 XG_TEST(Widget, ShutdownReleasesEveryNode) {
     XgWidget widget = XG_HANDLE_NULL;

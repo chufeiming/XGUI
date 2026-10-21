@@ -50,6 +50,15 @@
  *                      公共入口，薄封装层内绘制）、XgWidget_SetFocus（焦点环：
  *                      至多一个）、XgWidget_AskFocusOrder（文档序 Tab 序，
  *                      与朗读序同构）
+ *      2026-10-22  rev3  **槽位表去墓碑化**（L7 残余泄漏归零）：槽位表由
+ *                      "稠密数组（下标 = 槽位号）"改为"开放寻址哈希表"——
+ *                      稠密数组里"世代号饱和而退役"的槽位（索引永不复用）
+ *                      会留下**永久墓碑** ⇒ 槽位表随对象生命周期单调增长
+ *                      （实测每 255 轮多 65 个墓碑 ⇒ RSS 斜率 863~1055 KiB/min
+ *                      ⇒ 长跑判据 LONG_RUN_RSS_FLAT 判红）⇒ 改为退役即摘除，
+ *                      表规模由"并发存活控件数"封顶。**句柄值、槽位号分配
+ *                      序列、回收顺序（LIFO）、退役规则、查找与失效判定逐条
+ *                      不变**（ABA 防护强度不变：退役索引永不复用）。
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -73,32 +82,189 @@
 namespace {
 
 /* ── 进程级 L7 对象表 ────────────────────────────────────────────────────── */
+
+/**
+ * 槽位表单元（开放寻址哈希表的一格）。
+ *
+ * ⚠ **为什么槽位表是哈希表而不是稠密数组**（rev3 泄漏定位结论）：
+ *   稠密数组的**下标即槽位号** ⇒ "世代号饱和而退役"的槽位（索引**永不复用**，
+ *   09 篇的 ABA 纪律）会在数组里留下**永久墓碑** ⇒ 槽位表随对象生命周期
+ *   **单调增长**：实测每 255 轮（每轮建 64 个控件）多 65 个墓碑 ⇒ 16 小时长跑
+ *   约 4300 万个墓碑 ⇒ RSS 斜率约 900 KiB/min ⇒ 长跑判据
+ *   `LONG_RUN_RSS_FLAT` 判红（实测 863~1055 KiB/min，阈值 5）。
+ *   ⇒ 改为**开放寻址哈希表**：只登记"活着的 + 可复用的"槽位；**退役的槽位
+ *   当场摘除** ⇒ 表规模由"并发存活的控件数"封顶 ⇒ RSS 曲线平坦。
+ *
+ * ⚠ **语义逐条不变**（与稠密数组版本等价）：
+ *   ① 槽位号的分配序列（0,1,2,… 单调递增；退役者的编号**永不复用**）；
+ *   ② 回收顺序（free-list **LIFO**，与 L0 对象表同构）；
+ *   ③ 退役规则（世代号 > 255 ⇒ 该槽位永久退役 ⇒ 索引不复用）；
+ *   ④ **句柄值逐位相同**（槽位号 + 世代号的分配序列完全一致）；
+ *   ⑤ 查找与失效判定（活 ⇒ 命中；空闲/退役/从未存在 ⇒ `XG_STALE_HANDLE`；
+ *      世代号不符 ⇒ `XG_STALE_HANDLE`）。
+ */
+/// 空单元（探测链在此终止 ⇒ 查找必然收敛）。
+constexpr uint32_t kSlotEmpty = 0xFFFFFFFFu;
+/// 未命中（槽位表里没有这个槽位号）。
+constexpr uint32_t kSlotMiss = 0xFFFFFFFEu;
+/// 槽位表初始容量（恒为 2 的幂；探测用掩码 ⇒ 必须是 2 的幂）。
+constexpr uint32_t kSlotCellsInit = 16u;
+
+struct SlotCell {
+    uint32_t slot = kSlotEmpty;  ///< 槽位号（键）；kSlotEmpty = 空单元（探测链终点）
+    XgWNode* node = nullptr;     ///< 活节点（空单元 ⇒ nullptr）
+    uint16_t nextGen = 0u;       ///< 该槽位**下一次**分配时用的世代号（1..255；> 255 ⇒ 退役）
+};
+
 struct WidgetTable {
+    /// 控件节点是 XgMem 分配的 ⇒ 进程退出时必须逐个释放（否则 ASan 报泄漏）。
+    /// ⚠ 静态析构期间不能再走任何"加锁 + 取表"的路径（表正在析构）⇒ 这里
+    ///   直接操作成员。
     ~WidgetTable() {
-        /* 控件节点是 XgMem 分配的 ⇒ 进程退出时必须逐个释放（否则 ASan 报泄漏）。
-         * ⚠ 静态析构期间不能再走任何"加锁 + 取表"的路径（表正在析构）⇒ 这里
-         *   直接操作成员。 */
-        for (XgWNode* node : slots) {
-            if (node != nullptr) {
-                node->~XgWNode();
-                XgMem_Free(node);
+        for (SlotCell& cell : cells) {
+            if (cell.node != nullptr) {
+                cell.node->~XgWNode();
+                XgMem_Free(cell.node);
             }
         }
-        slots.clear();
-        slotGen.clear();
+        cells.clear();
         freeSlots.clear();
         pending.clear();
     }
-    std::mutex            mutex;      ///< 保护槽位表与待释放队列
-    std::vector<XgWNode*> slots;      ///< 槽位 → 活节点（NULL = 空闲）
-    std::vector<uint16_t> slotGen;    ///< 槽位 → 下一世代号（饱和即换槽）
-    std::vector<uint32_t> freeSlots;  ///< 空闲槽位栈（LIFO）
-    std::vector<XgHandle> pending;    ///< 待释放队列（子树根的句柄）
+    std::mutex            mutex;          ///< 保护槽位表与待释放队列
+    std::vector<SlotCell> cells;           ///< 开放寻址槽位表（容量恒为 2 的幂）
+    uint32_t              cellMask = kSlotCellsInit - 1u; ///< 容量 - 1（探测掩码）
+    uint32_t              cellUsed = 0;    ///< 已登记槽位数（活 + 可复用空闲）
+    std::vector<uint32_t> freeSlots;       ///< 可复用槽位栈（LIFO）
+    uint32_t              nextSlotId = 0;  ///< 下一个新槽位号（单调；退役后不复用）
+    std::vector<XgHandle> pending;         ///< 待释放队列（子树根的句柄）
+
+    WidgetTable() : cells(kSlotCellsInit) {}
 };
 
 WidgetTable& widgetTable() {
     static WidgetTable table;
     return table;
+}
+
+/// 槽位号 → 散列（乘法散列；表容量恒为 2 的幂 ⇒ 用掩码取模）。
+inline uint32_t slotHash(uint32_t slot) {
+    return slot * 2654435761u;
+}
+
+/// 查槽位格（返回下标；未命中 ⇒ kSlotMiss）。
+///
+/// @param[in] cells 槽位表（容量恒为 2 的幂）。
+/// @param[in] mask  容量 - 1。
+/// @param[in] slot  槽位号。
+/// @return 格下标；未命中 ⇒ kSlotMiss。
+uint32_t slotCellFind(const std::vector<SlotCell>& cells, uint32_t mask, uint32_t slot) {
+    uint32_t index = slotHash(slot) & mask;
+    for (uint32_t step = 0; step < mask + 1u; ++step) {
+        const SlotCell& cell = cells[index];
+        if (cell.slot == kSlotEmpty) {
+            return kSlotMiss;  /* 探测链终止 ⇒ 槽位不存在 */
+        }
+        if (cell.slot == slot) {
+            return index;
+        }
+        index = (index + 1u) & mask;
+    }
+    return kSlotMiss;
+}
+
+/// 重建槽位表（清空重排；仅在扩容时调用）。调用方须已持锁。
+///
+/// @param[in,out] table    槽位表。
+/// @param[in]     capacity 新容量（恒为 2 的幂且 > 0）。
+void slotTableRebuild(WidgetTable& table, uint32_t capacity) {
+    std::vector<SlotCell> fresh(capacity);
+    const uint32_t mask = capacity - 1u;
+    for (const SlotCell& cell : table.cells) {
+        if (cell.slot == kSlotEmpty) {
+            continue;
+        }
+        uint32_t index = slotHash(cell.slot) & mask;
+        while (fresh[index].slot != kSlotEmpty) {
+            index = (index + 1u) & mask;
+        }
+        fresh[index] = cell;
+    }
+    table.cells.swap(fresh);
+    table.cellMask = mask;
+}
+
+/// 登记一个新槽位（返回格下标；已登记则原地复用）。调用方须已持锁。
+///
+/// @param[in,out] table 槽位表。
+/// @param[in]     slot  槽位号。
+/// @return 格下标。
+uint32_t slotTableInsert(WidgetTable& table, uint32_t slot) {
+    /* 负载超过 3/4 ⇒ 扩容（表内恒有空位 ⇒ 查找必收敛）。 */
+    if ((static_cast<size_t>(table.cellUsed) + 1u) * 4u >= table.cells.size() * 3u) {
+        slotTableRebuild(table, static_cast<uint32_t>(table.cells.size() * 2u));
+    }
+    for (uint32_t attempt = 0; attempt < 2u; ++attempt) {
+        uint32_t index = slotHash(slot) & table.cellMask;
+        for (uint32_t step = 0; step < table.cellMask + 1u; ++step) {
+            SlotCell& cell = table.cells[index];
+            if (cell.slot == kSlotEmpty) {
+                cell.slot = slot;
+                cell.node = nullptr;
+                cell.nextGen = 1u;
+                ++table.cellUsed;
+                return index;
+            }
+            if (cell.slot == slot) {
+                return index;  /* 已登记（复用） */
+            }
+            index = (index + 1u) & table.cellMask;
+        }
+        /* 表满（理论不可达：负载因子 < 3/4 保证表内恒有空位）⇒ 扩容后重试一次。 */
+        slotTableRebuild(table, static_cast<uint32_t>(table.cells.size() * 2u));
+    }
+    return kSlotMiss;
+}
+
+/// 摘除一个槽位（退役：世代号饱和 ⇒ 索引永不复用 ⇒ 从表里移除）。调用方须已持锁。
+///
+/// ⚠ **后移删除（backward shift）而不是墓碑**：墓碑会让"已退役槽位"的占位
+///   **永久累积**（表规模随退役次数单调增长 ⇒ 又变回泄漏）⇒ 改用后移删除：
+///   把探测链上"探测起点不在空洞之后"的元素依次前移 ⇒ **不产生墓碑** ⇒
+///   表规模只随"并发存活的槽位数"增长（稳态 ⇒ 不增长 ⇒ RSS 曲线平坦）。
+///
+/// @param[in,out] table 槽位表。
+/// @param[in]     slot  槽位号。
+void slotTableErase(WidgetTable& table, uint32_t slot) {
+    const uint32_t index = slotCellFind(table.cells, table.cellMask, slot);
+    if (index == kSlotMiss) {
+        return;
+    }
+    uint32_t hole = index;
+    uint32_t j = index;
+    for (uint32_t step = 0; step <= table.cellMask; ++step) {
+        j = (j + 1u) & table.cellMask;
+        if (table.cells[j].slot == kSlotEmpty) {
+            break;  /* 探测链到头 */
+        }
+        const uint32_t home = slotHash(table.cells[j].slot) & table.cellMask;
+        /* home 是否落在开区间 (hole, j]（循环序）⇒ 落在则该元素的探测链跨过空洞
+         * ⇒ 不能前移（否则它的查找会在空洞处提前终止）。 */
+        const bool inRange = (hole <= j) ? ((hole < home) && (home <= j))
+                                         : ((hole < home) || (home <= j));
+        if (inRange) {
+            continue;
+        }
+        table.cells[hole] = table.cells[j];
+        table.cells[j].slot = kSlotEmpty;
+        table.cells[j].node = nullptr;
+        table.cells[j].nextGen = 0u;
+        hole = j;
+    }
+    table.cells[hole].slot = kSlotEmpty;
+    table.cells[hole].node = nullptr;
+    table.cells[hole].nextGen = 0u;
+    --table.cellUsed;
 }
 
 /* ── 统计计数（原子：查询是任意线程可读的） ──────────────────────────────── */
@@ -545,12 +711,13 @@ XgStatus XgWidgetCore_Lookup(XgHandle handle, XgWNode** out) {
     WidgetTable& table = widgetTable();
     std::lock_guard<std::mutex> lock(table.mutex);
     const uint32_t slot = XgHandle_AskSlot(handle);
-    if (slot >= table.slots.size()) {
-        return XG_STALE_HANDLE;
+    const uint32_t index = slotCellFind(table.cells, table.cellMask, slot);
+    if (index == kSlotMiss) {
+        return XG_STALE_HANDLE;  /* 槽位从未存在，或已退役摘除 */
     }
-    XgWNode* node = table.slots[slot];
+    XgWNode* node = table.cells[index].node;
     if (node == nullptr) {
-        return XG_STALE_HANDLE;
+        return XG_STALE_HANDLE;  /* 槽位空闲（已回收待复用） */
     }
     if (node->gen != XgHandle_AskGen(handle)) {
         return XG_STALE_HANDLE;
@@ -581,8 +748,14 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) 
     while (!table.freeSlots.empty()) {
         const uint32_t candidate = table.freeSlots.back();
         table.freeSlots.pop_back();
-        if (table.slotGen[candidate] > kMaxGen) {
-            /* 世代号饱和 ⇒ 该槽位永久退役（不复用），与 L0 对象表语义一致 */
+        const uint32_t index = slotCellFind(table.cells, table.cellMask, candidate);
+        if (index == kSlotMiss) {
+            continue;  /* 理论不可达：退役的槽位不入空闲栈 */
+        }
+        if (table.cells[index].nextGen > kMaxGen) {
+            /* 世代号饱和 ⇒ 该槽位永久退役（不复用），与 L0 对象表语义一致
+             * ⇒ 从表里摘除（否则墓碑会永久累积 ⇒ 槽位表单调增长）。 */
+            slotTableErase(table, candidate);
             continue;
         }
         slot = candidate;
@@ -590,13 +763,21 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) 
         break;
     }
     if (!haveSlot) {
-        slot = static_cast<uint32_t>(table.slots.size());
-        table.slots.push_back(nullptr);
-        table.slotGen.push_back(1);
+        /* 新槽位：编号单调递增（与稠密数组版的"下标 = 槽位号"完全同序 ⇒
+         * **句柄值逐位相同**）。 */
+        slot = table.nextSlotId++;
+        (void)slotTableInsert(table, slot);
     }
-    const uint16_t nextGen = table.slotGen[slot];
+    const uint32_t index = slotCellFind(table.cells, table.cellMask, slot);
+    if (index == kSlotMiss) {
+        /* 理论不可达（槽位刚登记过）⇒ 保守失败，绝不写坏内存。 */
+        XgMem_Free(node);
+        return XG_OOM;
+    }
+    SlotCell& cell = table.cells[index];
+    const uint16_t nextGen = cell.nextGen;
     const uint8_t gen = static_cast<uint8_t>(nextGen);
-    table.slotGen[slot] = static_cast<uint16_t>(nextGen + 1u);
+    cell.nextGen = static_cast<uint16_t>(nextGen + 1u);
 
     node->handle = XgHandle_Make(slot, gen, XG_WIDGET_PARTITION);
     node->kind = kind;
@@ -606,7 +787,7 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) 
     node->depth = 1;  /* 层级：自身成树时为 1 */
     node->isItem = isItem;
     node->affinity = XgThread_Current();
-    table.slots[slot] = node;
+    cell.node = node;
 
     *out = node;
     return XG_OK;
@@ -619,10 +800,16 @@ void XgWidgetCore_FreeNode(XgWNode* node) {
     WidgetTable& table = widgetTable();
     {
         std::lock_guard<std::mutex> lock(table.mutex);
-        if (node->slot < table.slots.size() && table.slots[node->slot] == node) {
-            table.slots[node->slot] = nullptr;
-            if (table.slotGen[node->slot] <= kMaxGen) {
+        const uint32_t index = slotCellFind(table.cells, table.cellMask, node->slot);
+        if (index != kSlotMiss && table.cells[index].node == node) {
+            table.cells[index].node = nullptr;
+            if (table.cells[index].nextGen <= kMaxGen) {
                 table.freeSlots.push_back(node->slot);
+            } else {
+                /* 世代号饱和 ⇒ 该槽位永久退役（索引永不复用）⇒ **从表里摘除**
+                 * ⇒ 槽位表不再随对象生命周期单调增长（RSS 曲线平坦的关键：
+                 * 实测修前 863~1055 KiB/min ⇒ 修后须 ≤ 5 KiB/min）。 */
+                slotTableErase(table, node->slot);
             }
         }
     }
@@ -872,9 +1059,9 @@ XgStatus XgWidgetCore_Shutdown(void) {
     std::vector<XgWNode*> roots;
     {
         std::lock_guard<std::mutex> lock(table.mutex);
-        for (XgWNode* node : table.slots) {
-            if (node != nullptr && node->parent == nullptr) {
-                roots.push_back(node);
+        for (const SlotCell& cell : table.cells) {
+            if (cell.node != nullptr && cell.node->parent == nullptr) {
+                roots.push_back(cell.node);
             }
         }
     }

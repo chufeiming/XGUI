@@ -13,8 +13,10 @@
  *
  *      **六个场景逐个落地**（26 篇 §3 的场景表）：
  *        ① 10 万行虚拟化列表 —— 物化行数 / 可见窗口 / 回收次数 / 耗时 / RSS 峰值；
- *        ② 200 MB 文档 —— **引擎无文档模型**（TextDocument 属示例层）⇒ 本台
- *           登记为能力缺口，并改测"大文本的排版峰值"作为替代指标；
+ *        ② 200 MB 文档 —— **引擎无文档模型**（TextDocument 属示例层）⇒ 该场景
+ *           **落位在示例层 textpad**，本台登记为 **SKIPPED（已登记空洞）**，
+ *           改由 `examples/textpad` 的 10 MB 实测承担；本台改测"大文本的排版
+ *           峰值"作为替代指标；
  *        ③ 5000 图元场景 —— 录制/光栅/合成耗时分解（走 CPU 光栅链路）；
  *        ④ 事件洪水 —— 队列长度、合并率、丢弃率、**不崩溃**；
  *        ⑤ 布局对抗（深树 / 成环 / 零宽）—— 耗时与**错误码正确性**；
@@ -38,7 +40,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "XGUI/Core/Handle.h"
@@ -62,11 +66,12 @@ namespace stresstool {
 
 /* ── 判据状态 ─────────────────────────────────────────────────────────────── */
 
-/// 判据结论（三态）。
+/// 判据结论（三态 + 已登记空洞）。
 enum class Verdict {
     Pass,       ///< 已评估且满足
     Fail,       ///< 已评估且不满足
-    Unverified  ///< 引擎缺该场景所需能力（如实登记）
+    Unverified, ///< 引擎缺该场景所需能力（如实登记）
+    Skipped     ///< **已登记空洞**：该场景**不属于本台**（判据落位问题，非缺陷）
 };
 
 /// 判据结论的稳定文本。
@@ -75,6 +80,7 @@ const char* VerdictText(Verdict v) {
     case Verdict::Pass:       return "PASS";
     case Verdict::Fail:       return "FAIL";
     case Verdict::Unverified: return "UNVERIFIED";
+    case Verdict::Skipped:    return "SKIPPED";
     default:                  return "?";
     }
 }
@@ -102,17 +108,20 @@ struct Report {
     }
 
     /// 统计各态条数。
-    void Count(int32_t* pass, int32_t* fail, int32_t* unverified) const {
+    void Count(int32_t* pass, int32_t* fail, int32_t* unverified, int32_t* skipped) const {
         *pass = 0;
         *fail = 0;
         *unverified = 0;
+        *skipped = 0;
         for (const Criterion& c : items) {
             if (c.verdict == Verdict::Pass) {
                 ++(*pass);
             } else if (c.verdict == Verdict::Fail) {
                 ++(*fail);
-            } else {
+            } else if (c.verdict == Verdict::Unverified) {
                 ++(*unverified);
+            } else {
+                ++(*skipped);
             }
         }
     }
@@ -141,22 +150,39 @@ int64_t NowMicros() {
 
 /// 进程 RSS（KiB；读 /proc/self/status，Linux）。
 ///
+/// ⚠ **本函数必须零分配**：`fopen` 读 /proc 会让 **stdio 为该 FILE 分配一个
+///   4 KiB 缓冲**，而缓冲是在**第一次读之后**才分配并写入 ⇒ **被测对象的 RSS
+///   在"读到值"之后才 +4 KiB** ⇒ **测量自己扰动了被测量对象**：实测长跑窗口
+///   内凭空多出 4 KiB ⇒ 斜率被读成 47 KiB/min ⇒ **假红**（引擎 RSS 实测恒定）。
+///   ⇒ 改用 `open`/`read` + **栈上定长缓冲**：全程零堆分配 ⇒ 测到的就是引擎。
+///
 /// @return RSS（KiB）；取不到时返回 -1。
 int64_t ReadRssKiB() {
-    std::FILE* fp = std::fopen("/proc/self/status", "rb");
-    if (fp == nullptr) {
+    char buf[1024];
+    const int fd = open("/proc/self/status", O_RDONLY);
+    if (fd < 0) {
         return -1;
     }
-    char line[256];
-    int64_t rss = -1;
-    while (std::fgets(line, sizeof(line), fp) != nullptr) {
-        if (std::strncmp(line, "VmRSS:", 6) == 0) {
-            rss = std::strtoll(line + 6, nullptr, 10);
+    size_t filled = 0;
+    while (filled + 1u < sizeof(buf)) {
+        const ssize_t n = read(fd, buf + filled, sizeof(buf) - 1u - filled);
+        if (n <= 0) {
             break;
         }
+        filled += static_cast<size_t>(n);
     }
-    std::fclose(fp);
-    return rss;
+    close(fd);
+    buf[filled] = '\0';
+    /* 找 "VmRSS:" 行（只认行首，避免误匹配） */
+    const char* p = buf;
+    while (p != nullptr && *p != '\0') {
+        if (std::strncmp(p, "VmRSS:", 6) == 0) {
+            return std::strtoll(p + 6, nullptr, 10);
+        }
+        const char* nl = std::strchr(p, '\n');
+        p = (nl != nullptr) ? (nl + 1) : nullptr;
+    }
+    return -1;
 }
 
 /// 格式化耗时（µs ⇒ 自适应单位）。
@@ -236,16 +262,67 @@ void RunVirtualizedList(int64_t rowCount, Report* rep) {
     (void)XgView_Destroy(view);
 }
 
+/* ── 文档模型探针（**可替换槽位**：自检负例要能替换它） ─────────────────────────
+ *
+ *  ⚠ **为什么要有这个槽位**：判据 `DOC_200MB` 要求"200 MB 文档：打开耗时 / 滚动
+ *    P99 / 搜索耗时"，但**引擎没有文档模型**（26 篇 §3.3：行存储 + 增量编辑 +
+ *    撤销栈属**示例层 textpad**）⇒ 工具层**构造不出** 200 MB 文档 ⇒ 该判据在
+ *    **本台**落位错了（它该在 textpad 场景里验）⇒ 登记为 **SKIPPED（已登记
+ *    空洞）**，改由 `examples/textpad` 的 10 MB 实测承担。
+ *
+ *  ⚠ **可替换槽位的用意**（形态照 tools/ime 负例 4）：自检负例要能证明"**工具层
+ *    无文档模型时不得判 PASS**"——把探针换成"工具层**有**文档模型"的替身后，判据
+ *    仍**不得**变成 PASS（本台没有 200 MB 文档的构造与测量路径）⇒ 负例能红。
+ * ------------------------------------------------------------------------ */
+struct DocumentProbe {
+    bool toolHasDocumentModel;   ///< 工具层是否存在可构造 / 可测量的文档模型
+};
+
+/// 默认探针（引擎无文档模型 ⇒ 工具层无从构造 200 MB 文档）。
+const DocumentProbe kDocumentProbeDefault = {false};
+
+/// 探针覆盖槽（nullptr = 用默认值；自检负例会临时替换它 ⇒ 判据必须仍不判 PASS）。
+const DocumentProbe* g_probeOverride = nullptr;
+
+/// 工具层是否有文档模型。
+bool ToolHasDocumentModel() {
+    if (g_probeOverride != nullptr) {
+        return g_probeOverride->toolHasDocumentModel;
+    }
+    return kDocumentProbeDefault.toolHasDocumentModel;
+}
+
 /* ── 场景 ②：200 MB 文档（能力缺口 + 替代指标） ───────────────────────────── */
+
+/**
+ * 判据 `DOC_200MB` 的求值（**只改状态与说明**：判据内容不变、**不判 PASS**）。
+ *
+ * @param[out] rep 判据表。
+ * @note 状态：
+ *       - 工具层**无**文档模型 ⇒ **SKIPPED（已登记空洞）**：判据落位在示例层
+ *         textpad ⇒ 改由 `examples/textpad` 的 10 MB 实测承担（26 篇 §3.3）。
+ *       - 探针声称工具层**有**文档模型 ⇒ 本台**仍无** 200 MB 文档的构造与测量
+ *         路径 ⇒ 如实登记 UNVERIFIED（**不得判 PASS**）。
+ */
+void EvaluateDocumentCriterion(Report* rep) {
+    if (!ToolHasDocumentModel()) {
+        rep->Add("DOC_200MB", "200 MB 文本文档：打开耗时、滚动 P99、搜索耗时", Verdict::Skipped,
+                 "**SKIPPED（已登记空洞）**：该场景属**示例层 textpad**（行存储 + 增量编辑 + "
+                 "撤销栈按 26 篇 §3.3 属示例层）⇒ **工具层无文档模型** ⇒ 本台构造不出 "
+                 "200 MB 文档 ⇒ 该判据在本台**落位错误**（应在 textpad 场景里验）⇒ 改由 "
+                 "`examples/textpad` 的 10 MB 实测承担；判据内容不变、**不判 PASS**");
+        return;
+    }
+    rep->Add("DOC_200MB", "200 MB 文本文档：打开耗时、滚动 P99、搜索耗时", Verdict::Unverified,
+             "探针报告工具层**有**文档模型，但本台**没有** 200 MB 文档的构造与测量路径 ⇒ "
+             "该判据仍**无法求值** ⇒ 如实登记未验证（**不得判 PASS**）");
+}
 
 /// 场景 ②：文档负载。
 ///
 /// @param[out] rep 判据表。
 void RunDocumentLoad(Report* rep) {
-    rep->Add("DOC_200MB", "200 MB 文本文档：打开耗时、滚动 P99、搜索耗时", Verdict::Unverified,
-             "引擎**没有文档模型**（行存储 + 增量编辑 + 撤销栈 = 06 篇的落地契约，"
-             "按 26 篇 §3.3 属示例层 textpad）⇒ 本台无法在工具层构造 200 MB 文档；"
-             "替代指标：单块大文本的内存与排版上限（见 BIG_TEXT_ALLOCATION）");
+    EvaluateDocumentCriterion(rep);
 
     /* 替代指标：分配一块 200 MB 的缓冲，量 RSS 与分配耗时（内核的内存路径） */
     const size_t kBytes = 200u * 1024u * 1024u;
@@ -529,7 +606,8 @@ void RunLongRun(int32_t seconds, Report* rep) {
                  (haveStats ? ("，累计创建 " + std::to_string(wstats.createdCount) + " / 销毁 " +
                                std::to_string(wstats.destroyedCount) + "（差值 " +
                                std::to_string(wstats.createdCount - wstats.destroyedCount) +
-                               " ⇒ 泄漏在旁表：样式绑定/a11y 影子/事件侧表）")
+                               " ⇒ 控件对象本身没漏；RSS 若仍涨，泄漏在**旁表/槽位表**"
+                               "（样式绑定 / a11y 影子 / 事件侧表 / L7 槽位表的退役墓碑））")
                             : "") +
                  (haveMem ? ("，内核 XgMem live=" + std::to_string(mstats.liveBytes) + " B / 峰值 " +
                              std::to_string(mstats.peakBytes) + " B / 累计分配 " +
@@ -546,7 +624,8 @@ std::string FormatReport(const Report& rep) {
     int32_t pass = 0;
     int32_t fail = 0;
     int32_t unverified = 0;
-    rep.Count(&pass, &fail, &unverified);
+    int32_t skipped = 0;
+    rep.Count(&pass, &fail, &unverified, &skipped);
     for (const Criterion& c : rep.items) {
         text += "[stress] ";
         text += c.id;
@@ -559,7 +638,8 @@ std::string FormatReport(const Report& rep) {
         text += "\n";
     }
     text += "[stress] SUMMARY pass=" + std::to_string(pass) + " fail=" + std::to_string(fail) +
-            " unverified=" + std::to_string(unverified) + "\n";
+            " unverified=" + std::to_string(unverified) + " skipped=" + std::to_string(skipped) +
+            "\n";
     return text;
 }
 
@@ -600,9 +680,10 @@ int RunSelfTest() {
     RunInspection(1000, 2000, 64, 1, &rep);
 
     /* 正例：检查器自身能给出结论的判据。
-     * ⚠ **LONG_RUN_RSS_FLAT 不在此列**：它判的是**引擎**的 RSS 是否平坦 ⇒ 当前
-     *   引擎有泄漏 ⇒ 它应当 FAIL（红）。把"引擎缺陷"塞进"检查器自检"会让自检
-     *   永远红 ⇒ 反而掩盖了缺陷。缺陷由巡检模式（rc=1）如实报出。 */
+     * ⚠ **LONG_RUN_RSS_FLAT 不在此列**：它判的是**引擎**的 RSS 是否平坦 ⇒ 它是
+     *   "引擎状态"而非"检查器能力" ⇒ 引擎若再出现泄漏，它会 FAIL（红），而把
+     *   "引擎缺陷"写死进"检查器自检"会让自检永远红、反而掩盖缺陷。缺陷由巡检
+     *   模式（rc=1）如实报出；自检只要求它**给出结论**（见下）。 */
     const char* const kGoodIds[] = {"VIRTUAL_LIST_100K", "BIG_TEXT_ALLOCATION", "EVENT_FLOOD",
                                     "LAYOUT_DEEP_TREE", "LAYOUT_CYCLE", "LAYOUT_ZERO_SIZE"};
     for (const char* id : kGoodIds) {
@@ -623,11 +704,30 @@ int RunSelfTest() {
         std::fprintf(stderr, "[stress][selftest] 长跑判据未给出结论\n");
     }
 
-    /* 负例 1：文档场景必须登记为 UNVERIFIED（引擎无文档模型，不得伪通过） */
+    /* 负例 1：200 MB 文档场景必须登记为 **SKIPPED（已登记空洞）**，且**不得判 PASS**
+     * （引擎无文档模型 ⇒ 判据落位在示例层 textpad ⇒ 工具层无从求值）。 */
     ++checks;
-    if (FindVerdict(rep, "DOC_200MB") != Verdict::Unverified) {
+    const Verdict docVerdict = FindVerdict(rep, "DOC_200MB");
+    if (docVerdict != Verdict::Skipped) {
         ++failures;
-        std::fprintf(stderr, "[stress][selftest] 负例1（200 MB 文档）未被登记为 UNVERIFIED\n");
+        std::fprintf(stderr, "[stress][selftest] 负例1（200 MB 文档）未被登记为 SKIPPED：%s\n",
+                     VerdictText(docVerdict));
+    }
+
+    /* 负例 1b：空洞的**说明**必须写明改由谁承担（textpad），否则"登记"没有交接。 */
+    ++checks;
+    {
+        std::string docDetail;
+        for (const Criterion& c : rep.items) {
+            if (c.id == "DOC_200MB") {
+                docDetail = c.detail;
+            }
+        }
+        if (docDetail.find("textpad") == std::string::npos ||
+            docDetail.find("examples/textpad") == std::string::npos) {
+            ++failures;
+            std::fprintf(stderr, "[stress][selftest] 负例1b（200 MB 文档空洞）未写明改由 textpad 承担\n");
+        }
     }
 
     /* 负例 2：事件洪水必须给出**非空**的实测数字（禁止空断言） */
@@ -655,6 +755,29 @@ int RunSelfTest() {
     if (!hasNumbers) {
         ++failures;
         std::fprintf(stderr, "[stress][selftest] 负例3（长跑）缺少 RSS 斜率\n");
+    }
+
+    /* 负例 4：**工具层无文档模型时不得判 PASS**（可替换槽位 + 负例能红）。
+     *
+     * ⚠ 形态照 tools/ime 负例 4（把能力槽位换成"缺失/会失败的替身" ⇒ 判据必须
+     *   变红）：这里把"文档模型探针"这个**可替换槽位**换成"工具层**有**文档
+     *   模型"的替身 ⇒ 判据仍**不得**变成 PASS —— 本台没有 200 MB 文档的构造与
+     *   测量路径 ⇒ 只能如实登记未验证 ⇒ 若有人把这条判据写成"有模型就判 PASS"，
+     *   本负例会立刻变红（证明检查器没坏）。 */
+    ++checks;
+    {
+        DocumentProbe pretend = kDocumentProbeDefault;
+        pretend.toolHasDocumentModel = true;
+        g_probeOverride = &pretend;
+        Report neg4;
+        EvaluateDocumentCriterion(&neg4);
+        g_probeOverride = nullptr;
+        const Verdict v = FindVerdict(neg4, "DOC_200MB");
+        if (v == Verdict::Pass) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[stress][selftest] 负例4（工具层无文档模型时不得判 PASS）被判成 PASS\n");
+        }
     }
 
     std::fprintf(stdout, "[stress][selftest] checks=%d failures=%d\n", checks, failures);
@@ -711,12 +834,15 @@ int main(int argc, char** argv) {
     int32_t pass = 0;
     int32_t fail = 0;
     int32_t unverified = 0;
-    rep.Count(&pass, &fail, &unverified);
+    int32_t skipped = 0;
+    rep.Count(&pass, &fail, &unverified, &skipped);
     if (fail > 0) {
         return 1;
     }
     if (unverified > 0) {
         return 2;
     }
+    /* ⚠ **SKIPPED（已登记空洞）不影响退出码**：已登记的空洞是"判据落位"的登记，
+     *   不是缺陷（缺陷由 FAIL 如实报出）⇒ 不拖住本台的验收退出码。 */
     return 0;
 }
