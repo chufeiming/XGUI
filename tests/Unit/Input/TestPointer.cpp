@@ -129,7 +129,6 @@ XG_TEST(InputPointer, HoveredFollowsEnterAndLeave) {
     resetInput();
     Recorder rec;
     const XgHandle target = makeTarget(45);
-    const XgHandle other = makeTarget(46);
     CHECK_EQ(registerRecorder(target, &rec), XG_OK);
 
     XgHandle hovered = XG_HANDLE_NULL;
@@ -141,8 +140,9 @@ XG_TEST(InputPointer, HoveredFollowsEnterAndLeave) {
     CHECK_EQ(XgPointer_AskHovered(&hovered), XG_OK);
     CHECK_EQ(hovered, target);
 
-    XgEvent leave = makePointerEvent(XG_EVENT_POINTER_LEAVE, other, 5.0f, 5.0f);
-    CHECK_EQ(XgEventQueue_Dispatch(other, &leave), XG_OK);
+    /* LEAVE 送"失去悬停"的那个对象（target） */
+    XgEvent leave = makePointerEvent(XG_EVENT_POINTER_LEAVE, target, 5.0f, 5.0f);
+    CHECK_EQ(XgEventQueue_Dispatch(target, &leave), XG_OK);
     CHECK_EQ(XgPointer_AskHovered(&hovered), XG_OK);
     CHECK_EQ(hovered, XG_HANDLE_NULL);
 
