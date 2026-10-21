@@ -36,6 +36,7 @@
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
 
+#include "Shell/Internal/ShellBackend.h"
 #include "Shell/Internal/ShellMenuModel.h"
 #include "Shell/Internal/ShellStore.h"
 
@@ -76,6 +77,27 @@ uint32_t stateCallback(XgMenuItem item, void* user) {
     (void)user;
     gStatePullCount += 1u;
     return XG_MENU_ITEM_ENABLED | XG_MENU_ITEM_CHECKED;
+}
+
+/// 假菜单呈现者（记录内核交付过来的弹出请求）。
+struct PresenterRecord {
+    int32_t  callCount;
+    XgMenu   menu;
+    XgWindow parent;
+    int32_t  x;
+    int32_t  y;
+};
+
+PresenterRecord gPresenter;
+
+XgStatus fakePresenter(void* user, XgMenu menu, XgWindow parent, int32_t x, int32_t y) {
+    (void)user;
+    gPresenter.callCount += 1;
+    gPresenter.menu = menu;
+    gPresenter.parent = parent;
+    gPresenter.x = x;
+    gPresenter.y = y;
+    return XG_OK;
 }
 
 }  // namespace
@@ -351,15 +373,38 @@ XG_TEST(ShellMenu, StaleMenuHandleIsRejected) {
 
 XG_TEST(ShellMenu, ShowContextRequiresAPresenter) {
     resetShell();
+    memset(&gPresenter, 0, sizeof(gPresenter));
     XgMenu menu = makeMenu();
     CHECK_EQ(XgMenu_AddItem(menu, XG_HANDLE_NULL, 1u, "项", nullptr), XG_BAD_PARAM);
 
     /* 无呈现通道 ⇒ 如实报告"不可用"，不假装弹出 */
     CHECK_EQ(XgMenu_ShowContext(menu, XgHandle_Make(9u, 1u, 2u), 10, 20), XG_UNSUPPORTED);
+    CHECK_EQ(gPresenter.callCount, 0);
 
     /* 非法参数 */
     CHECK_EQ(XgMenu_ShowContext(XG_HANDLE_NULL, XgHandle_Make(9u, 1u, 2u), 10, 20), XG_BAD_PARAM);
     CHECK_EQ(XgMenu_ShowContext(menu, XG_HANDLE_NULL, 10, 20), XG_BAD_PARAM);
+    CHECK_EQ(gPresenter.callCount, 0);
+}
+
+XG_TEST(ShellMenu, ShowContextHandsTheModelToThePresenter) {
+    resetShell();
+    memset(&gPresenter, 0, sizeof(gPresenter));
+    XgI_Shell_SetMenuPresenter(fakePresenter, nullptr);
+
+    XgMenu menu = makeMenu();
+    XgMenuItem item = XG_HANDLE_NULL;
+    CHECK_EQ(XgMenu_AddItem(menu, XG_HANDLE_NULL, 1u, "粘贴", &item), XG_OK);
+
+    const XgWindow parent = XgHandle_Make(9u, 1u, 2u);
+    CHECK_EQ(XgMenu_ShowContext(menu, parent, 120, 340), XG_OK);
+
+    /* 正例：模型与位置真的交到了呈现者手里 */
+    CHECK_EQ(gPresenter.callCount, 1);
+    CHECK(gPresenter.menu == menu);
+    CHECK(gPresenter.parent == parent);
+    CHECK_EQ(gPresenter.x, 120);
+    CHECK_EQ(gPresenter.y, 340);
 }
 
 XG_TEST(ShellMenu, CrossThreadAccessIsRejected) {
