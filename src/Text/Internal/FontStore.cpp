@@ -331,12 +331,15 @@ XgStatus parseFontBlob(const uint8_t* bytes, size_t size, FontFace* outFace) {
                      "glyf", static_cast<int32_t>(entry.codepoint));
             usable = false;
         }
+        /* 公开字形号 = 本字形在 glyphs 中的下标 ⇒ **所有**字形（含 .notdef 与
+           不可用字形）都必须取确定值：否则该字段是未定值（MSan 会告警，且日后
+           任何读取都是 UB）。下标 = 下面 push_back 到的位置。 */
+        entry.glyphIndex = static_cast<uint32_t>(face.glyphs.size());
         if (entry.codepoint == kGlyphNoCodepoint) {
             if (face.notdefIndex < 0) {
                 face.notdefIndex = static_cast<int32_t>(face.glyphs.size());
             }
         } else if (usable) {
-            entry.glyphIndex = static_cast<uint32_t>(face.glyphs.size());
             face.sorted.push_back(entry);
         }
         /* **无论是否可用都保留在 glyphs 中**：连字表按下标引用字形，

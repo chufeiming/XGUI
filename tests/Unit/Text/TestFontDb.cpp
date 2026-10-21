@@ -21,6 +21,7 @@
  *  变更:
  *      2026-10-21  rev1  骨架落盘（L3 文本层真实实现批次）
  *      2026-10-21  rev2  真实用例
+ *      2026-10-21  rev3  补公开字形号确定性的白盒用例
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -251,4 +252,25 @@ XG_TEST(TextFontDb, CrossThreadAccessIsRejected) {
     worker.join();
     CHECK_EQ(crossStatus, static_cast<long long>(XG_WRONG_THREAD));
     XgFontDb_Close(db);
+}
+
+XG_TEST(TextFontDb, ParsedGlyphsCarryDeterministicPublicIndex) {
+    /* 白盒：**每个**字形（含 .notdef 与不可用字形）都必须带确定的"公开字形号"
+       （= 它在 glyphs 中的下标）。未定值 = 日后任何读取都是 UB（MSan 会告警）。 */
+    std::vector<uint8_t> blob;
+    CHECK_EQ(xgui::text::buildBuiltinFontBlob(&blob), static_cast<long long>(XG_OK));
+    CHECK(!blob.empty());
+    xgui::text::FontFace face;
+    CHECK_EQ(xgui::text::parseFontBlob(blob.data(), blob.size(), &face),
+             static_cast<long long>(XG_OK));
+    CHECK(!face.glyphs.empty());
+    size_t notdefCount = 0;
+    for (size_t i = 0; i < face.glyphs.size(); ++i) {
+        CHECK(face.glyphs[i].glyphIndex == static_cast<uint32_t>(i));
+        if (face.glyphs[i].codepoint == xgui::text::kGlyphNoCodepoint) {
+            ++notdefCount;
+        }
+    }
+    /* 内建字体必含 .notdef ⇒ 上面的"无映射字形"分支确实被覆盖到。 */
+    CHECK(notdefCount >= 1u);
 }
