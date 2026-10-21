@@ -11,7 +11,7 @@ target_link_libraries(xgui_testframework PUBLIC xgui_flags)
 target_include_directories(xgui_testframework PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ── 单元测试 ─────────────────────────────────────────────────────────────
-file(GLOB_RECURSE xgui_unit_srcs "${CMAKE_CURRENT_SOURCE_DIR}/Unit/*.cpp")
+file(GLOB_RECURSE xgui_unit_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Unit/*.cpp")
 if(xgui_unit_srcs)
     add_executable(xgui_tests ${xgui_unit_srcs})
     target_link_libraries(xgui_tests PRIVATE xgui_testframework)
