@@ -2008,7 +2008,8 @@ XgStatus drawImageCommand(XgPixmap* target, const XgPaintCmdDrawImage* image, Xg
                           __FILE__, __LINE__);
         return XG_UNSUPPORTED;
     }
-    if (stride < static_cast<int32_t>(info.width) * 4) {
+    /* 行跨度自洽（int64 比较 ⇒ 声明宽度再大也不溢出）。 */
+    if (static_cast<int64_t>(stride) < static_cast<int64_t>(info.width) * 4) {
         (void)XgDiag_Emit(XG_DIAG_WARN, XG_RANGE,
                           "raster: image row stride is smaller than the declared width",
                           __FILE__, __LINE__);
