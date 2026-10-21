@@ -42,18 +42,45 @@ add_test(NAME xgui_support_tests COMMAND xgui_support_tests)
 #   a11y / ime / theme 归 `tools/`（26 篇 §0 的判据：输入是引擎自身状态，
 #   输出是诊断/度量）。它们的目录与规格在 `tools/<name>/README.md`。
 #
-# set(XGUI_EXAMPLE_TARGETS
-#     textpad      # 记事本
-#     ribbon       # Office 功能区（用 Component/Ribbon）
-#     wordpad      # Word 文档编辑器
-#     sheet        # Excel 电子表格（公式引擎留在本示例私有）
-#     ideshell     # Visual Studio IDE 外壳
-#     codeview)    # VS 代码编辑器（用 Component/CodeEditor）
+# ── 示例应用（B4 批次：E5 里程碑） ───────────────────────────────────
 #
-# foreach(ex IN LISTS XGUI_EXAMPLE_TARGETS)
-#     add_executable(xgui_example_${ex} ${ex}/Main.cpp)
-#     target_link_libraries(xgui_example_${ex} PRIVATE xgui_support)
-#     if(TARGET xgui_core)
-#         target_link_libraries(xgui_example_${ex} PRIVATE xgui_core)
-#     endif()
-# endforeach()
+# 六个示例：textpad / ribbon / wordpad / sheet / ideshell / codeview。
+#
+# ⚠ **示例只组装，不造控件**（26 篇 §0.1）：示例用到的控件**全部**来自核心 L7
+#   控件库（26 篇 §2.1）或 Component 层（26 篇 §2.4）。示例里出现"自己实现一个
+#   树控件"⇒ 归属判错。可执行判据见 tests/Unit/Examples/TestExampleBoundary.cpp。
+#
+# ⚠ **Component 的公共头不进 include/XGUI/**（核心冻结面不得被可选库撑大）
+#   ⇒ 使用者自行把 `src/` 加入 include 路径，按 "Component/<Name>/<Name>.h" 引用。
+#
+# ⚠ **示例不链接进核心库**：xgui_core 是核心的唯一入口，示例只**消费**它。
+set(XGUI_EXAMPLE_TARGETS
+    textpad      # 最小文本编辑器
+    ribbon       # Office 功能区（用 Component/Ribbon）
+    wordpad      # 文档编辑器（富文本模型为示例私有）
+    sheet        # 电子表格（公式引擎留在本示例私有）
+    ideshell     # IDE 外壳（用 Component/CommandPalette + PropertyGrid）
+    codeview)    # 代码编辑器（用 Component/CodeEditor）
+
+foreach(ex IN LISTS XGUI_EXAMPLE_TARGETS)
+    add_executable(xgui_example_${ex} ${ex}/Main.cpp)
+    target_link_libraries(xgui_example_${ex} PRIVATE xgui_support)
+    if(TARGET xgui_core)
+        target_link_libraries(xgui_example_${ex} PRIVATE xgui_core)
+    endif()
+    if(TARGET xgui_component)
+        target_link_libraries(xgui_example_${ex} PRIVATE xgui_component)
+    endif()
+    # Component 公共头在 src/ 下（模块根相对路径风格）。
+    target_include_directories(xgui_example_${ex} PRIVATE "${XGUI_SRC_DIR}")
+
+    if(XGUI_BUILD_TESTS)
+        # 产物落盘目录（示例自己写文件 ⇒ 目录必须在配置期就存在）。
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/examples/${ex}")
+        # 离屏可跑：示例不依赖 DISPLAY ⇒ CI 与无显示环境都能跑。
+        add_test(NAME xgui_example_${ex}
+                 COMMAND xgui_example_${ex}
+                         --out=${CMAKE_BINARY_DIR}/examples/${ex}/${ex}.txt)
+        set_tests_properties(xgui_example_${ex} PROPERTIES TIMEOUT 300)
+    endif()
+endforeach()
