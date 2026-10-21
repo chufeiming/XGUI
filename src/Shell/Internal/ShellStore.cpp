@@ -233,6 +233,36 @@ XgStatus XgI_ShellStore_Shutdown(void) {
     return XG_OK;
 }
 
+uint32_t XgI_ShellStore_CountKind(XgShellObjKind kind) {
+    ShellStoreData& d = storeData();
+    uint32_t total = 0u;
+    for (uint32_t i = 0; i < d.count; ++i) {
+        if (d.slots[i].live && d.slots[i].kind == kind) {
+            total += 1u;
+        }
+    }
+    return total;
+}
+
+XgStatus XgI_ShellStore_At(XgShellObjKind kind, uint32_t index, XgShellSlot** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    ShellStoreData& d = storeData();
+    uint32_t seen = 0u;
+    for (uint32_t i = 0; i < d.count; ++i) {
+        if (!d.slots[i].live || d.slots[i].kind != kind) {
+            continue;
+        }
+        if (seen == index) {
+            *out = &d.slots[i];
+            return XG_OK;
+        }
+        seen += 1u;
+    }
+    return XG_RANGE;
+}
+
 /* ── 文本副本 ───────────────────────────────────────────────────────────── */
 XgStatus XgI_ShellStore_CopyText(const char* src, uint32_t maxBytes, char** out) {
     if (src == nullptr || out == nullptr) {

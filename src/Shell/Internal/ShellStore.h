@@ -96,6 +96,26 @@ XgStatus XgI_ShellStore_Destroy(XgHandle h);
 XgStatus XgI_ShellStore_Shutdown(void);
 
 /**
+ * @brief 统计某类活对象的数量。[INTERNAL]
+ * @param[in] kind 对象种类。
+ * @return 活对象数量。
+ * @note 调用方须已持有层内互斥量。
+ */
+uint32_t XgI_ShellStore_CountKind(XgShellObjKind kind);
+
+/**
+ * @brief 按"同类活对象序号"取对象。[INTERNAL]
+ * @param[in]  kind  对象种类。
+ * @param[in]  index 同类活对象序号（从 0 起）。
+ * @param[out] out   槽位指针（**borrowed**；失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @retval XG_RANGE     index 越界。
+ * @note 调用方须已持有层内互斥量。
+ */
+XgStatus XgI_ShellStore_At(XgShellObjKind kind, uint32_t index, XgShellSlot** out);
+
+/**
  * @brief 复制一段文本到堆内存（**owned**：调用方须用 `XgMem_Free` 释放）。[INTERNAL]
  * @param[in]  src      源文本（UTF-8；不得为空）。
  * @param[in]  maxBytes 长度上限（字节）；超限返回 XG_RANGE。

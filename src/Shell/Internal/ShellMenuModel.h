@@ -56,6 +56,24 @@ typedef struct XgShellItemInfo {
 } XgShellItemInfo;
 
 /**
+ * @brief 取项树中 cur 之后的下一个项（深度优先、插入序）。[INTERNAL]
+ * @param[in] cur 当前项句柄。
+ * @return 下一个项句柄；没有则返回 XG_HANDLE_NULL。
+ * @note **迭代实现，不递归**（树深不可控 ⇒ 递归会栈溢出）。
+ * @note 调用方须已持有层内互斥量。
+ */
+XgMenuItem XgI_ShellMenu_NextItem(XgMenuItem cur);
+
+/**
+ * @brief 在菜单里按标识查找菜单项。[INTERNAL]
+ * @param[in] menu 菜单句柄。
+ * @param[in] id   菜单项标识。
+ * @return 菜单项句柄；未找到返回 XG_HANDLE_NULL。
+ * @note 调用方须已持有层内互斥量。
+ */
+XgMenuItem XgI_ShellMenu_FindById(XgMenu menu, XgMenuItemId id);
+
+/**
  * @brief 读回菜单项快照。[INTERNAL]
  * @param[in]  item 菜单项句柄。
  * @param[out] out  快照输出（失败时不写）。
