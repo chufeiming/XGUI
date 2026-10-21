@@ -25,10 +25,9 @@
  *      **切换是原子的**：先解析新规则集，成功后才一次性换入并递增代次号；
  *      解析失败时**状态完全不变**（代次号不动）⇒ 不会出现"一半中文一半英文"。
  *
- *      **两段式输出**：传 `buf=NULL 且 cap=0` 可先查需求长度（公共头注记的
- *      两段式用法）；`buf=NULL 且 cap>0` 或 `buf!=NULL 且 cap=0` 是非法组合
- *      ⇒ `XG_BAD_PARAM`（公共头"buf 为空或 cap 为 0"的注记与两段式注记互相
- *      矛盾，本层按**可判定的两段式**取舍，差异见交付报告）。
+ *      **两段式输出**：传 `buf=NULL 且 cap=0` 是**合法**的查询调用（返回 `XG_OK`
+ *      并在 `len` 写入需求长度）；`buf=NULL 且 cap>0` 或 `buf!=NULL 且 cap==0`
+ *      是非法组合 ⇒ `XG_BAD_PARAM`。本层口径与公共头**逐条一致**。
  *------------------------------------------------------------------------------
  *  依赖:   app/internal/appstore、app/internal/applang、app/internal/apptypes、
  *          app/locale、core/handle、core/thread

@@ -25,9 +25,12 @@
  *      格式非法（魔数不符）⇒ `XG_UNSUPPORTED`；结构损坏 ⇒ `XG_BAD_PARAM`；
  *      超限 ⇒ `XG_OVERFLOW`。
  *
- *      **打开失败用 XG_NOT_FOUND**：公共头注记的 `XG_IO_OPEN_FAILED` 在
- *      `Core/Status.h` **并不存在**（全仓无定义）⇒ 本层用语义最近的
- *      `XG_NOT_FOUND`（"按名查找失败"）报告"文件打不开"，差异见交付报告。
+ *      **打开失败用 `XG_APP_IO_OPEN_FAILED`**：公共头的错误码表把"不存在 / 权限
+ *      不足 / 格式不符 / 内容损坏"**四类打开失败**都归到 App 段的
+ *      `XG_APP_IO_OPEN_FAILED`（`Core/Status.h` 段内序号 1）。理由：报
+ *      `XG_NOT_FOUND` 会让宿主以为"文件不存在"从而**错误地创建它** ⇒
+ *      "查找失败"与"打开失败"必须用不同的码。"查找失败"路径（资源不存在）
+ *      仍用 `XG_NOT_FOUND`。
  *
  *      **查找顺序为"后挂载优先"**：显式路径 → 资源包（后挂载的优先）→ 内置资源
  *      → 失败（12 篇 §2 / 25 篇 §6.5）。
@@ -166,16 +169,16 @@ XgStatus copyBytes(const char* src, size_t len, uint32_t maxBytes, char** out) {
 XgStatus readWholeFile(const char* path, uint8_t** out, uint32_t* outBytes) {
     FILE* fp = fopen(path, "rb");
     if (fp == nullptr) {
-        return XG_NOT_FOUND;  /* 打不开（不存在/权限不足） */
+        return XG_APP_IO_OPEN_FAILED;  /* 打不开（不存在/权限不足） */
     }
     if (fseek(fp, 0L, SEEK_END) != 0) {
         fclose(fp);
-        return XG_NOT_FOUND;
+        return XG_APP_IO_OPEN_FAILED;
     }
     const long size = ftell(fp);
     if (size < 0L) {
         fclose(fp);
-        return XG_NOT_FOUND;
+        return XG_APP_IO_OPEN_FAILED;
     }
     if (static_cast<uint64_t>(size) > static_cast<uint64_t>(XG_APP_MAX_BUNDLE_BYTES)) {
         fclose(fp);
@@ -183,7 +186,7 @@ XgStatus readWholeFile(const char* path, uint8_t** out, uint32_t* outBytes) {
     }
     if (fseek(fp, 0L, SEEK_SET) != 0) {
         fclose(fp);
-        return XG_NOT_FOUND;
+        return XG_APP_IO_OPEN_FAILED;
     }
     void* mem = nullptr;
     const XgStatus st = XgMem_Alloc(static_cast<size_t>(size) + 1u, &mem);
@@ -196,7 +199,7 @@ XgStatus readWholeFile(const char* path, uint8_t** out, uint32_t* outBytes) {
     fclose(fp);
     if (got != static_cast<size_t>(size)) {
         XgMem_Free(buffer);
-        return XG_NOT_FOUND;
+        return XG_APP_IO_OPEN_FAILED;  /* 短读：文件损坏 */
     }
     buffer[got] = 0u;
     *out = buffer;
@@ -215,15 +218,15 @@ XgStatus parseBundle(const uint8_t* data, uint32_t size, XgAppBundleEntry** outE
     const char* magic = nullptr;
     size_t magicLen = 0u;
     if (!readLine(&parser, &magic, &magicLen)) {
-        return XG_BAD_PARAM;
+        return XG_APP_IO_OPEN_FAILED;  /* 内容损坏：连魔数行都读不出来 */
     }
     if (magicLen != strlen(XG_APP_BUNDLE_MAGIC) ||
         memcmp(magic, XG_APP_BUNDLE_MAGIC, magicLen) != 0) {
-        return XG_UNSUPPORTED;  /* 不是本层的包格式 */
+        return XG_APP_IO_OPEN_FAILED;  /* 不是本层的包格式（格式不符） */
     }
     uint64_t entryCount = 0u;
     if (!readDecimal(&parser, &entryCount)) {
-        return XG_BAD_PARAM;
+        return XG_APP_IO_OPEN_FAILED;  /* 内容损坏 */
     }
     if (entryCount > XG_APP_MAX_BUNDLE_ENTRIES) {
         return XG_OVERFLOW;
@@ -320,7 +323,7 @@ broken:
         }
         XgMem_Free(entries);
     }
-    return XG_BAD_PARAM;
+    return XG_APP_IO_OPEN_FAILED;  /* 内容损坏（与"不存在/权限不足"同属打开失败） */
 
 overflow:
     if (entries != nullptr) {
@@ -393,7 +396,7 @@ XgStatus XgResource_Open(const char* path, XgResourceBundle* out) {
         return XG_BAD_PARAM;
     }
     if (strlen(path) > XG_APP_MAX_PATH_BYTES) {
-        return XG_RANGE;
+        return XG_OVERFLOW;  /* 路径超出限额（12 篇 §2） */
     }
     uint8_t* raw = nullptr;
     uint32_t rawBytes = 0u;

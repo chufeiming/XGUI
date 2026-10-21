@@ -175,6 +175,37 @@ XG_TEST(App, SetConfigNullRejected) {
     CHECK_EQ(XgApplication_Destroy(app), XG_OK);
 }
 
+XG_TEST(App, SetConfigAfterStartRejected) {
+    resetApp();
+    XgAppConfig config = makeConfig("before");
+    XgApplication app = XG_HANDLE_NULL;
+    CHECK_EQ(XgApplication_Create(&config, &app), XG_OK);
+    XgAppConfig updated = makeConfig("after");
+    /* 正例：启动前改配置 ⇒ 生效 */
+    CHECK_EQ(XgApplication_SetConfig(app, &updated), XG_OK);
+    XgAppConfig readback;
+    memset(&readback, 0, sizeof(readback));
+    CHECK_EQ(XgApplication_AskConfig(app, &readback), XG_OK);
+    CHECK(readback.appName != nullptr && strcmp(readback.appName, "after") == 0);
+
+    /* 让应用"启动"：事件循环进入过 XgLoop_Run（退出请求 ⇒ 立即返回） */
+    XgLoop* loop = nullptr;
+    CHECK_EQ(XgApplication_AskLoop(app, &loop), XG_OK);
+    CHECK(loop != nullptr);
+    CHECK_EQ(XgLoop_Quit(loop), XG_OK);
+    CHECK_EQ(XgLoop_Run(loop), XG_OK);
+
+    /* 负例：启动后改配置 ⇒ **XG_READONLY**（不是 XG_OK："返回成功却不做任何
+     * 事"就是伪成功；公共头已把这条写成契约） */
+    XgAppConfig late = makeConfig("late");
+    CHECK_EQ(XgApplication_SetConfig(app, &late), XG_READONLY);
+    /* 状态确实没被改（拒绝而非"无效果地成功"） */
+    memset(&readback, 0, sizeof(readback));
+    CHECK_EQ(XgApplication_AskConfig(app, &readback), XG_OK);
+    CHECK(readback.appName != nullptr && strcmp(readback.appName, "after") == 0);
+    CHECK_EQ(XgApplication_Destroy(app), XG_OK);
+}
+
 XG_TEST(App, ProcessEventsOk) {
     resetApp();
     XgAppConfig config = makeConfig("demo");

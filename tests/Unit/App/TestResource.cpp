@@ -115,10 +115,12 @@ XG_TEST(AppResource, OpenMountFindRead) {
 XG_TEST(AppResource, OpenMissingFileRejected) {
     resetApp();
     XgResourceBundle bundle = XG_HANDLE_NULL;
-    /* 负例：文件不存在 ⇒ XG_NOT_FOUND（公共头的 XG_IO_OPEN_FAILED 未定义） */
-    CHECK_EQ(XgResource_Open("xgui_app_test_no_such_file.bin", &bundle), XG_NOT_FOUND);
+    /* 负例：文件不存在 ⇒ XG_APP_IO_OPEN_FAILED（**不是** XG_NOT_FOUND：
+     * "打开失败"与"查找失败"语义不同，报 NOT_FOUND 会让宿主以为文件不存在
+     *  从而错误地创建它） */
+    CHECK_EQ(XgResource_Open("xgui_app_test_no_such_file.bin", &bundle), XG_APP_IO_OPEN_FAILED);
     CHECK_EQ(bundle, XG_HANDLE_NULL);
-    /* 负例：空路径 / 空出参 */
+    /* 负例：空路径 / 空出参 ⇒ XG_BAD_PARAM */
     CHECK_EQ(XgResource_Open("", &bundle), XG_BAD_PARAM);
     CHECK_EQ(XgResource_Open(kBundleFile, nullptr), XG_BAD_PARAM);
     /* 正例对照：造一个合法包 ⇒ 打开成功 */
@@ -133,12 +135,12 @@ XG_TEST(AppResource, OpenBadFormatRejected) {
     resetApp();
     CHECK(writeFile(std::string("NOT-A-BUNDLE\n")));
     XgResourceBundle bundle = XG_HANDLE_NULL;
-    /* 负例：魔数不符 ⇒ XG_UNSUPPORTED */
-    CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_UNSUPPORTED);
+    /* 负例：魔数不符（格式不符）⇒ XG_APP_IO_OPEN_FAILED */
+    CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_APP_IO_OPEN_FAILED);
     CHECK_EQ(bundle, XG_HANDLE_NULL);
-    /* 负例：结构损坏（条目数缺失）⇒ XG_BAD_PARAM */
+    /* 负例：结构损坏（条目数缺失）⇒ XG_APP_IO_OPEN_FAILED */
     CHECK(writeFile(std::string("XGUIBUNDLE1\n")));
-    CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_BAD_PARAM);
+    CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_APP_IO_OPEN_FAILED);
     /* 正例对照：格式正确 ⇒ 打开成功 */
     CHECK(writeFile(buildBundle("a.txt", XG_RESOURCE_RAW, "x")));
     CHECK_EQ(XgResource_Open(kBundleFile, &bundle), XG_OK);
