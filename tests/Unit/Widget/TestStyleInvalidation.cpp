@@ -45,18 +45,6 @@ using namespace xgui_style;
 
 /* ── 测试夹具 ─────────────────────────────────────────────────────────────── */
 
-/**
- * 共享 Arena：样式表的解析产物在 Arena 内有效，故整个测试文件共用一个
- * （进程退出前不释放——释放会让引擎里仍挂着的样式表句柄悬空）。
- */
-XgArena* testArena() {
-    static XgArena* arena = nullptr;
-    if (arena == nullptr) {
-        XgArena_Create(0, &arena);
-    }
-    return arena;
-}
-
 /// 造一个控件（失败返回空句柄）。
 XgWidget makeWidget(XgWidgetKind kind, XgWidget parent) {
     XgWidget w = XG_HANDLE_NULL;
@@ -66,38 +54,55 @@ XgWidget makeWidget(XgWidgetKind kind, XgWidget parent) {
     return w;
 }
 
-/// 取样式统计快照（失败返回全 0）。
-XgStyleStats statsSnapshot() {
-    XgStyleStats stats;
-    memset(&stats, 0, sizeof(stats));
-    if (XgStyle_AskStats(&stats) != XG_OK) {
-        memset(&stats, 0, sizeof(stats));
-    }
-    return stats;
-}
-
-/// 取控件的失效标记（1 = 几何类，2 = 外观类）。
-uint32_t dirtyOf(XgHandle widget) {
-    uint32_t flags = 0u;
-    XgI_StyleAskDirty(widget, &flags);
-    return flags;
-}
-
-/// 取编译产物的某属性值（不存在时返回 false）。
-bool tableValue(XgStyleTable table, XgStylePropId prop, XgStyleValue* out) {
-    return XgStyleTable_Get(&table, prop, out) == XG_OK;
-}
-
 /* ── 用例 ─────────────────────────────────────────────────────────────────── */
 
-XG_TEST(StyleInvalidation, SkeletonVersionApiExists) {
-    /* 骨架期：版本号接口已就位，但交互层尚未自增 ⇒ 未交互过的控件版本号为 0 */
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 一、交互层：状态版本号（兄弟模块失效通知的一端）
+ * ═════════════════════════════════════════════════════════════════════════ */
+
+XG_TEST(StyleInvalidation, InteractionVersionCountsRealChanges) {
     const XgWidget w = makeWidget(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL);
     CHECK(w != XG_HANDLE_NULL);
     CHECK_EQ(xgui::widget::InteractionStateVersion(w), 0u);
+
+    /* T1：指针进入 ⇒ +HOVERED ⇒ 版本号 +1 */
+    CHECK_EQ(xgui::widget::InteractionPointerEnter(w), XG_OK);
+    CHECK_EQ(xgui::widget::InteractionStateVersion(w), 1u);
+
+    /* **重复进入：状态位没真变 ⇒ 版本号不动**（否则样式层会被无谓地反复失效） */
+    CHECK_EQ(xgui::widget::InteractionPointerEnter(w), XG_OK);
+    CHECK_EQ(xgui::widget::InteractionStateVersion(w), 1u);
+
+    /* T2：指针离开 ⇒ -HOVERED ⇒ 版本号 +1 */
+    CHECK_EQ(xgui::widget::InteractionPointerLeave(w), XG_OK);
+    CHECK_EQ(xgui::widget::InteractionStateVersion(w), 2u);
+
+    /* 语义位（公共面可设）同样计版本 */
+    CHECK_EQ(XgInteraction_SetState(w, XG_STATE_CHECKED, true), XG_OK);
+    CHECK_EQ(xgui::widget::InteractionStateVersion(w), 3u);
+    /* 重复置同一位 ⇒ 不计版本 */
+    CHECK_EQ(XgInteraction_SetState(w, XG_STATE_CHECKED, true), XG_OK);
+    CHECK_EQ(xgui::widget::InteractionStateVersion(w), 3u);
+}
+
+XG_TEST(StyleInvalidation, InteractionSnapshotIsConsistent) {
+    const XgWidget w = makeWidget(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL);
+    CHECK(w != XG_HANDLE_NULL);
+
     uint32_t version = 0xFFFFFFFFu;
-    CHECK_EQ(xgui::widget::InteractionStateSnapshot(w, &version), 0u);
+    const uint32_t bits = xgui::widget::InteractionStateSnapshot(w, &version);
+    CHECK_EQ(bits, 0u);
     CHECK_EQ(version, 0u);
+
+    CHECK_EQ(xgui::widget::InteractionPointerEnter(w), XG_OK);
+    uint32_t version2 = 0u;
+    const uint32_t bits2 = xgui::widget::InteractionStateSnapshot(w, &version2);
+    CHECK_EQ(bits2 & XG_STATE_HOVERED, static_cast<uint32_t>(XG_STATE_HOVERED));
+    CHECK_EQ(version2, 1u);
+
+    /* 版本号可空：只取掩码也必须可用 */
+    CHECK_EQ(xgui::widget::InteractionStateSnapshot(w, nullptr) & XG_STATE_HOVERED,
+             static_cast<uint32_t>(XG_STATE_HOVERED));
 }
 
 }  // namespace

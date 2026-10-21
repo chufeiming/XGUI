@@ -138,7 +138,11 @@ InteractionEntry* entryOf(XgWidget w) {
 /// @param[in,out] e   状态项。
 /// @param[in]     bit 状态位。
 /// @param[in]     on  true = 置位；false = 清位。
+/// @note **状态版本号在此自增**（A-048 兄弟模块失效通知的一端）：状态位**真的**
+///       变了才 +1——重复置同一位不改变版本 ⇒ 样式层不会无谓失效。此处已在锁内
+///       ⇒ 自增是原子的；交互层**只写自己的旁表**，从不回调样式引擎 ⇒ 无锁序环。
 void applyBit(InteractionEntry* e, uint32_t bit, bool on) {
+    const uint32_t before = e->bits;
     if (on) {
         if ((e->bits & bit) == 0u) {
             e->bits |= bit;
@@ -149,6 +153,9 @@ void applyBit(InteractionEntry* e, uint32_t bit, bool on) {
             e->bits &= ~bit;
             gRegistry.stats.transitionCount++;
         }
+    }
+    if (e->bits != before) {
+        e->version++;
     }
 }
 
