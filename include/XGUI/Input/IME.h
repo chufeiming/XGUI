@@ -149,6 +149,24 @@ XgStatus XgIme_SetFocus(XgImeContext ctx, XgHandle target);
  */
 XgStatus XgIme_SynthesizeText(const XgKeyEvent* keyEv, const char** out, int32_t* len);
 
+/**
+ * @brief 设置当前会话的**预编辑串**（组合中的可见文本）。[STABLE]
+ * @param[in] ctx  输入法会话句柄。
+ * @param[in] text 预编辑串（UTF-8；可空 ⇒ 等价于取消组合）。
+ * @param[in] len  text 的字节数（不含结尾 NUL；< 0 视为非法）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    ctx 无效，或 text 为空而 len 非 0，或 len < 0。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **这是"平台 IME 后端 → 内核"的注入口**：没有它，宿主/后端无法把组合中的
+ *       文本送进内核 ⇒ 预编辑状态机无法被驱动（`tools/ime` 的 `PREEDIT_INJECTION_API`
+ *       判据因此长期 UNVERIFIED）。与 `XgIme_AskPreedit` 构成**同一份事实的两个方向**。
+ * @note 预编辑串**不是已提交文本**：调用方不得用它替代 `XgIme_Commit`。
+ * @see XgIme_AskPreedit()
+ * @see XgIme_Commit()
+ */
+XgStatus XgIme_SetPreedit(XgImeContext ctx, const char* text, int32_t len);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

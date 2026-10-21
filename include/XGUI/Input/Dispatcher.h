@@ -181,6 +181,25 @@ XgStatus XgEventQueue_AskMergeStats(XgMergeStats* out);
  */
 XgStatus XgEventQueue_SetTrace(bool enabled);
 
+/**
+ * @brief 从队列**取出**（并移除）至多 max 个已排队事件。[STABLE]
+ * @param[out] out   事件数组（由**调用方**提供；长度至少 max）。
+ * @param[in]  max   最多取出几个（> 0）。
+ * @param[out] taken 实际取出数（可空；队列为空时为 0）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空或 max <= 0。
+ * @note **取出即移除**（FIFO 序），事件归调用方所有 ⇒ 调用方**不得**再把它们
+ *       交回队列（重复投递会得到重复事件）。
+ * @note 这是"**消费**队列"的唯一公共出口：此前只有 Post（投递）与 Dispatch（同步派发
+ *       给某个目标）⇒ **事件循环无法把队列里的事件取出来消费**
+ *       （`tools/ime` 的 `EVENT_QUEUE_CONSUMER_API` 判据因此长期 UNVERIFIED；
+ *        L9 的事件循环也因而无公共通道可用）。
+ * @note 两段式查询：`out == NULL && max == 0` ⇒ 只把**当前队列长度**写入 taken。
+ * @see XgEventQueue_Post()
+ * @see XgEventQueue_Dispatch()
+ */
+XgStatus XgEventQueue_Take(XgEvent* out, int32_t max, int32_t* taken);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

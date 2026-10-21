@@ -397,6 +397,38 @@ XgStatus XgWidget_SetPaintHandler(XgWidget w, XgWidgetPaintFn fn, void* user);
 XgStatus XgWidget_PaintTree(XgWidget root, void* cmdSink, const XgRectI* viewport);
 
 /**
+ * @brief 请求/撤销某控件的键盘焦点。[STABLE]
+ * @param[in] w     控件句柄。
+ * @param[in] focus true 请求焦点，false 撤销焦点。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    w 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 焦点**至多一个**（同一窗口内）⇒ 授予新焦点会撤销旧焦点。
+ * @note 被禁用（`XG_STATE_DISABLED`）的控件**不可获焦**。
+ * @see XgWidget_AskFocusOrder()
+ */
+XgStatus XgWidget_SetFocus(XgWidget w, bool focus);
+
+/**
+ * @brief 取某控件子树内**可获焦控件**的 **Tab 顺序**。[STABLE]
+ * @param[in]  root  子树根。
+ * @param[out] out   控件数组（由**调用方**提供；长度至少 cap）。
+ * @param[in]  cap   数组容量（> 0）。
+ * @param[out] count 实际写入 out 的个数（可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM root 无效或 out 为空或 cap <= 0。
+ * @note **两段式查询**：`out == NULL && cap == 0` ⇒ 只把**需求个数**写入 count，
+ *       返回 XG_OK（与本仓其它"buf/cap/len"族 API 同形）。
+ * @note 顺序是**文档序**（父先于子、兄弟按创建/挂载序），**不依赖注册顺序**
+ *       —— 这正是无障碍要求的"朗读序 == Tab 序"的前提（09 篇 §7.1）。
+ * @note "可获焦" = 未被禁用（`XG_STATE_DISABLED` 未置）且**非装饰**
+ *       （a11y 侧标了 decorative 的控件不进入 Tab 序）。
+ * @see XgWidget_SetFocus()
+ */
+XgStatus XgWidget_AskFocusOrder(XgWidget root, XgWidget* out, int32_t cap, int32_t* count);
+
+/**
  * @brief 注册控件的钩子表（子类化扩展点 E4）。[STABLE]
  * @param[in] w     控件句柄。
  * @param[in] hooks 钩子表（可空 ⇒ 清除全部钩子）。
