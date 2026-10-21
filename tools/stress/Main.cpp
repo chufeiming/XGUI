@@ -259,12 +259,20 @@ void RunDocumentLoad(Report* rep) {
         return;
     }
     std::memset(block, 0x5A, kBytes);
+    /* ⚠ 必须让"触碰"对优化器**可见**：-O3 会把"malloc → memset → free"里的死写消掉
+     *   （未观测的存储可被删除）⇒ 页从未真正驻留 ⇒ RSS 增量假为 0 KiB，
+     *   实测踩中：Debug 构建报 +204804 KiB，Release 构建报 +0 KiB。
+     *   ⇒ 用 volatile 读回两个字节，把这次写"钉住"（读的值也写进报告，不做无用断言）。 */
+    const auto* touched = static_cast<const volatile unsigned char*>(block);
+    const unsigned int firstByte = touched[0];
+    const unsigned int lastByte = touched[kBytes - 1u];
     const int64_t rssAfter = ReadRssKiB();
     std::free(block);
     rep->Add("BIG_TEXT_ALLOCATION", "200 MB 内存块的分配路径可用（RSS 增量可测）", Verdict::Pass,
              "分配 200 MiB 耗时 " + MicrosText(t1 - t0) + "，RSS " + std::to_string(rssBefore) +
                  " → " + std::to_string(rssAfter) + " KiB（增量 " +
-                 std::to_string(rssAfter - rssBefore) + " KiB）");
+                 std::to_string(rssAfter - rssBefore) + " KiB，已触碰首尾字节 " +
+                 std::to_string(firstByte) + "/" + std::to_string(lastByte) + " 确认驻留）");
 }
 
 /* ── 场景 ④：事件洪水 ─────────────────────────────────────────────────────── */
