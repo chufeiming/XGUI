@@ -163,7 +163,8 @@ constexpr int kTableCount = static_cast<int>(sizeof(kStatusTable) / sizeof(kStat
  *   · kSegSlots = 最大段号 + 1（段号是稠密的 0..N ⇒ 下标无需再查）
  *   · kNumSlots = 最大段内序号（段内序号自 1 起 ⇒ 偏移 -1）
  *   · 未登记的槽位 text == nullptr ⇒ 命中即"未登记"，走哨兵分支
- * 规模：11 段 × 17 槽 = 187 槽 × 16 B = 2.9 KB（只读数据，落在 .rodata）
+ * 规模：11 段 × 17 槽 = 187 槽 × 16 B = 2.9 KB（常量初始化 ⇒ 运行期只读；
+ *   因槽内是指针，落 .data.rel.ro —— 重定位完成后即为只读段）
  *
  * ⚠ **登记表的自洽性由 static_assert 把关**：稠密索引要求 (段号, 段内序号)
  *   唯一，否则"先登记者为准"会与线性扫描的"首个命中"产生分歧；而段内序号 0
