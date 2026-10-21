@@ -29,6 +29,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：按钮测试）
+ *      2026-10-21  rev2  图标源随公共头 rev4 改为 `XgImage` 句柄（假图标由
+ *                      假指针改为构造句柄），并补 `SetIcon` 的参数契约用例
  *============================================================================*/
 #include <stddef.h>
 #include <string.h>
@@ -71,12 +73,19 @@ XgStatus makeButton(XgButton* out) {
     return XgWidget_Create(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL, out);
 }
 
-/// 假图标字节（控件只**借用**指针、从不解引用 ⇒ 用一块对齐的字节即可）。
-alignas(8) unsigned char gFakeImage[16];
+/// 假图标的槽号与世代号（控件只**借用**句柄值、从不解引用）。
+constexpr uint32_t kFakeImageSlot = 0x2A2Au;
+constexpr uint8_t kFakeImageGen = 3u;
 
-/// 取假图标的借用指针。
-const XgImageData* fakeIcon() {
-    return reinterpret_cast<const XgImageData*>(gFakeImage);
+/// 取假图标的借用句柄。
+///
+/// ⚠ **为什么用构造出来的句柄而不是真的图像**：公共头 rev4 把图标源改回
+/// `XgImage` 句柄，L2 的图像句柄生产者（`XgImage_Create()`）虽已在公共头
+/// 声明、但**实现尚未落地** ⇒ 测试造不出真的图像句柄。而按钮层的契约是
+/// "只存句柄值、不解引用、不取得所有权"，故一个构造出来的句柄值足以覆盖
+/// 该契约（宿主如何造出真句柄是 L2 的事，不在按钮层）。
+XgImage fakeIcon() {
+    return XgHandle_Make(kFakeImageSlot, kFakeImageGen, 0u);
 }
 
 }  // namespace
@@ -150,20 +159,53 @@ XG_TEST(Button, TextIsCopiedNotBorrowed) {
 XG_TEST(Button, IconRoundTrips) {
     XgButton button = XG_HANDLE_NULL;
     CHECK_EQ(makeButton(&button), XG_OK);
-    const XgImageData* icon = nullptr;
-    /* 正例：无图标时为 NULL。 */
+    XgImage icon = XG_HANDLE_NULL;
+    /* 正例：无图标时为空句柄。 */
     CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
-    CHECK(icon == nullptr);
-    /* 设置图标 ⇒ 读回**同一指针**（借用语义：不复制像素）。 */
+    CHECK(icon == XG_HANDLE_NULL);
+    /* 设置图标 ⇒ 读回**同一句柄**（借用语义：控件只存值，不复制、不解引用）。 */
     CHECK_EQ(XgButton_SetIcon(button, fakeIcon()), XG_OK);
     CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
     CHECK(icon == fakeIcon());
-    /* 清除图标 ⇒ 回到 NULL。 */
-    CHECK_EQ(XgButton_SetIcon(button, nullptr), XG_OK);
+    /* 清除图标 ⇒ 回到空句柄。 */
+    CHECK_EQ(XgButton_SetIcon(button, XG_HANDLE_NULL), XG_OK);
     CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
-    CHECK(icon == nullptr);
+    CHECK(icon == XG_HANDLE_NULL);
     /* 负例：出参为空 ⇒ XG_BAD_PARAM。 */
     CHECK_EQ(XgButton_AskIcon(button, nullptr), XG_BAD_PARAM);
+}
+
+XG_TEST(Button, SetIconRejectsInvalidArguments) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+
+    /* 正例：合法句柄被接受，且图标**真的变了**。 */
+    CHECK_EQ(XgButton_SetIcon(button, fakeIcon()), XG_OK);
+    XgImage icon = XG_HANDLE_NULL;
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == fakeIcon());
+
+    /* 负例①：空控件句柄 ⇒ XG_BAD_PARAM，且**图标未变**（同入口同形状对照）。 */
+    CHECK_EQ(XgButton_SetIcon(XG_HANDLE_NULL, fakeIcon()), XG_BAD_PARAM);
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == fakeIcon());
+
+    /* 负例②：句柄悬空（世代号不匹配）⇒ XG_STALE_HANDLE，且图标未变。 */
+    const XgHandle stale = XgHandle_Make(XgHandle_AskSlot(button),
+                                         static_cast<uint8_t>(XgHandle_AskGen(button) + 1u), 1u);
+    CHECK_EQ(XgButton_SetIcon(stale, fakeIcon()), XG_STALE_HANDLE);
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == fakeIcon());
+
+    /* 负例③：非控件句柄（分区不符）⇒ XG_BAD_PARAM，且图标未变。 */
+    CHECK_EQ(XgButton_SetIcon(static_cast<XgHandle>(0xFFFFFFFFull), fakeIcon()), XG_BAD_PARAM);
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == fakeIcon());
+
+    /* 负例④：种类不符（不是按钮）⇒ XG_BAD_PARAM。 */
+    XgWidget label = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_LABEL, XG_HANDLE_NULL, &label), XG_OK);
+    CHECK_EQ(XgButton_SetIcon(label, fakeIcon()), XG_BAD_PARAM);
 }
 
 /* ── 回调生命周期 ─────────────────────────────────────────────────────── */

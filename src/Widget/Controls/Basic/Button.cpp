@@ -9,8 +9,15 @@
  *  说明:
  *      **文本"复制"持有、图标"借用"持有**（冻结头说明）：文本进控件自己的
  *      缓冲区 ⇒ 调用方可在 `XgButton_SetText()` 返回后立刻复用其内存；图标是
- *      `const XgImageData*`（arena-scoped 的解码像素）⇒ 控件**不复制像素、
- *      不取得所有权**，宿主须在按钮可见期间保持其 Arena 存活。
+ *      `XgImage` **句柄**（L0 的类型化句柄，可跨 Arena 存活、可被多处共享）
+ *      ⇒ 控件**只存句柄值、不解引用、不取得所有权**，宿主须在按钮可见期间
+ *      保持图像有效。
+ *
+ *      **图标源由 `const XgImageData*` 改回 `XgImage` 句柄**（公共头 rev4，
+ *      负责人自我订正）：绘制管线的图像引用是"句柄 + 版本"（`XgPaintRef`），
+ *      控件若只持有裸像素指针就**发不出可被渲染层解析的 DRAW_IMAGE 命令**；
+ *      且 L2 的 `XgImageData` 是 **arena-scoped** 的解码产物，把它交给控件
+ *      等于让控件的寿命被某个 Arena 绑架。
  *
  *      **点击回调的持有方是控件，`user` 的持有方是宿主**（冻结头说明）：控件
  *      持有函数指针与 `user` 的**借用**副本；控件销毁时**不调用**回调、也
@@ -34,12 +41,14 @@
  *  导出:   XgButton_SetText、XgButton_AskText、XgButton_SetIcon、
  *          XgButton_AskIcon、XgButton_SetClickedHandler、
  *          XgIButton_DefaultPaint、XgIButton_Activate、XgIButton_ResetRegistry
- *  不变量: 按钮文本恒为 NUL 结尾的 UTF-8；图标指针是借用（不拥有像素）；
+ *  不变量: 按钮文本恒为 NUL 结尾的 UTF-8；图标是借用的句柄值（不拥有图像）；
  *          点击回调至多一个；XG_STATE_DISABLED 置位时不触发点击回调
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：按钮真实实现）
+ *      2026-10-21  rev2  图标源随公共头 rev4 由 `const XgImageData*` 改为
+ *                      `XgImage` 句柄（控件只存句柄值，不解引用）
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ButtonImpl.h"
 
@@ -94,7 +103,7 @@ struct BrushSet {
 struct ButtonState {
     XgWidget widget = XG_HANDLE_NULL;   ///< 控件句柄
     std::string text;                    ///< 按钮文本（**复制**持有）
-    const XgImageData* icon = nullptr;   ///< 图标（**借用**；控件不拥有像素）
+    XgImage icon = XG_HANDLE_NULL;       ///< 图标（**借用**句柄；控件不解引用图像）
     XgButtonClickedFn clicked = nullptr; ///< 点击回调（借用；控件不拥有 user）
     void* clickedUser = nullptr;         ///< 点击回调的用户数据（借用）
     std::string publishedName;           ///< 上次发布的可访问名称（用于归属判定）
@@ -380,28 +389,28 @@ XgStatus XgButton_AskText(XgButton button, const char** out, int32_t* len) {
     return XG_OK;
 }
 
-XgStatus XgButton_SetIcon(XgButton button, const XgImageData* icon) {
+XgStatus XgButton_SetIcon(XgButton button, XgImage icon) {
     ButtonState* state = nullptr;
     XgStatus st = acquireWithSemantics(button, &state);
     if (st != XG_OK) {
         return st;
     }
-    state->icon = icon;  /* 借用：控件不复制像素、也不取得所有权 */
+    state->icon = icon;  /* 借用：控件只存句柄值，不解引用图像、也不取得所有权 */
     (void)XgWidget_QueueRepaint(button);
     return XG_OK;
 }
 
-XgStatus XgButton_AskIcon(XgButton button, const XgImageData** out) {
+XgStatus XgButton_AskIcon(XgButton button, XgImage* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    *out = XG_HANDLE_NULL;
     ButtonState* state = nullptr;
     XgStatus st = lookupButton(button, &state);
     if (st != XG_OK) {
         return st;
     }
-    *out = (state != nullptr) ? state->icon : nullptr;
+    *out = (state != nullptr) ? state->icon : XG_HANDLE_NULL;
     return XG_OK;
 }
 
