@@ -66,6 +66,23 @@ constexpr uint32_t kInternalPartition = 2u;
 /// @return 状态位掩码（见 XG_STATE_*）。
 uint32_t InteractionStateBits(XgWidget w);
 
+/// 取控件的交互状态**版本号**（单调计数；每次状态位真的改变时 +1）。
+///
+/// @param[in] w 控件句柄。
+/// @return 版本号（无状态项时返回 0）。
+/// @note **兄弟模块失效通知协议（A-048）的一端**：样式引擎用它判定"编译产物
+///       看到的交互状态是否已经过期"。**纯读**，不回调任何模块 ⇒ 无锁序环。
+uint32_t InteractionStateVersion(XgWidget w);
+
+/// 取控件的交互状态快照（状态位掩码 + 版本号；**一次锁内一致读取**）。
+///
+/// @param[in]  w         控件句柄。
+/// @param[out] versionOut 版本号（可空；为 0 时不写）。
+/// @return 状态位掩码（见 XG_STATE_*）。
+/// @note 掩码与版本号必须在**同一次持锁**内读出：分两次读会出现"掩码是旧的、
+///       版本是新的"撕裂读 ⇒ 版本被判为已同步而漏掉失效。
+uint32_t InteractionStateSnapshot(XgWidget w, uint32_t* versionOut);
+
 /* ── 交互状态机（09 篇 §4.2 的转移表） ─────────────────────────────────────
  *
  *  转移由**输入层**在命中测试后调用；每条转移都自带"强制规则"守卫：

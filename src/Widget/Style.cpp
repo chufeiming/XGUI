@@ -35,6 +35,7 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 样式系统与主题真实实现）
  *============================================================================*/
+#include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
 
 #include <string.h>
@@ -1604,6 +1605,18 @@ void recompileBinding(StyleEngine& eng, int32_t index) {
     }
 }
 
+/// 交互状态版本失效检查（**骨架期**：版本比对尚未接线，恒返回"无变化"）。
+///
+/// @param[in] eng   引擎引用（调用方必须已持有引擎锁）。
+/// @param[in] index 绑定下标。
+/// @return true 表示该绑定（或其后代）因交互状态变化而被重编译。
+/// @note 锁序：样式锁 → 交互锁（**只读**）；交互层永不取样式锁 ⇒ 无环（A-048）。
+bool refreshStateLocked(StyleEngine& eng, int32_t index) {
+    (void)eng;
+    (void)index;
+    return false;
+}
+
 /// 样式表替换后的增量失效：只有"命中了变化规则"或"新规则开始命中"的绑定被重编译。
 ///
 /// **这就是"失效范围 = 实际受影响的控件"的实现**：其余绑定既不重编译也不
@@ -2198,6 +2211,8 @@ XgStatus XgStyleSheet_Compile(XgStyleSheet sheet, XgHandle widget, XgStyleTable*
         /* 控件未在样式引擎登记 ⇒ 无从匹配选择器（宿主需调用 XgI_StyleBindWidget） */
         return XG_BAD_PARAM;
     }
+    /* 读编译产物前先校交互状态版本（骨架期恒为"无变化"） */
+    (void)refreshStateLocked(eng, index);
     /* 已装载的表 ⇒ 编译当前生效链；独立表 ⇒ 只编译它自己（隔离编译） */
     bool installed = false;
     for (int32_t level = 0; level < kLevelCount; ++level) {

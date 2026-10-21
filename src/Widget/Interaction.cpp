@@ -74,6 +74,7 @@ constexpr uint32_t kSettableBits = XG_STATE_CHECKED | XG_STATE_INDETERMINATE |
 /// 单个控件的交互状态（旁表项）。
 struct InteractionEntry {
     uint32_t         bits = XG_STATE_NONE;          ///< 状态位掩码
+    uint32_t         version = 0;                   ///< 状态版本号（每次状态位真改变时 +1）
     uint64_t         pressStampMs = 0;              ///< PRESSED 起始时刻（毫秒）
     XgHandle         dropTarget = XG_HANDLE_NULL;   ///< 绑定的拖放目标
     XgDropCallbackFn dropFn = nullptr;              ///< 落点回调
@@ -172,6 +173,30 @@ uint32_t InteractionStateBits(XgWidget w) {
     auto it = gRegistry.states.find(w);
     if (it == gRegistry.states.end()) {
         return XG_STATE_NONE;
+    }
+    return it->second.bits;
+}
+
+uint32_t InteractionStateVersion(XgWidget w) {
+    std::lock_guard<std::mutex> lock(gRegistry.mutex);
+    auto it = gRegistry.states.find(w);
+    if (it == gRegistry.states.end()) {
+        return 0u;
+    }
+    return it->second.version;
+}
+
+uint32_t InteractionStateSnapshot(XgWidget w, uint32_t* versionOut) {
+    std::lock_guard<std::mutex> lock(gRegistry.mutex);
+    auto it = gRegistry.states.find(w);
+    if (it == gRegistry.states.end()) {
+        if (versionOut != nullptr) {
+            *versionOut = 0u;
+        }
+        return XG_STATE_NONE;
+    }
+    if (versionOut != nullptr) {
+        *versionOut = it->second.version;
     }
     return it->second.bits;
 }

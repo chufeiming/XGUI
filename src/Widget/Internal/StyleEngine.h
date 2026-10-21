@@ -238,6 +238,7 @@ struct StyleBinding {
     uint64_t        valueFingerprint = 0;    ///< 属性表值指纹
     bool            dirtyGeom = false;       ///< 几何类失效标记
     bool            dirtyVisual = false;     ///< 外观类失效标记
+    uint32_t        stateVersion = 0;        ///< 编译时看到的交互状态版本号（A-048）
 };
 
 /// 主题变量绑定。
