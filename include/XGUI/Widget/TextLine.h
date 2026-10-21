@@ -24,13 +24,15 @@
  *      呈现。这与 `XG_STYLE_PROP_CARET_COLOR` 属同一层——显示归显示，值归值。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
- *  导出:   XgTextLine、XG_ROLE_TEXTLINE_DEFAULT、XgTextLine_*
+ *  导出:   XgTextLine、XG_ROLE_TEXTLINE_DEFAULT、XgTextLineChangedFn、
+ *          XgTextLine_*
  *  不变量: 文本恒为 NUL 结尾的 UTF-8；超长写入被拒（返回 XG_RANGE）而不截断；
  *          XG_STATE_READONLY 置位时编辑接口返回 XG_READONLY
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：单行输入值模型骨架）
+ *      2026-10-21  rev2  追加长度上限、密码态与变更回调（补齐行为层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_TEXTLINE_H
 #define XGUI_WIDGET_TEXTLINE_H
@@ -55,6 +57,19 @@ typedef XgHandle XgTextLine;
 
 /// 单行文本输入控件的默认可访问角色 [STABLE]
 #define XG_ROLE_TEXTLINE_DEFAULT XG_A11Y_ROLE_TEXT_BOX
+
+/**
+ * @brief 单行文本变更回调类型（用户编辑后触发）。[STABLE]
+ * @param[in] line  单行文本输入控件句柄。
+ * @param[in] text  变更后的文本（UTF-8；**borrowed**，仅回调内有效）。
+ * @param[in] user  注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_OK 回调正常完成。
+ * @note 回调在控件的亲和线程上、事件派发栈内被调用。
+ * @note 回调**仅在用户交互**引发时触发；`XgTextLine_SetText()` 不触发。
+ * @see XgTextLine_SetChangedHandler()
+ */
+typedef XgStatus (*XgTextLineChangedFn)(XgTextLine line, const char* text, void* user);
 
 /**
  * @brief 设置单行输入的文本。[STABLE]
@@ -84,6 +99,74 @@ XgStatus XgTextLine_SetText(XgTextLine line, const char* text);
  * @see XgTextLine_SetText()
  */
 XgStatus XgTextLine_AskText(XgTextLine line, const char** out, int32_t* len);
+
+/**
+ * @brief 设置文本长度上限。[STABLE]
+ * @param[in] line      单行文本输入控件句柄。
+ * @param[in] maxLength 长度上限（字节数；>= 0；0 表示不限）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   line 无效或 maxLength 为负。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 上限收紧时不会截断既有文本——超长文本保留，后续编辑被拒并在提交时
+ *       返回 `XG_RANGE`（**不静默丢字**）。
+ * @see XgTextLine_AskMaxLength()
+ */
+XgStatus XgTextLine_SetMaxLength(XgTextLine line, int32_t maxLength);
+
+/**
+ * @brief 查询文本长度上限。[STABLE]
+ * @param[in]  line 单行文本输入控件句柄。
+ * @param[out] out  长度上限（字节数；0 表示不限）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   line 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgTextLine_SetMaxLength()
+ */
+XgStatus XgTextLine_AskMaxLength(XgTextLine line, int32_t* out);
+
+/**
+ * @brief 设置密码态。[STABLE]
+ * @param[in] line     单行文本输入控件句柄。
+ * @param[in] password true 表示以掩码呈现，false 表示明文呈现。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   line 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 密码态**只影响呈现**：文本值仍是明文，剪贴板与无障碍朗读取到的也是
+ *       明文——这是"显示策略"与"值"的分离。
+ * @see XgTextLine_AskPassword()
+ */
+XgStatus XgTextLine_SetPassword(XgTextLine line, bool password);
+
+/**
+ * @brief 查询密码态。[STABLE]
+ * @param[in]  line 单行文本输入控件句柄。
+ * @param[out] out  是否处于密码态（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   line 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgTextLine_SetPassword()
+ */
+XgStatus XgTextLine_AskPassword(XgTextLine line, bool* out);
+
+/**
+ * @brief 注册文本变更回调。[STABLE]
+ * @param[in] line 单行文本输入控件句柄。
+ * @param[in] fn   变更回调（可空 ⇒ 清除回调并丢弃 user）。
+ * @param[in] user 用户数据（回调时原样回传；控件**不拥有**它）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   line 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **生命周期**：控件持有 fn 与 user 的**借用**副本；控件销毁时**不调用**
+ *       回调、**不释放** user。
+ * @warning 回调在事件派发栈内被调用 ⇒ 回调内**不得**销毁或摘除该控件。
+ * @see XgTextLineChangedFn
+ */
+XgStatus XgTextLine_SetChangedHandler(XgTextLine line, XgTextLineChangedFn fn, void* user);
 
 #ifdef __cplusplus
 } /* extern "C" */
