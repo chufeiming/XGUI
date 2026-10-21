@@ -14,7 +14,7 @@
  *      公民模式——高对比在 GTK4 里是主题作者自己写的另一套 CSS。
  *
  *      **L1 只提供原生事实，L7 负责语义解释**（09 篇 §6.2）：L1 的
- *      `XgTheme_AskPalette` / `AskFont` / `AskIcon` / `AskPixelMetric` /
+ *      `XgPlatformTheme_AskPalette` / `AskFont` / `AskIcon` / `AskPixelMetric` /
  *      `AskGeneration` 给出平台快照与代次（04 篇 §9）；**"当前该用亮还是暗"
  *      是 L7 的判断**。本头只消费，不重新定义平台探测接口。
  *

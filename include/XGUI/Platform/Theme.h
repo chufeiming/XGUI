@@ -23,7 +23,7 @@
  *  依赖:   core/status、core/handle
  *  导出:   XgPalette、XgPaletteRole、XG_PALETTE_ROLE_*、XgThemeFont、XgThemeIcon、
  *          XG_THEME_ICON_*、XgPixelMetric、XG_PIXEL_METRIC_*、XgThemeIconInfo、
- *          XgTheme、XgTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/
+ *          XgPlatformTheme、XgPlatformTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/
  *          AskGeneration/Refresh
  *  不变量: XgPalette::colors 的下标即 XgPaletteRole 值；角色数恒为 24；
  *          AskGeneration 单调不减
@@ -203,7 +203,7 @@ typedef struct XgThemeIconInfo {
 } XgThemeIconInfo;
 
 /// 主题句柄（类型化别名；底层为 XgHandle，误传由运行期类校验拦截）
-typedef XgHandle XgTheme;
+typedef XgHandle XgPlatformTheme;
 
 /**
  * @brief 查询主题调色板快照。[STABLE]
@@ -214,9 +214,9 @@ typedef XgHandle XgTheme;
  * @retval XG_STALE_HANDLE          句柄悬空（世代号不匹配）。
  * @retval XG_PLATFORM_THEME_UNAVAILABLE 当前平台无原生主题（MILD 级；内核用内置主题）。
  * @note 返回的是**不可变快照**；调用方不得修改其内容。
- * @see XgTheme_AskGeneration()
+ * @see XgPlatformTheme_AskGeneration()
  */
-XgStatus XgTheme_AskPalette(XgHandle theme, XgPalette* out);
+XgStatus XgPlatformTheme_AskPalette(XgHandle theme, XgPalette* out);
 
 /**
  * @brief 解析字体请求。[STABLE]
@@ -228,9 +228,9 @@ XgStatus XgTheme_AskPalette(XgHandle theme, XgPalette* out);
  * @retval XG_STALE_HANDLE          句柄悬空（世代号不匹配）。
  * @retval XG_PLATFORM_THEME_UNAVAILABLE 当前平台无字体偏好（MILD 级）。
  * @note 只解析"家族+样式+字号"；字体文件与字形由 L3 Text 负责。
- * @see XgTheme_AskPalette()
+ * @see XgPlatformTheme_AskPalette()
  */
-XgStatus XgTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont* out);
+XgStatus XgPlatformTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont* out);
 
 /**
  * @brief 取主题图标的像素数据（两段式）。[STABLE]
@@ -247,7 +247,7 @@ XgStatus XgTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgThemeFont
  * @note 两段式：先传 rgba=NULL/cap=0 取需求字节数，再传足量缓冲取像素。
  * @warning 像素缓冲由调用方提供；内核不持有副本。
  */
-XgStatus XgTheme_AskIcon(XgHandle theme, uint32_t iconId,
+XgStatus XgPlatformTheme_AskIcon(XgHandle theme, uint32_t iconId,
                          XgThemeIconInfo* info, void* rgba, int32_t cap, int32_t* written);
 
 /**
@@ -261,7 +261,7 @@ XgStatus XgTheme_AskIcon(XgHandle theme, uint32_t iconId,
  * @retval XG_UNSUPPORTED           该度量当前平台不提供（MILD 级；调用方用自有值）。
  * @note X11/Wayland 无原生控件度量，通常返回 XG_UNSUPPORTED（20 篇 §2.3）。
  */
-XgStatus XgTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out);
+XgStatus XgPlatformTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out);
 
 /**
  * @brief 查询主题代次。[STABLE]
@@ -271,9 +271,9 @@ XgStatus XgTheme_AskPixelMetric(XgHandle theme, uint32_t metric, int32_t* out);
  * @retval XG_BAD_PARAM    out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @note 主题内容不变时代次恒定；变化时递增。上层据此做**增量**刷新而非全量重绘。
- * @see XgTheme_Refresh()
+ * @see XgPlatformTheme_Refresh()
  */
-XgStatus XgTheme_AskGeneration(XgHandle theme, uint64_t* gen);
+XgStatus XgPlatformTheme_AskGeneration(XgHandle theme, uint64_t* gen);
 
 /**
  * @brief 强制重新读取平台主题并递增代次。[STABLE]
@@ -283,7 +283,7 @@ XgStatus XgTheme_AskGeneration(XgHandle theme, uint64_t* gen);
  * @note 用于"平台不能自动通知主题变化"的场景（X11/Wayland）；宿主显式调用。
  * @warning 单帧内多次调用应合并到下一次布局前，避免重绘风暴（04 篇 §9.4）。
  */
-XgStatus XgTheme_Refresh(XgHandle theme);
+XgStatus XgPlatformTheme_Refresh(XgHandle theme);
 
 #ifdef __cplusplus
 } /* extern "C" */
