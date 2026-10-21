@@ -54,6 +54,25 @@ def mut_ghostapi(root: str) -> str:
     return "新增一个只有声明、没有实现的公共头"
 
 
+def mut_ghostapi_xgi(root: str) -> str:
+    """G-幽灵/`XgI` **前缀盲区**：公共头里有 `XgI` 开头的声明、src 无实现。
+
+    ⚠ 这个反例专门打**前缀过滤**的盲区：旧版 ghostapi 的
+    `name.startswith("XgI")` 会把 `XgIconProbe_*` 一并跳过 ⇒ 门禁不报红
+    ⇒ 盲区被证伪。（`XgIconProbe_` 的 `XgI` 后面是**小写** ⇒ 按新的
+    结构性判据它是**公共导出**，不是层内内部访问器。）
+    旧版实测：35/716（4.9%）的公共面从不被该门禁核对。
+    """
+    p = os.path.join(root, "include", "XGUI", "Core", "__Selftest.h")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+                "XgStatus XgIconProbe_Ask(int32_t* out);\n"
+                "#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    return ("新增一个只有声明、没有实现的公共头，且符号名以 XgI 开头"
+            "（旧版会被前缀过滤静默跳过 ⇒ 门禁对它完全失明）")
+
+
 def mut_lint(root: str) -> str:
     p = os.path.join(root, "src", "Core", "__Selftest_lint.cpp")
     with open(p, "w", encoding="utf-8") as f:
@@ -238,6 +257,7 @@ def mut_implcheck(root: str) -> str:
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词) ───────────────
 CASES = [
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
+    ("G-幽灵/XgI前缀盲区", "ghostapi.py", (), mut_ghostapi_xgi, "XgIconProbe_Ask"),
     ("G3-lint", "lint.py", (), mut_lint, "L003"),
     ("G4-depscan", "depscan.py", (), mut_depscan, "向上依赖"),
     ("G4-plancheck", "plancheck.py", (), mut_plancheck, "盒式头"),
