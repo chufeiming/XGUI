@@ -107,7 +107,8 @@ foreach(layer IN LISTS XGUI_LAYERS)
         continue()
     endif()
 
-    file(GLOB_RECURSE layer_srcs "${layer_dir}/*.cpp" "${layer_dir}/*.c")
+    file(GLOB_RECURSE layer_srcs CONFIGURE_DEPENDS
+         "${layer_dir}/*.cpp" "${layer_dir}/*.c")
     if(NOT layer_srcs)
         continue()
     endif()
@@ -181,8 +182,9 @@ endif()
 #  由**使用者**自行 include。
 # ─────────────────────────────────────────────────────────────────────────────
 if(EXISTS "${XGUI_SRC_DIR}/Component")
-    file(GLOB_RECURSE component_srcs "${XGUI_SRC_DIR}/Component/*.cpp"
-                                "${XGUI_SRC_DIR}/Component/*.c")
+    file(GLOB_RECURSE component_srcs CONFIGURE_DEPENDS
+         "${XGUI_SRC_DIR}/Component/*.cpp"
+         "${XGUI_SRC_DIR}/Component/*.c")
     if(component_srcs)
         add_library(xgui_component STATIC ${component_srcs})
         target_link_libraries(xgui_component PUBLIC xgui_flags)
@@ -242,7 +244,7 @@ endif()
 #
 #  真实实现落地后重新运行 `python3 tools/gen_stubs.py` 即可自动摘掉对应桩。
 # ─────────────────────────────────────────────────────────────────────────────
-file(GLOB XGUI_STUB_SRCS "${XGUI_SRC_DIR}/Stubs/*.cpp")
+file(GLOB XGUI_STUB_SRCS CONFIGURE_DEPENDS "${XGUI_SRC_DIR}/Stubs/*.cpp")
 if(XGUI_STUB_SRCS)
     add_library(xgui_stubs STATIC ${XGUI_STUB_SRCS})
     target_link_libraries(xgui_stubs PUBLIC xgui_flags)

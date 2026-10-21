@@ -90,8 +90,10 @@ typedef enum XgImageScaleMode {
  * @retval XG_BAD_PARAM   widget 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在按钮可见期间
- *       保持图像有效。
+ * @retval XG_WRONG_PARTITION 图像句柄不属于 L2 图像分区（错误码原样上抛）。
+ * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在控件可见期间
+ *       保持图像有效。宿主销毁图像后控件持有的句柄即失效 ⇒ 绘制期须
+ *       **跳过该图像**，不得使用悬垂句柄。
  * @see XgImageWidget_AskImage()
  */
 XgStatus XgImageWidget_SetImage(XgImageWidget widget, XgImage image);

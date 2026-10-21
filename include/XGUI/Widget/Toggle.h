@@ -101,10 +101,17 @@ typedef XgStatus (*XgToggleToggledFn)(XgToggle toggle, XgToggleCheckState state,
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 同步置/清 `XG_STATE_CHECKED` 与 `XG_STATE_INDETERMINATE`（二者互斥）。
  * @note 状态位是勾选态的**唯一存储**：本函数是**受控入口**（附带 RADIO 同父
- *       互斥与变更回调）；经 `XgInteraction_SetState()` 直写状态位同样会改变
- *       勾选态，但**不**触发互斥与回调。
+ *       互斥）；经 `XgInteraction_SetState()` 直写状态位同样会改变
+ *       勾选态，但**不**触发互斥。
+ * @note **本函数不触发变更回调**（回调仅由**用户交互**引发，见
+ *       `XgToggleToggledFn`）——程序化改值若也触发回调，会让宿主在设置初值时
+ *       收到"用户操作"事件 ⇒ 回环与假事件。
  * @note 角色为 RADIO 且本控件被置为已勾选时，同一父控件下其它 RADIO 角色
  *       控件的勾选态被**自动取消**（单选互斥）。
+ * @note ⚠ **RADIO 角色的登记顺序**：可访问角色**创建后不可变** ⇒ 若本控件要按
+ *       RADIO 语义互斥，宿主须在**首次调用任何 `XgToggle_*` 之前**用
+ *       `XgA11y_Register()` 显式登记 RADIO 角色；否则控件按默认角色工作，
+ *       互斥判定不成立。
  * @see XgToggle_AskCheckState()
  */
 XgStatus XgToggle_SetCheckState(XgToggle toggle, XgToggleCheckState state);

@@ -109,8 +109,10 @@ XgStatus XgButton_AskText(XgButton button, const char** out, int32_t* len);
  * @retval XG_BAD_PARAM   button 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_WRONG_PARTITION 图像句柄不属于 L2 图像分区（错误码原样上抛）。
  * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在按钮可见期间
- *       保持图像有效。
+ *       保持图像有效。宿主销毁图像后控件持有的句柄即失效 ⇒ 绘制期须
+ *       **跳过该图标**，不得使用悬垂句柄。
  * @see XgButton_AskIcon()
  */
 XgStatus XgButton_SetIcon(XgButton button, XgImage icon);
