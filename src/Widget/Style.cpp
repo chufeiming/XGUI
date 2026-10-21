@@ -1882,8 +1882,38 @@ XgStatus XgI_StyleBindWidget(XgHandle widget, const StyleWidgetInfo* info) {
         fresh.lastChild = -1;
         fresh.nextSibling = -1;
         fresh.prevSibling = -1;
-        eng.bindings.push_back(std::move(fresh));
-        index = static_cast<int32_t>(eng.bindings.size()) - 1;
+        if (!eng.bindingFree.empty()) {
+            /* **回收复用**：解绑的空槽位立即回池，本次绑定直接复用 ⇒ 绑定表不再
+             * 单调增长。⚠ 为什么不是"从 deque 里 erase"：父子/兄弟链用的是**槽位
+             * 下标**（firstChild/nextSibling…），erase 会让后面所有槽位下标错位
+             * ⇒ 只能"墓碑 + 复用"（下标稳定 ⇒ O(1) 解绑、无需重建索引）。
+             * ⚠ 为什么是**就地重置**而不是整体搬入：整体搬入会把 compiled 的两个
+             *   向量（matched / varUsed）的容量一起丢掉 ⇒ 每次复用都要重新分配
+             *   ⇒ 长跑时每轮都在 malloc/free ⇒ 堆碎片缓慢增长（RSS 曲线不平）。
+             *   就地重置保留容量 ⇒ 重编译零分配。 */
+            const int32_t slot = eng.bindingFree.back();
+            eng.bindingFree.pop_back();
+            StyleBinding& reused = bindingAt(eng, slot);
+            reused.widget = widget;
+            reused.live = true;
+            reused.info = StyleWidgetInfo{};
+            reused.firstChild = -1;
+            reused.lastChild = -1;
+            reused.nextSibling = -1;
+            reused.prevSibling = -1;
+            reused.compiled.count = 0;
+            reused.compiled.matched.clear();
+            reused.compiled.varUsed.clear();
+            reused.ruleFingerprint = 0;
+            reused.valueFingerprint = 0;
+            reused.dirtyGeom = false;
+            reused.dirtyVisual = false;
+            reused.stateVersion = 0;
+            index = slot;
+        } else {
+            eng.bindings.push_back(std::move(fresh));
+            index = static_cast<int32_t>(eng.bindings.size()) - 1;
+        }
         eng.bindingIndex[widget] = index;
     }
     StyleBinding& binding = bindingAt(eng, index);
@@ -1935,6 +1965,9 @@ XgStatus XgI_StyleUnbindWidget(XgHandle widget) {
     bindingAt(eng, index).firstChild = -1;
     bindingAt(eng, index).lastChild = -1;
     eng.bindingIndex.erase(widget);
+    /* **回收**：空槽位回池（下次绑定直接复用）⇒ 绑定表不再单调增长。
+     * ⚠ 槽位下标保持稳定（父子/兄弟链按下标寻址）⇒ 不能从 deque 里 erase。 */
+    eng.bindingFree.push_back(index);
     return XG_OK;
 }
 
@@ -2072,6 +2105,7 @@ void XgI_StyleReset(void) {
     eng.sheetFree.clear();
     eng.bindings.clear();
     eng.bindingIndex.clear();
+    eng.bindingFree.clear();
     eng.themes.clear();
     eng.themeFree.clear();
     for (int32_t i = 0; i < kLevelCount; ++i) {

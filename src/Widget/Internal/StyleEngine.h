@@ -285,10 +285,11 @@ struct StyleLimits {
 /// 样式引擎（进程级单例；函数内静态 ⇒ 无文件作用域可变状态）。
 struct StyleEngine {
     std::mutex                          mutex;      ///< 保护全部字段
-    std::vector<SheetSlot>              sheets;     ///< 样式表句柄注册表
+    std::deque<SheetSlot>               sheets;     ///< 样式表句柄注册表（deque：槽位地址稳定）
     std::vector<uint32_t>               sheetFree;  ///< 样式表空闲槽位栈
     std::deque<StyleBinding>            bindings;   ///< 控件绑定旁表（deque：元素地址稳定）
     std::unordered_map<XgHandle, int32_t> bindingIndex; ///< 句柄 → 绑定下标
+    std::vector<int32_t>                 bindingFree;///< 已解绑的空槽位（**回收池**：解绑回池、绑定复用）
     std::vector<StyleTheme>             themes;     ///< 主题句柄注册表
     std::vector<uint32_t>               themeFree;  ///< 主题空闲槽位栈
     XgStyleSheet                        installed[kLevelCount]; ///< 生效链各层
