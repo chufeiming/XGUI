@@ -227,6 +227,13 @@ XgStatus XgImage_AskPixels(const XgImageData* src, const uint8_t** data,
  * @retval XG_BAD_PARAM data 或 out 为空。
  * @retval XG_OOM      内存不足或超出句柄表配额。
  * @note 句柄**不拥有** data 的像素：data 所在的 Arena 必须活得比句柄久。
+ * @note ⚠ **该约束由类型系统保障，不是口头约定**：`XgImageData` 对外部是**不透明类型**
+ *       （外部无法构造它）⇒ 外部能传给本函数的 `data` **只可能**来自
+ *       `XgImage_Decode()`，而它的产物**恒在调用方给的 Arena 里** ⇒ 只要调用方不
+ *       销毁那个 Arena，句柄就始终有效。
+ *       ⇒ **反例（层内白盒代码才会踩）**：手工在**栈上**造一个 `XgImageData` 描述符
+ *       再传给本函数 ⇒ 句柄会指向**已死内存** ⇒ 这是**调用方违约**，不是本函数的缺陷。
+ *       画廊就踩过这个坑（已修：描述符改为与句柄同寿、入 Arena）。
  * @see XgImage_Destroy()
  * @see XgImage_AskData()
  */
