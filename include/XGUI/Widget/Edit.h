@@ -22,13 +22,14 @@
  *      故只读态**只**由状态位表达，编辑接口在被拒时返回 `XG_READONLY`。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
- *  导出:   XgEdit、XG_ROLE_EDIT_DEFAULT、XgEdit_*
+ *  导出:   XgEdit、XG_ROLE_EDIT_DEFAULT、XgEditWrap、XgEditChangedFn、XgEdit_*
  *  不变量: 文本恒为 NUL 结尾的 UTF-8；超长写入被拒（返回 XG_RANGE）而不截断；
  *          XG_STATE_READONLY 置位时编辑接口返回 XG_READONLY
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：多行编辑值模型骨架）
+ *      2026-10-21  rev2  追加长度上限、换行策略与变更回调（补齐行为层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_EDIT_H
 #define XGUI_WIDGET_EDIT_H
@@ -53,6 +54,26 @@ typedef XgHandle XgEdit;
 
 /// 多行文本编辑控件的默认可访问角色 [STABLE]
 #define XG_ROLE_EDIT_DEFAULT XG_A11Y_ROLE_TEXT_BOX
+
+/// 换行策略（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgEditWrap {
+    XG_EDIT_WRAP_NONE = 0,  ///< 不折行：超宽部分由横向滚动查看
+    XG_EDIT_WRAP_CHAR = 1,  ///< 按字符折行：可在任意字符间断开
+    XG_EDIT_WRAP_WORD = 2   ///< 按词折行：词内不断开（默认）
+} XgEditWrap;
+
+/**
+ * @brief 多行文本变更回调类型（用户编辑后触发）。[STABLE]
+ * @param[in] edit 多行文本编辑控件句柄。
+ * @param[in] text 变更后的文本（UTF-8；**borrowed**，仅回调内有效）。
+ * @param[in] user 注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_OK 回调正常完成。
+ * @note 回调在控件的亲和线程上、事件派发栈内被调用。
+ * @note 回调**仅在用户交互**引发时触发；`XgEdit_SetText()` 不触发。
+ * @see XgEdit_SetChangedHandler()
+ */
+typedef XgStatus (*XgEditChangedFn)(XgEdit edit, const char* text, void* user);
 
 /**
  * @brief 设置多行编辑的文本。[STABLE]
@@ -81,6 +102,73 @@ XgStatus XgEdit_SetText(XgEdit edit, const char* text);
  * @see XgEdit_SetText()
  */
 XgStatus XgEdit_AskText(XgEdit edit, const char** out, int32_t* len);
+
+/**
+ * @brief 设置文本长度上限。[STABLE]
+ * @param[in] edit      多行文本编辑控件句柄。
+ * @param[in] maxLength 长度上限（字节数；>= 0；0 表示不限）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   edit 无效或 maxLength 为负。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 上限收紧时不会截断既有文本——超长文本保留，后续编辑被拒并在提交时
+ *       返回 `XG_RANGE`（**不静默丢字**）。
+ * @see XgEdit_AskMaxLength()
+ */
+XgStatus XgEdit_SetMaxLength(XgEdit edit, int32_t maxLength);
+
+/**
+ * @brief 查询文本长度上限。[STABLE]
+ * @param[in]  edit 多行文本编辑控件句柄。
+ * @param[out] out  长度上限（字节数；0 表示不限）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   edit 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgEdit_SetMaxLength()
+ */
+XgStatus XgEdit_AskMaxLength(XgEdit edit, int32_t* out);
+
+/**
+ * @brief 设置换行策略。[STABLE]
+ * @param[in] edit 多行文本编辑控件句柄。
+ * @param[in] wrap 换行策略。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   edit 无效或 wrap 非法。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 换行策略改变测量结果 ⇒ 设置后触发该控件到根的路径上的子树级失效。
+ * @see XgEdit_AskWrap()
+ */
+XgStatus XgEdit_SetWrap(XgEdit edit, XgEditWrap wrap);
+
+/**
+ * @brief 查询换行策略。[STABLE]
+ * @param[in]  edit 多行文本编辑控件句柄。
+ * @param[out] out  换行策略（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   edit 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgEdit_SetWrap()
+ */
+XgStatus XgEdit_AskWrap(XgEdit edit, XgEditWrap* out);
+
+/**
+ * @brief 注册文本变更回调。[STABLE]
+ * @param[in] edit 多行文本编辑控件句柄。
+ * @param[in] fn   变更回调（可空 ⇒ 清除回调并丢弃 user）。
+ * @param[in] user 用户数据（回调时原样回传；控件**不拥有**它）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   edit 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **生命周期**：控件持有 fn 与 user 的**借用**副本；控件销毁时**不调用**
+ *       回调、**不释放** user。
+ * @warning 回调在事件派发栈内被调用 ⇒ 回调内**不得**销毁或摘除该控件。
+ * @see XgEditChangedFn
+ */
+XgStatus XgEdit_SetChangedHandler(XgEdit edit, XgEditChangedFn fn, void* user);
 
 #ifdef __cplusplus
 } /* extern "C" */
