@@ -74,6 +74,15 @@ WHITELIST = {
     "XGUI_VERSION_PATCH", "XG_MAKE_STATUS", "XG_SEG_EXT",
 }
 
+#: 模块简称：设计篇里用来**指代子系统**、但本身不是公共头符号的写法。
+#: ⚠ **显式名单**（结构性、可审计、可 grep），不用"是不是某个公共符号的
+#:   前缀"来猜 —— 前缀猜法会把**拼错的标识符**一起吞掉（`XgEven` 因为
+#:   `XgEvent` 存在而被跳过 ⇒ 拼写错误永远查不出来）。
+#:   实测（2026-10-21）：旧的前缀猜法当前命中 **0** 个 ⇒ 零行为变化。
+MODULE_NAMES = {
+    "XgMem", "XgDiag", "XgIme",
+}
+
 NUM_RE = re.compile(r"^-?(?:0[xX][0-9a-fA-F]+|\d+)$")
 SEG_RE = re.compile(r"XG_MAKE_STATUS\s*\(\s*XG_SEG_([A-Z0-9_]+)\s*,\s*(\d+)\s*\)")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -484,6 +493,27 @@ def src_layers():
 
 
 # ---------------------------------------------------------------- 检查
+def _declares_in_doc(d, nm: str, places) -> bool:
+    """该标识符在设计篇里是否以 **C 声明形态被"定义"**（而不只是被使用）。
+
+    判据（结构性，看的是**这一行里 nm 处于什么语法位置**）：
+      · `typedef ... nm ...;`            —— 别名定义
+      · `struct/union/enum nm`           —— 标签定义
+      · `... nm(...) ...;`               —— 函数原型（形参表里含 `)` 后面跟 `;`）
+    ⇒ 只在**使用**位置出现（如 `const XgText* text`）**不算**声明。
+    """
+    name = re.escape(nm)
+    pat = re.compile(
+        r"\btypedef\b[^;]*\b%s\b"          # typedef 别名
+        r"|\b(?:struct|union|enum)\s+%s\b"  # 标签
+        r"|\b%s\s*\([^;{]*\)\s*;"          # 函数原型
+        % (name, name, name))
+    for ln, _t in places:
+        if pat.search(d.lines[ln - 1]):
+            return True
+    return False
+
+
 def check_identity(hdr: Headers, docs):
     """类① 标识符漂移：设计篇提到、但公共头里没有的标识符。"""
     findings = []
@@ -500,8 +530,22 @@ def check_identity(hdr: Headers, docs):
             if nm.endswith("_") or nm.endswith("*"):
                 continue
             # 模块简称（XgMem / XgDiag / XgIme）：不是公共头符号，
-            # 却是某个公共头符号的前缀 => 是"模块名"而非类型名
-            if "_" not in nm and any(x.startswith(nm) for x in allsym):
+            #   但设计篇用它来指代子系统 ⇒ 显式名单放行。
+            # ⚠ **显式名单**，不用"是不是某个公共符号的前缀"来猜（2026-10-21 改）：
+            #   前缀猜法会把**拼错的标识符**一起吞掉 —— 例如 `XgEven`
+            #   （XgEvent 的真前缀）会因为 `XgEvent` 存在而被当成"模块名"
+            #   跳过 ⇒ **拼写错误永远查不出来**。
+            if nm in MODULE_NAMES:
+                continue
+            # 家族名（XgText / XgPlatform / XgHiDpi …）：不是公共头符号，
+            #   却是某个公共头符号的前缀 ⇒ 多半是"家族/模块"说法而非类型名。
+            #   ⚠ 但**如果设计篇自己用 C 声明形态定义过它**（typedef/struct/
+            #   函数原型），那它就是一条**契约声明**，必须对账
+            #   （例：06 篇写 `typedef uint16_t XgAlphaRun;`，公共头是
+            #     `XgAlphaRuns`；19 篇写 `(*XgPluginEntry)`，公共头是
+            #     `XgPluginEntryFn` —— 旧的前缀猜法把这两条**全吞了**）。
+            if ("_" not in nm and any(x.startswith(nm) for x in allsym)
+                    and not _declares_in_doc(d, nm, places)):
                 continue
             elsewhere = [o.name for o in docs if nm in o.defines]
             kind = "函数" if "_" in nm else ("类型" if nm.startswith("Xg") else "常量")

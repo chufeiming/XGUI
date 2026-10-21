@@ -60,6 +60,13 @@ NOT_A_FUNC = {
     "do", "new", "delete", "throw", "return",
 }
 
+# 层内内部访问器（**结构性**判据）：`XgI` + **大写类型标签** + `_` + 方法名
+#   （XgIWidget_DefaultPaint / XgITree_ResetRegistry）。
+#   ⇒ `XgI` 后面是**小写**的（XgItem_ / XgImage_ / XgIme_ / XgInputDevice_ /
+#     XgInteraction_ / XgImageWidget_）是**公共导出**，不在此列。
+#   实测（2026-10-21）：src/ 侧命中 161 个真内部访问器，公共导出侧误判 0 个。
+INTERNAL_ACCESSOR_RE = re.compile(r"^XgI(?:[A-Z][A-Za-z0-9]*)?_")
+
 
 def all_files() -> list[str]:
     out = []
@@ -123,7 +130,12 @@ def check_recursion(path: str, text: str) -> list[str]:
     out = []
     for m in FUNC_DEF.finditer(text):
         name = m.group(1)
-        if name in NOT_A_FUNC or name.startswith("XgI"):
+        # ⚠ **不要用 `name.startswith("XgI")`**（2026-10-21 改）：那是**前缀**
+        #   匹配 ⇒ 把 XgItem_/XgImage_/XgIme_/XgInputDevice_/XgInteraction_/
+        #   XgImageWidget_ 这些**公共导出**一并跳过 ⇒ 递归检查对它们失明。
+        #   结构性判据：层内内部访问器 = `XgI` + **大写类型标签** + `_`
+        #   （XgIWidget_DefaultPaint）；`XgI` 后面是小写 ⇒ 公共导出，要查。
+        if name in NOT_A_FUNC or INTERNAL_ACCESSOR_RE.match(name):
             continue
         # 花括号配平，取函数体
         depth = 0

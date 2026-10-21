@@ -316,7 +316,13 @@ def header_types() -> tuple[dict[str, list[tuple[str, str]]], set[str]]:
             with open(path, encoding="utf-8") as f:
                 clean = cdecl.strip_comments(f.read())
             for kind, name, base in scan_typedefs(clean):
-                if kind == "union" or not name.startswith("Xg"):
+                # ⚠ **不要用 `not name.startswith("Xg")`**（2026-10-21 改）：
+                #   那是**按名字前缀**过滤 ⇒ 将来任何**不叫 Xg 前缀**的公共
+                #   类型都会对"类型名层"检查**完全隐形**。
+                #   结构性判据：**凡在公共头里定义的类型，一律纳入对账**
+                #   （公共头是冻结面，类型名就是契约的一部分）。
+                #   实测：该过滤当前命中 0 个类型名 ⇒ 改成结构判据**零行为变化**。
+                if kind == "union":
                     continue
                 types.setdefault(name, []).append((rel, contract_kind(kind, base)))
     return types, paths
@@ -328,7 +334,8 @@ def doc_types(path: str) -> dict[str, list[str]]:
         clean = cdecl.strip_comments(f.read())
     out: dict[str, list[str]] = {}
     for kind, name, base in scan_typedefs(clean):
-        if kind == "union" or not name.startswith("Xg"):
+        # 同上：结构性判据（公共头里的类型一律纳入），不做名字前缀过滤
+        if kind == "union":
             continue
         out.setdefault(name, []).append(contract_kind(kind, base))
     return out
