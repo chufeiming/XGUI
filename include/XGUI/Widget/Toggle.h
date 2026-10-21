@@ -25,13 +25,14 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
  *  导出:   XgToggle、XG_ROLE_TOGGLE_DEFAULT、XG_ROLE_RADIO_DEFAULT、
- *          XgToggleCheckState、XgToggle_*
+ *          XgToggleCheckState、XgToggleToggledFn、XgToggle_*
  *  不变量: 勾选态恒为 未勾选/已勾选/未定 之一；XG_STATE_CHECKED 与
  *          XG_STATE_INDETERMINATE 互斥；勾选态与两状态位恒同步
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：开关/复选/单选值模型骨架）
+ *      2026-10-21  rev2  追加标签与变更回调（补齐交互层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_TOGGLE_H
 #define XGUI_WIDGET_TOGGLE_H
@@ -71,6 +72,19 @@ typedef enum XgToggleCheckState {
 } XgToggleCheckState;
 
 /**
+ * @brief 勾选态变更回调类型（用户激活后触发）。[STABLE]
+ * @param[in] toggle 开关/复选/单选控件句柄。
+ * @param[in] state  变更后的勾选态。
+ * @param[in] user   注册时传入的用户数据。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_OK 回调正常完成。
+ * @note 回调在控件的亲和线程上、事件派发栈内被调用。
+ * @note 回调**仅在用户交互**引发时触发；`XgToggle_SetCheckState()` 不触发。
+ * @see XgToggle_SetToggledHandler()
+ */
+typedef XgStatus (*XgToggleToggledFn)(XgToggle toggle, XgToggleCheckState state, void* user);
+
+/**
  * @brief 设置勾选态。[STABLE]
  * @param[in] toggle 开关/复选/单选控件句柄。
  * @param[in] state  新的勾选态。
@@ -79,6 +93,8 @@ typedef enum XgToggleCheckState {
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 同步置/清 `XG_STATE_CHECKED` 与 `XG_STATE_INDETERMINATE`（二者互斥）。
+ * @note 角色为 RADIO 且本控件被置为已勾选时，同一父控件下其它 RADIO 角色
+ *       控件的勾选态被**自动取消**（单选互斥）。
  * @see XgToggle_AskCheckState()
  */
 XgStatus XgToggle_SetCheckState(XgToggle toggle, XgToggleCheckState state);
@@ -94,6 +110,49 @@ XgStatus XgToggle_SetCheckState(XgToggle toggle, XgToggleCheckState state);
  * @see XgToggle_SetCheckState()
  */
 XgStatus XgToggle_AskCheckState(XgToggle toggle, XgToggleCheckState* out);
+
+/**
+ * @brief 设置开关旁的标签文本。[STABLE]
+ * @param[in] toggle 开关/复选/单选控件句柄。
+ * @param[in] text   标签文本（UTF-8；NUL 结尾；调用方保证在调用期间有效）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   toggle 无效或 text 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 控件**复制**文本（调用方可在返回后复用其缓冲区）。
+ * @note 标签文本同时充当可访问名称的来源之一（显式设置的可访问名称优先）。
+ * @see XgToggle_AskLabel()
+ */
+XgStatus XgToggle_SetLabel(XgToggle toggle, const char* text);
+
+/**
+ * @brief 查询开关旁的标签文本。[STABLE]
+ * @param[in]  toggle 开关/复选/单选控件句柄。
+ * @param[out] out    标签文本（**borrowed**，仅调用内有效；调用方禁止释放）。
+ * @param[out] len    文本字节数（不含结尾 NUL；可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   toggle 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgToggle_SetLabel()
+ */
+XgStatus XgToggle_AskLabel(XgToggle toggle, const char** out, int32_t* len);
+
+/**
+ * @brief 注册勾选态变更回调。[STABLE]
+ * @param[in] toggle 开关/复选/单选控件句柄。
+ * @param[in] fn     变更回调（可空 ⇒ 清除回调并丢弃 user）。
+ * @param[in] user   用户数据（回调时原样回传；控件**不拥有**它）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   toggle 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **生命周期**：控件持有 fn 与 user 的**借用**副本；控件销毁时**不调用**
+ *       回调、**不释放** user。
+ * @warning 回调在事件派发栈内被调用 ⇒ 回调内**不得**销毁或摘除该控件。
+ * @see XgToggleToggledFn
+ */
+XgStatus XgToggle_SetToggledHandler(XgToggle toggle, XgToggleToggledFn fn, void* user);
 
 #ifdef __cplusplus
 } /* extern "C" */
