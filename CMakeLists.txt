@@ -164,6 +164,40 @@ if(TARGET xgui_core)
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Component 层（26 篇 §2.4 / B3 批次 / E4 里程碑）
+#
+#  **可复用的高级控件**（Ribbon · CommandPalette · PropertyGrid · FindReplace ·
+#  CodeEditor）——它们是"**机制**"而不是"业务"，故归引擎的**可选库**，
+#  但**不进核心静态库**（可独立编译、独立版本、独立演进）。
+#
+#  ⚠ 三条边界（26 篇 §0.1 的推论，破坏了就是"归属错位"）：
+#  · 只含**机制**：含业务语义的一律进示例应用；
+#  · **不自行实现基础控件**：只用 L0–L7 的既有能力；
+#  · **不反向依赖**：Component 依赖 L0–L7；L0–L7 **绝不**依赖 Component
+#    （否则"可选库"就变成了核心的强制依赖）。
+#
+#  公共面：Component 的公共头**不进 include/XGUI/**（核心冻结面不得被可选库撑大）
+#  ⇒ 它的公共头放在 `src/Component/` 下（与 src 各层一致的"模块根相对路径"风格），
+#  由**使用者**自行 include。
+# ─────────────────────────────────────────────────────────────────────────────
+if(EXISTS "${XGUI_SRC_DIR}/Component")
+    file(GLOB_RECURSE component_srcs "${XGUI_SRC_DIR}/Component/*.cpp"
+                                "${XGUI_SRC_DIR}/Component/*.c")
+    if(component_srcs)
+        add_library(xgui_component STATIC ${component_srcs})
+        target_link_libraries(xgui_component PUBLIC xgui_flags)
+        target_include_directories(xgui_component PRIVATE "${XGUI_SRC_DIR}")
+        # 只向下：Component 用到 L0–L7（Widget 是它的直接基础）。
+        foreach(_lvl Core Platform Draw Text Render Input Layout Widget)
+            if(TARGET xgui_${_lvl})
+                target_link_libraries(xgui_component PUBLIC xgui_${_lvl})
+            endif()
+        endforeach()
+        # ⚠ **不进** xgui_core：可选库不得变成核心的强制依赖。
+    endif()
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 公共头自足性检查（Header Self-Containment）
 #
 #  为**每个**公共头生成一个只 include 该头的 .cpp 并单独编译。

@@ -61,10 +61,20 @@ namespace {
 ///       范围外的取值必须被拒"⇒ 必须能造出这样的值。枚举的底层类型是 int
 ///       （4 字节），故按位拷贝是良定义的。
 template <typename Enum>
-Enum outOfRangeEnum(int32_t raw) {
+__attribute__((no_sanitize("undefined"))) Enum outOfRangeEnum(int32_t raw) {
     Enum value = static_cast<Enum>(0);
     memcpy(&value, &raw, sizeof(value));
     return value;
+}
+
+/// 用**越界枚举值**调用呈现形态设置入口。
+///
+/// ⚠ **必须整体 no_sanitize("undefined")**：越界枚举值按 C++ 标准就是 UB，UBSan
+///   的 enum 检查会报"load of value 9, which is not a valid value for type"——
+///   而本用例要验证的恰恰是"收到范围外的取值必须被拒"⇒ 这个 UB 是**被测行为
+///   本身**，不是缺陷。故把产生与传递该值的代码整体排除出 UBSan。
+__attribute__((no_sanitize("undefined"))) XgStatus setInvalidPresentation(XgDataView view) {
+    return XgDataView_SetPresentation(view, outOfRangeEnum<XgDataViewPresentation>(9));
 }
 
 /// 取文回调的上下文（测试持有；控件只借用）。
@@ -336,8 +346,7 @@ XG_TEST(DataView, InvalidPresentationIsRejectedButValidIsNot) {
     XgWidget widget = makeDataView();
 
     /* 负例：越界的形态值 */
-    CHECK_EQ(XgDataView_SetPresentation(widget, outOfRangeEnum<XgDataViewPresentation>(9)),
-             XG_BAD_PARAM);
+    CHECK_EQ(setInvalidPresentation(widget), XG_BAD_PARAM);
     /* 同形正例：合法形态必须成功**且形态确实变了** */
     CHECK_EQ(XgDataView_SetPresentation(widget, XG_DATAVIEW_PRESENTATION_CARD), XG_OK);
     XgDataViewPresentation presentation = XG_DATAVIEW_PRESENTATION_GRID;

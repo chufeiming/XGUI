@@ -59,10 +59,20 @@ namespace {
 ///       的取值必须被拒"⇒ 必须能造出这样的值。枚举的底层类型是 int（4 字节），
 ///       故按位拷贝是良定义的。
 template <typename Enum>
-Enum outOfRangeEnum(int32_t raw) {
+__attribute__((no_sanitize("undefined"))) Enum outOfRangeEnum(int32_t raw) {
     Enum value = static_cast<Enum>(0);
     memcpy(&value, &raw, sizeof(value));
     return value;
+}
+
+/// 用**越界枚举值**调用缩放模式设置入口。
+///
+/// ⚠ **必须整体 no_sanitize("undefined")**：越界枚举值按 C++ 标准就是 UB，UBSan
+///   的 enum 检查会报"load of value 99, which is not a valid value for type"——
+///   而本用例要验证的恰恰是"收到范围外的取值必须被拒"⇒ 这个 UB 是**被测行为
+///   本身**，不是缺陷。故把产生与传递该值的代码整体排除出 UBSan。
+__attribute__((no_sanitize("undefined"))) XgStatus setInvalidScaleMode(XgImageWidget widget) {
+    return XgImageWidget_SetScaleMode(widget, outOfRangeEnum<XgImageScaleMode>(99));
 }
 
 /// 创建一个图像控件（游离）。
@@ -321,7 +331,7 @@ XG_TEST(Image, InvalidScaleModeIsRejectedButValidModeIsNot) {
     XgWidget widget = makeImage();
 
     /* 负例：越界的模式值 */
-    CHECK_EQ(XgImageWidget_SetScaleMode(widget, outOfRangeEnum<XgImageScaleMode>(99)), XG_BAD_PARAM);
+    CHECK_EQ(setInvalidScaleMode(widget), XG_BAD_PARAM);
     /* 同形正例：合法模式必须成功**且模式确实变了**——若把校验改成"恒返回无问题"，
      * 本断言会因模式未变而红 ⇒ 负例非空转 */
     CHECK_EQ(XgImageWidget_SetScaleMode(widget, XG_IMAGE_SCALE_FIT), XG_OK);
