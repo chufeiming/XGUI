@@ -46,6 +46,11 @@ constexpr uint32_t kMaxNotifyTitleBytes = 1024u;
 
 /// 应用句柄是否可接受：能解析为 L0 对象时必须是"应用实例"类。
 XgStatus checkApplicationHandle(XgApplication app) {
+    /* L8 自有对象（菜单/菜单项/托盘图标）不是应用实例 */
+    XgShellSlot* own = nullptr;
+    if (XgI_ShellStore_Resolve(app, XG_SHELL_OBJ_NONE, &own) == XG_OK) {
+        return XG_BAD_PARAM;
+    }
     XgClass cls = XG_CLASS_INVALID;
     const XgStatus st = XgObject_Class(static_cast<XgObject>(app), &cls);
     if (st == XG_OK) {

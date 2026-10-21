@@ -34,6 +34,9 @@
 
 #include <mutex>
 
+#include "Shell/Internal/ShellBackend.h"
+#include "Shell/Internal/ShellPolicy.h"
+
 #include "XGUI/Core/Mem.h"
 
 namespace {
@@ -281,4 +284,14 @@ XgStatus XgI_ShellStore_CopyText(const char* src, uint32_t maxBytes, char** out)
     memcpy(buf, src, len + 1u);
     *out = buf;
     return XG_OK;
+}
+
+/* ── 测试复位 ───────────────────────────────────────────────────────────── */
+void XgI_Shell_ResetAll(void) {
+    XgI_Shell_Lock();
+    ShellStoreData& d = storeData();
+    d.releaseAll();
+    XgI_ShellPolicy_Shutdown();
+    XgI_Shell_ResetBackends();
+    XgI_Shell_Unlock();
 }

@@ -127,6 +127,13 @@ XgStatus XgI_ShellStore_At(XgShellObjKind kind, uint32_t index, XgShellSlot** ou
  */
 XgStatus XgI_ShellStore_CopyText(const char* src, uint32_t maxBytes, char** out);
 
+/**
+ * @brief 复位 L8 全部内部状态（**仅供测试**）。[INTERNAL]
+ * @note 清空对象表、窗口策略表、模态栈与后端注册表。
+ * @warning 进程运行期调用会丢弃全部外壳状态（菜单、托盘、装饰协商）。
+ */
+void XgI_Shell_ResetAll(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
