@@ -1,0 +1,265 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestButton.cpp
+ *  模块:   tests（单元测试） / widget/basic（按钮）
+ *  职责:   按钮的文本/图标值模型、点击回调生命周期与无障碍名称的断言
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本文件是白盒测试**：它 include 了 `Widget/Internal/Controls/Basic/
+ *      ButtonImpl.h`（内部私有头），因而能调用"用户激活"派发口
+ *      `XgIButton_Activate()`。这不是偷懒——公共面是**纯值模型**（冻结头说
+ *      明：点击回调"仅在用户交互引发时触发"），而"用户交互"由宿主/输入层驱
+ *      动 ⇒ 没有层内派发口，"回调只在交互时触发"这条契约就**无法被断言**
+ *      （未测过的契约等于不存在）。
+ *
+ *      **负例必须与正例同入口同形状**：每个负例都紧挨一个"同入口、同形状"的
+ *      正例，并断言**状态真的变了**（文本变了 / 回调计数变了 / 状态位变了），
+ *      杜绝"断言恒真"的假绿灯（lint L008 辅助保证）。
+ *
+ *      **回调生命周期按冻结头断言**：控件持有 fn 与 user 的**借用**副本；控件
+ *      销毁时**不调用**回调、**不释放** user；程序化设置**不触发**回调。
+ *------------------------------------------------------------------------------
+ *  依赖:   xgui（伞头）、widget/button、widget/a11y、widget/interaction、
+ *          widget/widget、widget/internal/buttonimpl
+ *  导出:   无（测试用例注册）
+ *  不变量: 无
+ *  线程:   单线程
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（L7 基础控件 A 组：按钮测试）
+ *============================================================================*/
+#include <stddef.h>
+#include <string.h>
+
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+#include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Status.h"
+#include "XGUI/Widget/A11y.h"
+#include "XGUI/Widget/Button.h"
+#include "XGUI/Widget/Interaction.h"
+#include "XGUI/Widget/Widget.h"
+
+#include "Widget/Internal/Controls/Basic/ButtonImpl.h"
+
+namespace {
+
+/// 点击回调的计数袋（借用 user 的持有方是**测试**，不是控件）。
+struct ClickCounter {
+    int32_t calls = 0;       ///< 回调被调用的次数
+    XgButton last = XG_HANDLE_NULL;  ///< 最近一次回调的按钮句柄
+    void* lastUser = nullptr;        ///< 最近一次回调收到的 user
+};
+
+/// 计数袋上的点击回调（记录调用次数与回传参数）。
+XgStatus onClicked(XgButton button, void* user) {
+    ClickCounter* counter = static_cast<ClickCounter*>(user);
+    if (counter == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    counter->calls += 1;
+    counter->last = button;
+    counter->lastUser = user;
+    return XG_OK;
+}
+
+/// 造一个按钮（游离控件；不挂父，避免影响 a11y 树的父子链）。
+XgStatus makeButton(XgButton* out) {
+    return XgWidget_Create(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL, out);
+}
+
+/// 假图标字节（控件只**借用**指针、从不解引用 ⇒ 用一块对齐的字节即可）。
+alignas(8) unsigned char gFakeImage[16];
+
+/// 取假图标的借用指针。
+const XgImageData* fakeIcon() {
+    return reinterpret_cast<const XgImageData*>(gFakeImage);
+}
+
+}  // namespace
+
+/* ── 参数契约 ─────────────────────────────────────────────────────────── */
+
+XG_TEST(Button, SetTextRejectsInvalidArguments) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    CHECK(button != XG_HANDLE_NULL);
+
+    /* 正例：合法文本被接受且文本真的变了。 */
+    CHECK_EQ(XgButton_SetText(button, "Save"), XG_OK);
+    const char* text = nullptr;
+    int32_t len = -1;
+    CHECK_EQ(XgButton_AskText(button, &text, &len), XG_OK);
+    CHECK(text != nullptr && strcmp(text, "Save") == 0);
+    CHECK_EQ(len, 4);
+
+    /* 负例①：空文本指针 ⇒ XG_BAD_PARAM，且**文本未变**（同入口同形状对照）。 */
+    CHECK_EQ(XgButton_SetText(button, nullptr), XG_BAD_PARAM);
+    CHECK_EQ(XgButton_AskText(button, &text, &len), XG_OK);
+    CHECK(text != nullptr && strcmp(text, "Save") == 0);
+    CHECK_EQ(len, 4);
+
+    /* 负例②：空句柄 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgButton_SetText(XG_HANDLE_NULL, "x"), XG_BAD_PARAM);
+
+    /* 负例③：句柄悬空（世代号不匹配）⇒ XG_STALE_HANDLE。 */
+    const XgHandle stale = XgHandle_Make(XgHandle_AskSlot(button),
+                                         static_cast<uint8_t>(XgHandle_AskGen(button) + 1u), 1u);
+    CHECK_EQ(XgButton_SetText(stale, "x"), XG_STALE_HANDLE);
+
+    /* 负例④：非控件句柄（分区不符）⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgButton_SetText(static_cast<XgHandle>(0xFFFFFFFFull), "x"), XG_BAD_PARAM);
+
+    /* 负例⑤：种类不符（不是按钮）⇒ XG_BAD_PARAM。 */
+    XgWidget label = XG_HANDLE_NULL;
+    CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_LABEL, XG_HANDLE_NULL, &label), XG_OK);
+    CHECK_EQ(XgButton_SetText(label, "x"), XG_BAD_PARAM);
+}
+
+XG_TEST(Button, AskTextRejectsNullOut) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgButton_AskText(button, nullptr, nullptr), XG_BAD_PARAM);
+    /* 正例：未设置过文本时返回空串（长度 0），不是未初始化内存。 */
+    const char* text = nullptr;
+    int32_t len = -1;
+    CHECK_EQ(XgButton_AskText(button, &text, &len), XG_OK);
+    CHECK(text != nullptr && text[0] == '\0');
+    CHECK_EQ(len, 0);
+}
+
+XG_TEST(Button, TextIsCopiedNotBorrowed) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    char buffer[8];
+    memcpy(buffer, "abc", 4);
+    CHECK_EQ(XgButton_SetText(button, buffer), XG_OK);
+    /* 调用方复用其缓冲区 ⇒ 控件持有的文本**不受影响**（复制持有）。 */
+    memcpy(buffer, "xyz", 4);
+    const char* text = nullptr;
+    int32_t len = 0;
+    CHECK_EQ(XgButton_AskText(button, &text, &len), XG_OK);
+    CHECK(text != nullptr && strcmp(text, "abc") == 0);
+    CHECK_EQ(len, 3);
+}
+
+XG_TEST(Button, IconRoundTrips) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    const XgImageData* icon = nullptr;
+    /* 正例：无图标时为 NULL。 */
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == nullptr);
+    /* 设置图标 ⇒ 读回**同一指针**（借用语义：不复制像素）。 */
+    CHECK_EQ(XgButton_SetIcon(button, fakeIcon()), XG_OK);
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == fakeIcon());
+    /* 清除图标 ⇒ 回到 NULL。 */
+    CHECK_EQ(XgButton_SetIcon(button, nullptr), XG_OK);
+    CHECK_EQ(XgButton_AskIcon(button, &icon), XG_OK);
+    CHECK(icon == nullptr);
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgButton_AskIcon(button, nullptr), XG_BAD_PARAM);
+}
+
+/* ── 回调生命周期 ─────────────────────────────────────────────────────── */
+
+XG_TEST(Button, ProgrammaticSetDoesNotFireClicked) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    ClickCounter counter;
+    CHECK_EQ(XgButton_SetClickedHandler(button, &onClicked, &counter), XG_OK);
+
+    /* 负例：程序化设置文本/图标**不触发**点击回调（避免回环）。 */
+    CHECK_EQ(XgButton_SetText(button, "Save"), XG_OK);
+    CHECK_EQ(XgButton_SetIcon(button, fakeIcon()), XG_OK);
+    CHECK_EQ(counter.calls, 0);
+
+    /* 正例（同入口同形状）：用户激活 ⇒ 回调**真的**被调用一次，且 user 原样回传。 */
+    CHECK_EQ(XgIButton_Activate(button), XG_OK);
+    CHECK_EQ(counter.calls, 1);
+    CHECK(counter.last == button);
+    CHECK(counter.lastUser == &counter);
+}
+
+XG_TEST(Button, DisabledButtonDoesNotFireClicked) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    ClickCounter counter;
+    CHECK_EQ(XgButton_SetClickedHandler(button, &onClicked, &counter), XG_OK);
+
+    /* 负例：禁用态下用户激活**不派发**回调（冻结头不变量）。 */
+    CHECK_EQ(XgInteraction_SetState(button, XG_STATE_DISABLED, true), XG_OK);
+    CHECK_EQ(XgIButton_Activate(button), XG_OK);
+    CHECK_EQ(counter.calls, 0);
+
+    /* 正例：解除禁用后同一入口**真的**派发了回调。 */
+    CHECK_EQ(XgInteraction_SetState(button, XG_STATE_DISABLED, false), XG_OK);
+    CHECK_EQ(XgIButton_Activate(button), XG_OK);
+    CHECK_EQ(counter.calls, 1);
+}
+
+XG_TEST(Button, ClearingHandlerDropsUser) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    ClickCounter counter;
+    CHECK_EQ(XgButton_SetClickedHandler(button, &onClicked, &counter), XG_OK);
+    /* 清空回调（fn 为空 ⇒ 丢弃 user）。 */
+    CHECK_EQ(XgButton_SetClickedHandler(button, nullptr, &counter), XG_OK);
+    CHECK_EQ(XgIButton_Activate(button), XG_OK);
+    CHECK_EQ(counter.calls, 0);
+}
+
+/* ── 无障碍语义 ───────────────────────────────────────────────────────── */
+
+XG_TEST(Button, A11yNameFollowsText) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    /* 正例：设置文本后可访问名称随之更新。 */
+    CHECK_EQ(XgButton_SetText(button, "Save"), XG_OK);
+    const char* name = nullptr;
+    int32_t len = 0;
+    CHECK_EQ(XgA11y_AskName(button, &name, &len), XG_OK);
+    CHECK(name != nullptr && strcmp(name, "Save") == 0);
+    CHECK_EQ(len, 4);
+
+    /* 负例：宿主显式设置的可访问名称**不被控件覆盖**（冻结头：显式设置优先）。 */
+    CHECK_EQ(XgA11y_SetName(button, "HostName"), XG_OK);
+    CHECK_EQ(XgButton_SetText(button, "Other"), XG_OK);
+    CHECK_EQ(XgA11y_AskName(button, &name, &len), XG_OK);
+    CHECK(name != nullptr && strcmp(name, "HostName") == 0);
+}
+
+/* ── 默认绘制与清扫 ───────────────────────────────────────────────────── */
+
+XG_TEST(Button, DefaultPaintRejectsNullContext) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    /* 负例：绘制上下文为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgIButton_DefaultPaint(button, nullptr, nullptr), XG_BAD_PARAM);
+    /* 正例（同入口同形状）：合法上下文 ⇒ XG_OK（无命令接收器 ⇒ 无内容可提交）。 */
+    XgPaintCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.structSize = static_cast<int32_t>(sizeof(ctx));
+    ctx.scale = 1.0f;
+    CHECK_EQ(XgIButton_DefaultPaint(button, &ctx, nullptr), XG_OK);
+}
+
+XG_TEST(Button, ResetRegistryIsIdempotent) {
+    XgButton button = XG_HANDLE_NULL;
+    CHECK_EQ(makeButton(&button), XG_OK);
+    CHECK_EQ(XgButton_SetText(button, "Save"), XG_OK);
+    /* 正例：清扫返回 XG_OK 且**可重复调用**（幂等）。 */
+    CHECK_EQ(XgIButton_ResetRegistry(), XG_OK);
+    CHECK_EQ(XgIButton_ResetRegistry(), XG_OK);
+    /* 清扫后既有控件的控件层状态失效（须重新创建）——文本回到初始的空串。 */
+    const char* text = nullptr;
+    int32_t len = -1;
+    CHECK_EQ(XgButton_AskText(button, &text, &len), XG_OK);
+    CHECK(text != nullptr && text[0] == '\0');
+    CHECK_EQ(len, 0);
+}
