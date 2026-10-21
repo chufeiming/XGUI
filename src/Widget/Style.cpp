@@ -262,7 +262,7 @@ struct ParseState {
     int32_t         maxDepth;
     int32_t         errOffset;
     const char*     errReason;
-    StyleSheetData* out;        ///< 非空 = 构建模式（第二遍）
+    ParsedSheet*    out;        ///< 非空 = 构建模式（第二遍；产物落在调用方 Arena 内）
     int32_t         ruleIndex;
     int32_t         declIndex;
     float           deviceScale;
@@ -986,7 +986,7 @@ XgStatus parseSheetText(ParseState& st) {
                 return stt;
             }
             if (st.out != nullptr) {
-                st.out->decls[st.declIndex] = decl;
+                st.out->decls[static_cast<size_t>(st.declIndex)] = decl;
             }
             st.declIndex++;
             st.declCount++;
@@ -997,8 +997,8 @@ XgStatus parseSheetText(ParseState& st) {
             return XG_RANGE;
         }
         if (st.out != nullptr) {
-            StyleRule& rule = st.out->rules[st.ruleIndex];
-            memset(&rule, 0, sizeof(rule));
+            StyleRule& rule = st.out->rules[static_cast<size_t>(st.ruleIndex)];
+            rule = StyleRule{};
             rule.order = static_cast<uint32_t>(st.ruleIndex);
             rule.declStart = declStart;
             rule.declCount = declCount;
@@ -1017,7 +1017,7 @@ XgStatus parseSheetText(ParseState& st) {
             }
             /* 记录规则引用的变量（供"变量改值只重编译引用它的控件"用） */
             for (int32_t d = 0; d < declCount; ++d) {
-                const char* ref = st.out->decls[declStart + d].varRef;
+                const char* ref = st.out->decls[static_cast<size_t>(declStart + d)].varRef;
                 if (ref[0] == '\0') {
                     continue;
                 }
@@ -1033,12 +1033,65 @@ XgStatus parseSheetText(ParseState& st) {
                     rule.varRefCount++;
                 }
             }
-            rule.hash = hashRule(rule.selector, st.out->decls + declStart, declCount);
+            rule.hash = hashRule(rule.selector,
+                                 st.out->decls + static_cast<size_t>(declStart), declCount);
         }
         st.ruleIndex++;
         st.ruleCount++;
     }
     return XG_OK;
+}
+
+/// 把 Arena 里的解析产物**拷进引擎自有内存**。
+///
+/// **为什么必须有这一步**（缺陷根因）：解析产物按公共契约落在**调用方的 Arena**
+/// 里，而引擎此后还要长期使用它（匹配、重编译、变量依赖）⇒ 若引擎一直持有指向
+/// Arena 内存的指针，调用方先销毁 Arena（样式表句柄仍在用）时，引擎的变量依赖
+/// 表就会指向**已释放内存**（ASan 实测 heap-use-after-free，栈：
+/// widenVariableDependencyLocked ← invalidateVariableScopeLocked ←
+/// XgTheme_SetVariable）。⇒ 引擎自持一份副本，此后**不再触碰调用方的 Arena**。
+///
+/// **拷贝后地址稳定性**：`parts` 一次定容 ⇒ `selector.parts` 重定位后始终有效。
+///
+/// @param[in]  src Arena 内的解析产物。
+/// @param[out] dst 引擎自有副本。
+void copySheetToEngine(const ParsedSheet* src, StyleSheetData* dst) {
+    dst->priority = src->priority;
+    dst->ruleCount = src->ruleCount;
+    dst->declCount = src->declCount;
+    dst->contentHash = src->contentHash;
+    dst->epoch = src->epoch;
+    dst->affinity = src->affinity;
+    dst->installed = src->installed;
+    /* ① 段总数先数出来 ⇒ 一次定容（否则 vector 扩容会让已重定位的指针失效） */
+    size_t partTotal = 0u;
+    for (int32_t i = 0; i < src->ruleCount; ++i) {
+        const StyleRule& rule = src->rules[static_cast<size_t>(i)];
+        if (rule.selector.partCount > 0 && rule.selector.parts != nullptr) {
+            partTotal += static_cast<size_t>(rule.selector.partCount);
+        }
+    }
+    dst->parts.resize(partTotal);
+    dst->rules.resize(static_cast<size_t>(src->ruleCount));
+    size_t cursor = 0u;  /* 段平铺的写游标（一次定容 ⇒ 地址稳定） */
+    for (int32_t i = 0; i < src->ruleCount; ++i) {
+        const StyleRule& rule = src->rules[static_cast<size_t>(i)];
+        StyleRule& copy = dst->rules[static_cast<size_t>(i)];
+        copy = rule;
+        const int32_t partCount = rule.selector.partCount;
+        if (partCount <= 0 || rule.selector.parts == nullptr) {
+            copy.selector.parts = nullptr;
+            copy.selector.partCount = 0;
+            continue;
+        }
+        memcpy(dst->parts.data() + cursor, rule.selector.parts,
+               sizeof(StyleSelectorPart) * static_cast<size_t>(partCount));
+        copy.selector.parts = dst->parts.data() + cursor;
+        cursor += static_cast<size_t>(partCount);
+    }
+    if (src->declCount > 0 && src->decls != nullptr) {
+        dst->decls.assign(src->decls, src->decls + src->declCount);
+    }
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -1052,11 +1105,11 @@ StyleSheetData* resolveSheetLocked(StyleEngine& eng, XgStyleSheet handle) {
     if (slot >= eng.sheets.size()) {
         return nullptr;
     }
-    const SheetSlot& entry = eng.sheets[slot];
+    SheetSlot& entry = eng.sheets[slot];
     if (!entry.live || entry.gen != XgHandle_AskGen(handle)) {
         return nullptr;
     }
-    return entry.data;
+    return &entry.data;
 }
 
 XgStatus checkSheetAccess(StyleEngine& eng, XgStyleSheet handle, StyleSheetData** out) {
@@ -1072,6 +1125,11 @@ XgStatus checkSheetAccess(StyleEngine& eng, XgStyleSheet handle, StyleSheetData*
 }
 
 /// 分配样式表槽位（世代号递增 ⇒ ABA 防护；耗尽则换槽而不回绕）。
+///
+/// @param[in,out] eng  引擎引用（调用方须已持锁）。
+/// @param[in]     data 解析产物（**移入**槽位 ⇒ 引擎自有）。
+/// @param[out]    out  样式表句柄。
+/// @return XG_OK 成功。
 XgStatus allocSheetSlot(StyleEngine& eng, StyleSheetData* data, XgStyleSheet* out) {
     uint32_t slot = 0;
     if (!eng.sheetFree.empty()) {
@@ -1081,21 +1139,23 @@ XgStatus allocSheetSlot(StyleEngine& eng, StyleSheetData* data, XgStyleSheet* ou
         slot = static_cast<uint32_t>(eng.sheets.size());
         eng.sheets.push_back(SheetSlot{});
     }
-    SheetSlot& entry = eng.sheets[slot];
-    uint8_t gen = entry.gen;
+    uint8_t gen = eng.sheets[slot].gen;
     if (gen == 0u) {
         gen = 1u;
     } else if (gen < 255u) {
         gen = static_cast<uint8_t>(gen + 1u);
     } else {
+        /* 世代号用尽 ⇒ 换新槽（世代号从 1 重新开始）。
+         * ⚠ push_back 之后必须**重新取引用**（deque 虽然不搬家，但引用规则要
+         *   显式遵守：下面的 target 一律在 push 之后取）。 */
         eng.sheets.push_back(SheetSlot{});
         slot = static_cast<uint32_t>(eng.sheets.size() - 1u);
-        entry = eng.sheets[slot];
         gen = 1u;
     }
-    entry.live = true;
-    entry.gen = gen;
-    entry.data = data;
+    SheetSlot& target = eng.sheets[slot];
+    target.live = true;
+    target.gen = gen;
+    target.data = std::move(*data);
     *out = XgHandle_Make(slot, gen, kPartitionSheet);
     return XG_OK;
 }
@@ -1382,7 +1442,7 @@ void evaluateNode(StyleEngine& eng, const CascadeSource* sources, int32_t source
         }
         const int32_t priority = sources[s].priority;
         for (int32_t r = 0; r < data->ruleCount; ++r) {
-            const StyleRule& rule = data->rules[r];
+            const StyleRule& rule = data->rules[static_cast<size_t>(r)];
             if (!ruleMatches(eng, rule, node)) {
                 continue;
             }
@@ -1394,7 +1454,7 @@ void evaluateNode(StyleEngine& eng, const CascadeSource* sources, int32_t source
                 matched->push_back(edge);
             }
             for (int32_t d = 0; d < rule.declCount; ++d) {
-                const StyleDecl& decl = data->decls[rule.declStart + d];
+                const StyleDecl& decl = data->decls[static_cast<size_t>(rule.declStart + d)];
                 XgStyleValue value;
                 if (!resolveDeclValue(eng, decl, &value)) {
                     continue;
@@ -1755,13 +1815,13 @@ void invalidateBySheetChange(StyleEngine& eng, StyleSheetData* oldData, StyleShe
     if (oldData != nullptr) {
         oldHashes.reserve(static_cast<size_t>(oldData->ruleCount));
         for (int32_t i = 0; i < oldData->ruleCount; ++i) {
-            oldHashes.push_back(oldData->rules[i].hash);
+            oldHashes.push_back(oldData->rules[static_cast<size_t>(i)].hash);
         }
     }
     if (newData != nullptr) {
         newHashes.reserve(static_cast<size_t>(newData->ruleCount));
         for (int32_t i = 0; i < newData->ruleCount; ++i) {
-            newHashes.push_back(newData->rules[i].hash);
+            newHashes.push_back(newData->rules[static_cast<size_t>(i)].hash);
         }
     }
     std::sort(oldHashes.begin(), oldHashes.end());
@@ -1778,8 +1838,8 @@ void invalidateBySheetChange(StyleEngine& eng, StyleSheetData* oldData, StyleShe
     std::vector<const StyleRule*> added;
     if (newData != nullptr) {
         for (int32_t i = 0; i < newData->ruleCount; ++i) {
-            if (!std::binary_search(oldHashes.begin(), oldHashes.end(), newData->rules[i].hash)) {
-                added.push_back(&newData->rules[i]);
+            if (!std::binary_search(oldHashes.begin(), oldHashes.end(), newData->rules[static_cast<size_t>(i)].hash)) {
+                added.push_back(&newData->rules[static_cast<size_t>(i)]);
             }
         }
     }
@@ -2223,20 +2283,21 @@ static XgStatus parseSheetLocked(StyleEngine& eng, XgArena* arena, const char* t
         return stt;
     }
 
-    /* ③ 第二遍：按第一遍的计数一次性分配并填充 */
+    /* ③ 第二遍：按第一遍的计数一次性分配并填充（**产物落在调用方 Arena 内**：
+     *    公共契约如此，见 Style.h 的 XgStyleSheet_Parse） */
     void* mem = nullptr;
-    stt = XgArena_Alloc(arena, sizeof(StyleSheetData), &mem);
+    stt = XgArena_Alloc(arena, sizeof(ParsedSheet), &mem);
     if (stt != XG_OK) {
         eng.lastErrorOffset = 0;
         eng.lastErrorReason = "Arena 配额不足";
         return stt;
     }
-    StyleSheetData* data = static_cast<StyleSheetData*>(mem);
-    memset(data, 0, sizeof(*data));
-    data->arena = arena;
-    data->priority = priority;
-    data->affinity = XgThread_Current();
-    data->epoch = ++eng.epoch;
+    ParsedSheet* parsed = static_cast<ParsedSheet*>(mem);
+    memset(parsed, 0, sizeof(*parsed));
+    parsed->arena = arena;
+    parsed->priority = priority;
+    parsed->affinity = XgThread_Current();
+    parsed->epoch = ++eng.epoch;
 
     const int32_t ruleCount = st.ruleCount;
     const int32_t declCount = st.declCount;
@@ -2247,8 +2308,8 @@ static XgStatus parseSheetLocked(StyleEngine& eng, XgArena* arena, const char* t
             eng.lastErrorReason = "Arena 配额不足";
             return stt;
         }
-        data->rules = static_cast<StyleRule*>(mem);
-        memset(data->rules, 0, sizeof(StyleRule) * static_cast<size_t>(ruleCount));
+        parsed->rules = static_cast<StyleRule*>(mem);
+        memset(parsed->rules, 0, sizeof(StyleRule) * static_cast<size_t>(ruleCount));
     }
     if (declCount > 0) {
         stt = XgArena_Alloc(arena, sizeof(StyleDecl) * static_cast<size_t>(declCount), &mem);
@@ -2257,11 +2318,11 @@ static XgStatus parseSheetLocked(StyleEngine& eng, XgArena* arena, const char* t
             eng.lastErrorReason = "Arena 配额不足";
             return stt;
         }
-        data->decls = static_cast<StyleDecl*>(mem);
-        memset(data->decls, 0, sizeof(StyleDecl) * static_cast<size_t>(declCount));
+        parsed->decls = static_cast<StyleDecl*>(mem);
+        memset(parsed->decls, 0, sizeof(StyleDecl) * static_cast<size_t>(declCount));
     }
 
-    st.out = data;
+    st.out = parsed;
     st.ruleIndex = 0;
     st.declIndex = 0;
     st.ruleCount = 0;
@@ -2275,18 +2336,23 @@ static XgStatus parseSheetLocked(StyleEngine& eng, XgArena* arena, const char* t
         eng.lastErrorReason = st.errReason != nullptr ? st.errReason : "样式表语法非法";
         return stt;
     }
-    data->ruleCount = st.ruleCount;
-    data->declCount = st.declCount;
+    parsed->ruleCount = st.ruleCount;
+    parsed->declCount = st.declCount;
 
     /* ④ 全表指纹（供增量失效判定"哪些规则变了"） */
     uint64_t content = hashInit();
-    for (int32_t i = 0; i < data->ruleCount; ++i) {
-        content = hashBytes(content, &data->rules[i].hash, sizeof(uint64_t));
+    for (int32_t i = 0; i < parsed->ruleCount; ++i) {
+        content = hashBytes(content, &parsed->rules[static_cast<size_t>(i)].hash, sizeof(uint64_t));
     }
-    data->contentHash = content;
+    parsed->contentHash = content;
+
+    /* ⑤ **拷进引擎自有内存**（引擎此后的权威数据）⇒ 调用方销毁 Arena 也不会
+     *    让引擎的依赖表/重编译路径指向已释放内存（ASan 实测的 UAF 根因）。 */
+    StyleSheetData owned;
+    copySheetToEngine(parsed, &owned);
 
     XgStyleSheet handle = XG_HANDLE_NULL;
-    stt = allocSheetSlot(eng, data, &handle);
+    stt = allocSheetSlot(eng, &owned, &handle);
     if (stt != XG_OK) {
         return stt;
     }

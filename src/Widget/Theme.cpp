@@ -360,6 +360,10 @@ static XgStatus parseVarExpression(const char* expr, XgLengthUnit unit, XgStyleV
 /// **为什么本地来一份**：样式层的 `resolveSheetLocked` 是样式模块的私有静态
 /// 函数，主题层拿不到；这里按同一口径（分区号 + 槽位 + 世代号）复刻一份**只读**
 /// 视图，不改注册表。
+///
+/// ⚠ **返回的是引擎自有副本的地址**（不是调用方 Arena 里的内存）⇒ 调用方
+///   销毁 Arena 之后，这里读到的仍然是有效数据（这正是 ASan 实测的
+///   heap-use-after-free 的根因修复点）。
 static StyleSheetData* resolveSheetDataLocked(StyleEngine& eng, XgStyleSheet handle) {
     if (XgHandle_IsNull(handle) || XgHandle_AskPartition(handle) != kPartitionSheet) {
         return nullptr;
@@ -368,11 +372,11 @@ static StyleSheetData* resolveSheetDataLocked(StyleEngine& eng, XgStyleSheet han
     if (slot >= eng.sheets.size()) {
         return nullptr;
     }
-    const SheetSlot& entry = eng.sheets[slot];
+    SheetSlot& entry = eng.sheets[slot];
     if (!entry.live || entry.gen != XgHandle_AskGen(handle)) {
         return nullptr;
     }
-    return entry.data;
+    return &entry.data;
 }
 
 /// 把"引用了该变量"的规则级依赖补进绑定（09 篇 §5.6 的变量→规则反向索引）。
@@ -396,7 +400,7 @@ static void widenVariableDependencyLocked(StyleEngine& eng, const char* name) {
             continue;
         }
         for (int32_t r = 0; r < data->ruleCount; ++r) {
-            const StyleRule& rule = data->rules[r];
+            const StyleRule& rule = data->rules[static_cast<size_t>(r)];
             for (int32_t v = 0; v < rule.varRefCount; ++v) {
                 if (equalTextExact(rule.varRefs[v], name)) {
                     ruleHashes.push_back(rule.hash);

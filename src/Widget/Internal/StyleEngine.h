@@ -180,8 +180,12 @@ struct StyleRule {
     char          varRefs[kMaxVarRefs][kNameLen]; ///< 引用的变量名
 };
 
-/// 样式表（解析产物；规则与声明都在调用方 Arena 内）。
-struct StyleSheetData {
+/// 样式表解析产物（**落在调用方 Arena 内**：公共契约如此，见 Style.h 的
+/// `XgStyleSheet_Parse`）。
+///
+/// ⚠ **它只是"交给调用方看"的那一份**：引擎的权威数据是 `StyleSheetData`
+///   （引擎自有副本）⇒ 调用方销毁 Arena 之后，引擎照常工作。
+struct ParsedSheet {
     XgArena*    arena;       ///< 归属 Arena（解析产物在其中）
     int32_t     priority;    ///< 来源层优先级
     int32_t     ruleCount;   ///< 规则数
@@ -192,6 +196,30 @@ struct StyleSheetData {
     uint64_t    epoch;       ///< 代次（每次装载递增）
     XgThreadId  affinity;    ///< 亲和线程（创建线程）
     bool        installed;   ///< 是否在生效链中
+};
+
+/// 样式表（**引擎自有副本**：解析产物拷进引擎自有内存）。
+///
+/// ⚠ **为什么必须引擎自有**（生命周期口径）：解析产物若只留在**调用方的 Arena**
+///   里，引擎就得一直持有指向那块内存的指针 ⇒ 调用方先销毁 Arena（而样式表
+///   句柄仍在用）时，引擎的变量依赖表/重编译路径会**指向已释放内存**
+///   （ASan 实测 heap-use-after-free：widenVariableDependencyLocked）。
+///   ⇒ 解析产物**拷进引擎自有内存**（下面三个容器），引擎此后**不再触碰调用方的
+///   Arena** ⇒ Arena 的生命周期与引擎彻底解耦，"依赖表指向已释放内存"不再可能。
+///
+/// ⚠ `parts` 是**一次定容**的（拷贝时先数总量再填充）⇒ 其缓冲地址在拷贝后不变
+///   ⇒ `StyleRule::selector.parts` 指向它始终有效。
+struct StyleSheetData {
+    int32_t     priority = 0;      ///< 来源层优先级
+    int32_t     ruleCount = 0;     ///< 规则数
+    int32_t     declCount = 0;     ///< 声明总数
+    uint64_t    contentHash = 0;   ///< 全表指纹
+    uint64_t    epoch = 0;         ///< 代次（每次装载递增）
+    XgThreadId  affinity = XG_THREAD_INVALID; ///< 亲和线程（创建线程）
+    bool        installed = false; ///< 是否在生效链中
+    std::vector<StyleRule>         rules;  ///< 规则（引擎自有）
+    std::vector<StyleDecl>         decls;  ///< 声明（引擎自有）
+    std::vector<StyleSelectorPart> parts;  ///< 全部选择器段（平铺；按偏移索引）
 };
 
 /// 命中规则记录（绑定 → 规则的依赖边）。
@@ -269,9 +297,9 @@ struct StyleTheme {
 
 /// 样式表槽位（句柄注册表）。
 struct SheetSlot {
-    bool            live; ///< 是否存活
-    uint8_t         gen;  ///< 世代号
-    StyleSheetData* data; ///< 解析产物
+    bool            live = false;  ///< 是否存活
+    uint8_t         gen = 0;       ///< 世代号
+    StyleSheetData  data;          ///< 解析产物（**引擎自有**；随槽位释放）
 };
 
 /// 限额快照（可下调；不得上调超过硬上限）。
