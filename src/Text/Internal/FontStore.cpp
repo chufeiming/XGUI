@@ -448,5 +448,84 @@ uint32_t hashBytes(const uint8_t* bytes, size_t size) {
     return hash;
 }
 
+XgStatus resolveFontFace(XgFont font, FontFace** outFace) {
+    if (outFace == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    FontFace* face = fontRegistry().resolve(font);
+    if (face == nullptr) {
+        return XG_STALE_HANDLE;  /* 悬空句柄（世代号失配 / 已关闭） */
+    }
+    if (XgThread_Current() != face->owner) {
+        return XG_WRONG_THREAD;  /* 字体对象绑定创建线程 */
+    }
+    *outFace = face;
+    return XG_OK;
+}
+
+float advanceOf(const FontFace* face, uint32_t codepoint, float pixelSize) {
+    if (face == nullptr) {
+        return 0.0f;
+    }
+    const GlyphEntry* entry = findGlyph(face, codepoint);
+    if (entry == nullptr) {
+        return 0.0f;  /* 不覆盖该码点 ⇒ 推进量 0（调用方据此判缺字） */
+    }
+    const float scale = pixelSize / static_cast<float>(face->unitsPerEm);
+    return static_cast<float>(entry->advance) * scale;
+}
+
+namespace {
+
+/// 该字节偏移是否为字符边界（0 / 片段末尾 / 非续字节）。
+bool isCharBoundary(const char* text, int32_t bytes, int32_t offset) {
+    if (offset < 0 || offset > bytes) {
+        return false;
+    }
+    if (offset == 0 || offset == bytes) {
+        return true;
+    }
+    const uint8_t b = static_cast<uint8_t>(text[offset]);
+    return (b & 0xC0u) != 0x80u;  /* 续字节 ⇒ 不是边界 */
+}
+
+}  // namespace
+
+bool measureRange(const FontFace* face, const char* text, int32_t bytes,
+                  int32_t begin, int32_t end, float pixelSize, float* outWidth) {
+    if (face == nullptr || text == nullptr || outWidth == nullptr) {
+        return false;
+    }
+    if (begin < 0 || end > bytes || begin >= end) {
+        return false;
+    }
+    if (!isCharBoundary(text, bytes, begin) || !isCharBoundary(text, bytes, end)) {
+        return false;  /* 不是合法断点 */
+    }
+    const float scale = pixelSize / static_cast<float>(face->unitsPerEm);
+    float width = 0.0f;
+    int32_t pos = begin;
+    uint32_t prevCodepoint = 0u;
+    bool hasPrev = false;
+    while (pos < end) {
+        DecodedChar ch;
+        if (!decodeUtf8(text, bytes, pos, &ch)) {
+            return false;
+        }
+        const GlyphEntry* entry = findGlyph(face, ch.codepoint);
+        if (entry != nullptr) {
+            width += static_cast<float>(entry->advance) * scale;
+            if (hasPrev) {
+                width += static_cast<float>(findKern(face, prevCodepoint, ch.codepoint)) * scale;
+            }
+            prevCodepoint = ch.codepoint;
+            hasPrev = true;
+        }
+        pos += ch.length;
+    }
+    *outWidth = width;
+    return true;
+}
+
 }  // namespace text
 }  // namespace xgui

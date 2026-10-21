@@ -221,6 +221,30 @@ private:
 /// 取全局字体注册表（**函数内 static**：按句柄索引的对象状态，全局唯一例外）。
 FontRegistry& fontRegistry();
 
+/// 解析字体句柄并校验线程亲和。
+/// @param[in]  font     字体句柄。
+/// @param[out] outFace  face（失败时不写）。
+/// @return XG_OK 成功；XG_STALE_HANDLE 句柄悬空；XG_WRONG_THREAD 跨线程访问。
+XgStatus resolveFontFace(XgFont font, FontFace** outFace);
+
+/// 取码点的推进量（逻辑像素）。
+/// @return 推进量；该字体不覆盖该码点时返回 0（调用方据此判定"缺字"）。
+float advanceOf(const FontFace* face, uint32_t codepoint, float pixelSize);
+
+/// 测量逻辑区间的宽度（逻辑像素；含字偶调整）。
+/// @param[in]  face      字体 face。
+/// @param[in]  text      片段 UTF-8。
+/// @param[in]  bytes     片段字节数。
+/// @param[in]  begin     区间起点（UTF-8 字节）。
+/// @param[in]  end       区间终点（UTF-8 字节）。
+/// @param[in]  pixelSize 字号（逻辑像素，> 0）。
+/// @param[out] outWidth  宽度（失败时不写）。
+/// @return true 区间合法且两端落在字符边界上；false 区间非法或不在字符边界上。
+/// @note 断行模块以"回调失败"表达"此处不是合法断点"⇒ 边界判定是本函数的
+///       契约之一（06 篇 §13.4 第 6 条）。
+bool measureRange(const FontFace* face, const char* text, int32_t bytes,
+                  int32_t begin, int32_t end, float pixelSize, float* outWidth);
+
 /// 解析 XGBF1 字体字节。
 /// @param[in]  bytes       字体字节。
 /// @param[in]  size        字节数。

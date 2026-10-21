@@ -49,18 +49,10 @@
 
 namespace {
 
-/// 解析字体句柄并校验线程亲和。
+/// 解析字体句柄并校验线程亲和（内部公共实现见 FontStore.h）。
 /// @return XG_OK 成功；XG_STALE_HANDLE 悬空；XG_WRONG_THREAD 跨线程。
 XgStatus resolveFont(XgFont font, xgui::text::FontFace** outFace) {
-    xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(font);
-    if (face == nullptr) {
-        return XG_STALE_HANDLE;
-    }
-    if (XgThread_Current() != face->owner) {
-        return XG_WRONG_THREAD;
-    }
-    *outFace = face;
-    return XG_OK;
+    return xgui::text::resolveFontFace(font, outFace);
 }
 
 }  // namespace
