@@ -423,6 +423,9 @@ XgStatus XgIPanel_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     if (st != XG_OK) {
         return st;
     }
+    /* 默认可访问角色：**首次交互**时登记（`acquireWithSemantics`），绘制时再兜底
+     * 登记一次（幂等）——宿主若从未配置过本控件，绘制是它唯一被引擎看见的时刻。 */
+    ensureSemantics(w);
     if (ctx->cmdSink == nullptr) {
         return XG_OK;  /* 无命令接收器：无可提交的内容（不是错误） */
     }

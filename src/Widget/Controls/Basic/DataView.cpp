@@ -610,12 +610,12 @@ XgStatus XgIDataView_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     if (st != XG_OK) {
         return st;
     }
-    if (state == nullptr) {
-        return XG_OK;  /* 未配置过：没有可画的内容 */
-    }
     /* ⚠ **默认角色在绘制时才登记**：卡片形态要求宿主在可见前注册 GROUP，
      *   而角色创建后不可变 ⇒ 不能在更早的时刻抢下 TABLE。 */
     (void)XgA11y_Register(w, XG_ROLE_DATAVIEW_DEFAULT);
+    if (state == nullptr) {
+        return XG_OK;  /* 未配置过：没有可画的内容 */
+    }
     if (ctx->cmdSink == nullptr) {
         return XG_OK;  /* 无命令接收器：无可提交的内容（不是错误） */
     }
