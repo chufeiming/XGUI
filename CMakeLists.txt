@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(XGUI
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "工业级自研 GUI 内核引擎"
     LANGUAGES C CXX)
 
