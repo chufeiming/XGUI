@@ -164,6 +164,116 @@ CASES = [
 ]
 
 
+# ── 回归断言（正向：锁死"已经修好的事实"） ────────────────────────────────
+#  与上面的"造违规"是两回事：
+#    · 造违规  = 证明门禁**能报红**（门禁不是空壳）；
+#    · 回归断言 = 证明门禁**改对之后不会被改回去**。
+#  A-051 修掉「函数指针 typedef 被误记成导出函数」之后，导出数变了
+#  （L5 Input 48 → 47）⇒ 必须把这个数字**钉死**，否则口径哪天被改回去，
+#  没有任何机器会喊疼（这正是 F-07 的教训：ABI 门禁用集合比较，对重复不可见）。
+
+#: L5（Input）层公共头的导出函数数**真值**。
+#: 47 = 修正前的 48 减去被误记成函数的函数指针 typedef（`XgEventHandlerFn`）。
+EXPECTED_INPUT_EXPORTS = 47
+
+
+def _load_abi(root: str):
+    """从指定副本目录加载 abi 模块（避免与宿主仓库的模块缓存串味）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "abi_under_test", os.path.join(tools_dir, "abi.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, tools_dir)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        try:
+            sys.path.remove(tools_dir)
+        except ValueError:
+            pass
+    return mod
+
+
+def reg_input_export_count(root: str) -> tuple[bool, str]:
+    """回归断言①：L5（Input）层导出数 == 47（函数指针 typedef 不再被计入）。"""
+    abi = _load_abi(root)
+    inc = os.path.join(root, "include")
+    n = 0
+    for path in abi.public_headers():
+        rel = os.path.relpath(path, inc).replace("\\", "/")
+        if not rel.startswith("XGUI/Input/"):
+            continue
+        with open(path, encoding="utf-8") as f:
+            clean = abi.strip_comments(f.read())
+        n += len(abi.extract_funcs(clean))
+    ok = (n == EXPECTED_INPUT_EXPORTS)
+    return ok, "L5/Input 导出数 = %d（期望 %d）" % (n, EXPECTED_INPUT_EXPORTS)
+
+
+def reg_no_fnptr_in_exports(root: str) -> tuple[bool, str]:
+    """回归断言②：公共头里的**函数指针 typedef**不得出现在导出名单中。"""
+    abi = _load_abi(root)
+    inc = os.path.join(root, "include")
+    leaks = []
+    for path in abi.public_headers():
+        rel = os.path.relpath(path, inc).replace("\\", "/")
+        if rel.startswith("XGUI/Cxx/"):
+            continue
+        with open(path, encoding="utf-8") as f:
+            clean = abi.strip_comments(f.read())
+        exported = {it.split("\t")[1] for it in abi.extract_funcs(clean)}
+        import re as _re
+        for m in _re.finditer(
+                r"typedef[^;]*\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\(", clean):
+            if m.group(1) in exported:
+                leaks.append("%s:%s" % (rel, m.group(1)))
+    ok = not leaks
+    return ok, ("函数指针 typedef 泄漏 %d 个%s"
+                 % (len(leaks), ("：" + ", ".join(leaks)) if leaks else ""))
+
+
+def reg_extract_matches_cdecl(root: str) -> tuple[bool, str]:
+    """回归断言③：abi.extract_funcs 与 cdecl.decls_in_blocks 两套独立口径**逐条一致**。
+
+    两条实现（正则 vs 配平扫描+typedef 排除）互为对照；一旦有人只改一边，
+    这条断言立刻炸。
+    """
+    abi = _load_abi(root)
+    tools_dir = os.path.join(root, "tools")
+    sys.path.insert(0, tools_dir)
+    try:
+        import importlib.util as _iu
+        spec = _iu.spec_from_file_location(
+            "cdecl_under_test", os.path.join(tools_dir, "cdecl.py"))
+        cdecl = _iu.module_from_spec(spec)
+        spec.loader.exec_module(cdecl)
+    finally:
+        sys.path.remove(tools_dir)
+    inc = os.path.join(root, "include")
+    a, b = [], []
+    for path in abi.public_headers():
+        rel = os.path.relpath(path, inc).replace("\\", "/")
+        if rel.startswith("XGUI/Cxx/"):
+            continue
+        with open(path, encoding="utf-8") as f:
+            clean = abi.strip_comments(f.read())
+        for it in abi.extract_funcs(clean):
+            a.append((rel, it))
+        for _r, name, args in cdecl.decls_in_blocks(clean):
+            b.append((rel, "FUNC\t%s\t%s" % (name, args)))
+    ok = (a == b)
+    return ok, "两套口径逐条一致：%s（abi %d 条 / cdecl %d 条）" % (
+        "是" if ok else "否", len(a), len(b))
+
+
+REGRESSIONS = [
+    ("回归/L5导出数=47", reg_input_export_count),
+    ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
+    ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
+]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI 门禁自检（负例验证）")
     ap.add_argument("--keep", action="store_true", help="保留临时目录")
@@ -204,6 +314,16 @@ def main() -> int:
         results.append((name + "/clean", ok, f"rc={rc}"))
         print(f"  [{'OK ' if ok else 'BAD'}] {name} 干净副本 rc={rc}"
               + ("" if ok else f" → {out.strip().splitlines()[:1]}"))
+
+    # ── 回归断言：锁死"已经修好的事实"（不是造违规，是防回退） ─────────────
+    print("\n[selftest] 回归断言（修好的事实不得被改回去）：")
+    for name, fn in REGRESSIONS:
+        try:
+            ok, detail = fn(dst)
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, "异常：%s" % exc
+        results.append((name, ok, detail))
+        print(f"  [{'OK ' if ok else 'BAD'}] {name}: {detail}")
 
     if not args.keep:
         shutil.rmtree(tmp, ignore_errors=True)

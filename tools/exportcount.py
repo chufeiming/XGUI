@@ -50,6 +50,35 @@ def actual_counts() -> dict:
     return out
 
 
+def function_pointer_leaks() -> list:
+    """自检：公共头里**函数指针 typedef**是否被误计成导出函数。
+
+    **为什么要这一条**：函数指针 typedef（`typedef XgStatus (*XgFooFn)(...)`）
+    定义的是**类型**，编译后**不产生任何符号**（`nm` 确认）。而抽取器的正则
+    会在**返回类型名**处命中（返回类型多以 `Xg` 开头），把它记成"导出函数"
+    ⇒ 导出计数虚高、L5 Input 层被虚报为 48（真实 **47**）。
+
+    ⇒ 本门禁与 ABI 快照**共用同一口径**（`abi.extract_funcs`），口径里已经
+    排除函数指针类型；这里再加一道**独立交叉验证**：凡是名字出现在
+    "函数指针 typedef 名单"里的，都**不得**被计为导出函数。
+    """
+    leaks = []
+    for path in abi.public_headers():
+        rel = os.path.relpath(path, INC).replace("\\", "/")
+        if rel.startswith("XGUI/Cxx/"):
+            continue
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+        clean = abi.strip_comments(raw)
+        exported = {item.split("\t")[1] for item in abi.extract_funcs(clean)}
+        for m in re.finditer(r"typedef[^;]*\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\(",
+                             clean):
+            name = m.group(1)
+            if name in exported:
+                leaks.append((rel, name))
+    return leaks
+
+
 def declared_counts() -> list:
     """设计篇里声明的 (文档, 行号, 头, 声明数)。"""
     out = []
@@ -102,6 +131,14 @@ def main() -> int:
     if "--list" in argv:
         for header in sorted(actual):
             print("  %-44s %d" % (header, actual[header]))
+
+    leaks = function_pointer_leaks()
+    if leaks:
+        print("[exportcount] FAIL: %d 个**函数指针 typedef**被误计为导出函数"
+              "（它们是类型、无符号）" % len(leaks))
+        for rel, name in leaks:
+            print("  %s: %s" % (rel, name))
+        return 1
 
     if drift:
         print("[exportcount] FAIL: %d 处「导出函数数」与公共头实际不符" % len(drift))

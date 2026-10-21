@@ -103,6 +103,34 @@ def extract_structs(text: str) -> list[str]:
     return out
 
 
+# ── 函数声明抽取 ───────────────────────────────────────────────────────────
+# 判据：抽出来的必须是**函数**（有形参列表的函数声明），不是**函数指针类型**。
+#
+# ⚠ **函数指针 typedef 必须排除**（A-051 F-07 同源缺陷，2026-10-21 修）：
+#   形态是 `typedef <返回类型> (*<名字>)(<形参>);` —— 它定义的是一个
+#   **类型**，编译后**不产生任何符号**（`nm` 确认）。
+#   但旧正则 `^[A-Za-z_][A-Za-z0-9_ \*]*?\b(Xg[A-Za-z0-9_]+)\s*\(([^;]*?)\)\s*;`
+#   会在**返回类型名**处命中（`XgStatus` / `XgDispatchResult` 都以 `Xg` 开头），
+#   把函数指针 typedef 记成"导出函数"。
+#   ⇒ 实测污染 **17 条** FUNC 记录（L3 Draw 3 条 / L5 Input 1 条 / L7 Widget 13 条），
+#     其中 L5 Input 层的导出数被虚报为 **48**（真实值 **47**）。
+#
+# 排除方式（显式两条，任一命中即判为"类型"而非"函数"）：
+#   ① 声明文本含 `typedef`；
+#   ② 声明符形如 `(*名字)`（裸函数指针声明，即使没写 typedef）。
+FUNC_DECL_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_ \*]*?)\b(Xg[A-Za-z0-9_]+)\s*\(([^;{]*?)\)\s*;",
+    re.M | re.S)
+FUNC_PTR_RE = re.compile(r"\(\s*\*\s*[A-Za-z_][A-Za-z0-9_]*\s*\)")
+
+
+def is_function_pointer_type(decl: str) -> bool:
+    """判断一条声明文本是不是**函数指针类型**（而不是函数）。"""
+    if "typedef" in decl:
+        return True
+    return bool(FUNC_PTR_RE.search(decl))
+
+
 def extract_funcs(text: str) -> list[str]:
     out = []
     # 只取 extern "C" 块内的声明（公共 ABI 面）；Cxx/ 目录另行跳过
@@ -114,11 +142,12 @@ def extract_funcs(text: str) -> list[str]:
     #   （控件层几乎为零）——ABI 门禁对"函数签名"这一类形同虚设。
     #   ghostapi.py 与 gen_stubs.py 早已改用配平扫描，abi.py 是最后一处漏网。
     for block in cdecl.extern_c_blocks(text):
-        for fm in re.finditer(r"^[A-Za-z_][A-Za-z0-9_ \*]*?\b(Xg[A-Za-z0-9_]+)\s*\(([^;]*?)\)\s*;",
-                              block, flags=re.M | re.S):
-            ret = " ".join(fm.group(0).split())
-            args = " ".join(fm.group(2).split())
-            out.append(f"FUNC\t{fm.group(1)}\t{args}")
+        for fm in FUNC_DECL_RE.finditer(block):
+            decl = " ".join(fm.group(0).split())
+            if is_function_pointer_type(decl):
+                continue  # 函数指针 typedef 是**类型**，无符号 ⇒ 不计为导出函数
+            args = " ".join(fm.group(3).split())
+            out.append(f"FUNC\t{fm.group(2)}\t{args}")
     return out
 
 
