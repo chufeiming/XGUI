@@ -398,6 +398,16 @@ const GlyphEntry* findGlyph(const FontFace* face, uint32_t codepoint) {
     return nullptr;
 }
 
+const GlyphEntry* glyphByIndex(const FontFace* face, uint32_t glyphIndex) {
+    if (face == nullptr) {
+        return nullptr;
+    }
+    if (static_cast<size_t>(glyphIndex) >= face->glyphs.size()) {
+        return nullptr;
+    }
+    return &face->glyphs[glyphIndex];
+}
+
 const LigatureEntry* findLigature(const FontFace* face, uint32_t first, uint32_t second) {
     if (face == nullptr) {
         return nullptr;

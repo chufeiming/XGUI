@@ -256,6 +256,10 @@ XgStatus parseFontBlob(const uint8_t* bytes, size_t size, FontFace* outFace);
 /// 按码点查字形（未覆盖返回 nullptr）。
 const GlyphEntry* findGlyph(const FontFace* face, uint32_t codepoint);
 
+/// 按字形编号取字形表项（**公开字形号** = FontFace::glyphs 的下标）。
+/// @return 字形表项；编号越界时返回 nullptr。
+const GlyphEntry* glyphByIndex(const FontFace* face, uint32_t glyphIndex);
+
 /// 取两字符连字（无则返回 nullptr）。
 const LigatureEntry* findLigature(const FontFace* face, uint32_t first, uint32_t second);
 
