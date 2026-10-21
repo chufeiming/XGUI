@@ -10,8 +10,9 @@
  *      **面板是"只做布局、不产生交互事件"的纯容器**（`XG_WIDGET_KIND_PANEL`
  *      的既定义义）：它的语义几乎全部由 L6 布局与 L7 样式承担——子项如何摆
  *      走 `XgLayoutMgr_SetLayout()`，背景、边框、圆角、内边距走既有样式属性
- *      `XG_STYLE_PROP_BACKGROUND_COLOR` / `BORDER` / `BORDER_RADIUS` /
- *      `PADDING`。故本头**不另造外观接口**，公共面刻意保持最小。
+ *      `XG_STYLE_PROP_BACKGROUND_COLOR` / `XG_STYLE_PROP_BORDER` /
+ *      `XG_STYLE_PROP_BORDER_RADIUS` / `XG_STYLE_PROP_PADDING`。故本头**不另造
+ *      外观接口**，公共面刻意保持最小。
  *
  *      **不接收指针事件是默认行为，不是能力缺失**：面板不进入命中链，鼠标
  *      穿透到下层控件。若宿主确需面板接收事件（例如"卡片"整体可点），走
