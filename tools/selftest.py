@@ -293,7 +293,156 @@ def mut_partcheck_new_layer(root: str) -> str:
     return "新增一个定义 XG_SELFTEST_PARTITION = 6 的头（权威表里没有这个分区号）"
 
 
-# ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词) ───────────────
+# ── G6：性能门禁（多轮 + 稳健统计 + A/B）──────────────────────────────────
+# ⚠ 造的东西**必须是门禁真的会去读的**：
+#   · build-release/xgui_bench —— 门禁默认发现路径下的"基准程序"（可执行脚本；
+#     输出与真 xgui_bench **逐列同格式** ⇒ 解析路径真被走到）；
+#   · docs/BENCH/current-bench.txt —— 门禁默认读取路径下的基线文件。
+# ⇒ 走的是门禁的**真实被测路径**（发现二进制 → 跑 → 解析 → 比对 → 判定），
+#   不是"造一个工具压根读不到的文件"。
+#
+# 假基准的四种形态：
+#   normal        —— 与基线一致（干净副本应当判绿）
+#   slow          —— 每个套件都慢 30%（**真回退** ⇒ 必须判红并点名套件）
+#   outlier_first —— 只有**第 1 轮**慢 40%（**单轮离群** ⇒ rev1 会据此判红；
+#                    rev2 必须跳过而不是乱判红）
+#   noisy         —— 每轮内部离散度 30%（**噪声过大** ⇒ 必须跳过）
+
+#: 假基线里的套件（名字, 迭代数, 基线 ops/s）——与真基线的套件名一致，
+#: 这样"基线无此套件（新增）"这条路径不会被误触。
+FAKE_SUITES = [
+    ("core_arena_alloc", 200000, 100000000),
+    ("core_handle_roundtrip", 2000000, 150000000),
+    ("core_mem_alloc_free", 500000, 20000000),
+    ("core_status_lookup", 2000000, 60000000),
+    ("core_thread_current", 2000000, 300000000),
+]
+
+FAKE_BENCH_TEMPLATE = '''#!/usr/bin/env python3
+# 自检用"假基准程序"——由 tools/selftest.py 生成，**不要**手工维护。
+# 输出与 tools/Bench/Bench.cpp 的 printf **逐列同格式**：
+#   suite / samples / op_per_sec / min_ns / median_ns / max_ns / spread_pct / trusted
+# ⇒ 门禁的解析路径（发现二进制 → 跑 → 解析 → 比对 → 判定）**真被走到**。
+import os
+
+MODE = "__MODE__"
+STATE = "__STATE__"
+SUITES = __SUITES__
+SPREAD = 1.0
+
+
+def round_index():
+    n = 0
+    if os.path.exists(STATE):
+        with open(STATE) as f:
+            n = int(f.read().strip() or "0")
+    n += 1
+    with open(STATE, "w") as f:
+        f.write(str(n))
+    return n
+
+
+def main():
+    n = round_index()
+    print("# XGUI benchmark")
+    print("# samples=7 (min is the baseline value), warmup=2")
+    print("# suite\\tsamples\\top_per_sec\\tmin_ns\\tmedian_ns\\tmax_ns\\tspread_pct\\ttrusted")
+    for name, iters, base_ops in SUITES:
+        ops = float(base_ops)
+        spread = SPREAD
+        if MODE == "slow":
+            ops = base_ops * 0.7
+        elif MODE == "outlier_first" and n == 1:
+            ops = base_ops * 0.6
+        elif MODE == "noisy":
+            ops = base_ops * 0.7
+            spread = 30.0
+        min_ns = int(iters * 1e9 / ops)
+        med_ns = int(min_ns * 1.01)
+        max_ns = int(min_ns * (1.0 + spread / 100.0))
+        trusted = "yes" if spread <= 5.0 else "NO"
+        print("%s\\t%d\\t%.0f\\t%d\\t%d\\t%d\\t%.2f\\t%s"
+              % (name, iters, ops, min_ns, med_ns, max_ns, spread, trusted))
+        if trusted != "yes":
+            print("#   WARN: %s spread %.2f%% > 5%% ⇒ 测量不可信，本套件不参与 G6 判定"
+                  % (name, spread))
+
+
+main()
+'''
+
+
+def fake_baseline_text() -> str:
+    """假基线文件（与真基线**同格式** ⇒ 门禁的 parse_baseline 真被走到）。"""
+    lines = ["# XGUI benchmark（自检用假基线）",
+             "# suite\tsamples\top_per_sec\tmin_ns\tmedian_ns\tmax_ns\tspread_pct\ttrusted"]
+    for name, iters, ops in FAKE_SUITES:
+        min_ns = int(iters * 1e9 / ops)
+        lines.append("%s\t%d\t%.0f\t%d\t%d\t%d\t1.00\tyes"
+                     % (name, iters, ops, min_ns, int(min_ns * 1.01), int(min_ns * 1.01)))
+    return "\n".join(lines) + "\n"
+
+
+def install_fake_bench(root: str, mode: str) -> str:
+    """在副本里装上"门禁真的会去读"的基准程序 + 基线文件。返回基准程序路径。"""
+    bench_dir = os.path.join(root, "build-release")
+    os.makedirs(bench_dir, exist_ok=True)
+    path = os.path.join(bench_dir, "xgui_bench")
+    state = os.path.join(bench_dir, ".fake_bench_state")
+    script = (FAKE_BENCH_TEMPLATE
+              .replace("__MODE__", mode)
+              .replace("__STATE__", state)
+              .replace("__SUITES__", repr(FAKE_SUITES)))
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(script)
+    os.chmod(path, 0o755)
+    if os.path.exists(state):
+        os.remove(state)
+    base_dir = os.path.join(root, "docs", "BENCH")
+    os.makedirs(base_dir, exist_ok=True)
+    with open(os.path.join(base_dir, "current-bench.txt"), "w",
+              encoding="utf-8", newline="\n") as f:
+        f.write(fake_baseline_text())
+    return path
+
+
+def setup_bench_clean(root: str) -> str:
+    """干净副本的装置：装上"与基线一致"的假基准 ⇒ 门禁应当判绿。"""
+    return install_fake_bench(root, "normal")
+
+
+def mut_bench_slow(root: str) -> str:
+    install_fake_bench(root, "slow")
+    return "把当前版每个套件的 ops/s 人为压低 30%（**真回退**）"
+
+
+def mut_bench_outlier_first(root: str) -> str:
+    install_fake_bench(root, "outlier_first")
+    return "只有**第 1 轮**偏低 40%（**单轮离群**：rev1 会据此判红，rev2 必须跳过）"
+
+
+def mut_bench_noisy(root: str) -> str:
+    install_fake_bench(root, "noisy")
+    return "每轮内部离散度 30%（**噪声过大**）"
+
+
+#: G6 专项：门禁**必须不判红**（且要如实跳过）—— 判据不能"一有噪声就乱红"。
+QUIET_CASES = [
+    ("G6-性能/单轮离群不判红", "benchgate.py", ("--check",), mut_bench_outlier_first,
+     "core_status_lookup"),
+    ("G6-性能/噪声大→跳过而非乱判红", "benchgate.py", ("--check",), mut_bench_noisy,
+     "不可信"),
+]
+
+# G6 的负例需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧不具备条件。
+# Windows 上不是"跳过就算了"：这里**显式打印**，免得没人知道这条门禁没被验过。
+if os.name == "nt":
+    print("[selftest] ⚠ G6 性能负例在 Windows 侧**未执行**"
+          "（需要 POSIX 可执行脚本）—— 请在 WSL 侧跑本自检。")
+    QUIET_CASES = []
+
+
+# ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词[, 装置]) ─────────
 CASES = [
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
     ("G-幽灵/XgI前缀盲区", "ghostapi.py", (), mut_ghostapi_xgi, "XgIconProbe_Ask"),
@@ -314,6 +463,13 @@ CASES = [
     ("G-分区/跨层撞号-点名受害方", "partcheck.py", (), mut_partcheck_collision, "XG_PARTITION_CURSOR"),
     ("G-分区/新层忘了登记", "partcheck.py", (), mut_partcheck_new_layer, "分区号未登记"),
 ]
+
+# G6 负例（需要 POSIX 可执行脚本 ⇒ Windows 侧不挂载，见上面的显式提示）
+if os.name != "nt":
+    CASES.append(("G6-性能/真回退", "benchgate.py", ("--check",),
+                  mut_bench_slow, "REGRESSION", setup_bench_clean))
+    CASES.append(("G6-性能/真回退-点名套件", "benchgate.py", ("--check",),
+                  mut_bench_slow, "core_status_lookup", setup_bench_clean))
 
 
 # ── 回归断言（正向：锁死"已经修好的事实"） ────────────────────────────────
@@ -442,10 +598,14 @@ def main() -> int:
     results: list[tuple[str, bool, str]] = []
 
     # ── 负例：施加违规后门禁必须判红 ────────────────────────────────────
-    for name, script, script_args, mut, expect in CASES:
+    for entry in CASES:
+        name, script, script_args, mut, expect = entry[:5]
+        setup = entry[5] if len(entry) > 5 else None
         # 每次从干净副本开始
         case_dir = os.path.join(tmp, f"case_{name.replace('/', '_')}")
         shutil.copytree(dst, case_dir)
+        if setup:
+            setup(case_dir)
         desc = mut(case_dir)
         if not desc:
             results.append((name, True, "施加器未匹配到模式（跳过）"))
@@ -460,12 +620,35 @@ def main() -> int:
 
     # ── 反向：无违规时门禁不得误报 ────────────────────────────────────────
     print("\n[selftest] 反向检查（干净副本应不误报）：")
-    for name, script, script_args, _mut, _expect in CASES:
+    for entry in CASES:
+        name, script, script_args, _mut, _expect = entry[:5]
+        setup = entry[5] if len(entry) > 5 else None
+        if setup:
+            setup(dst)
         rc, out = run(script, dst, *script_args)
         ok = rc == 0
         results.append((name + "/clean", ok, f"rc={rc}"))
         print(f"  [{'OK ' if ok else 'BAD'}] {name} 干净副本 rc={rc}"
               + ("" if ok else f" → {out.strip().splitlines()[:1]}"))
+
+    # ── G6 专项：必须**不判红**（且要如实跳过）────────────────────────────
+    # 判据不能"一有噪声就乱红"，也不能"一离群就当没看见"：
+    #   · 单轮离群 ⇒ 跳过（rev1 在这里会判红）；
+    #   · 噪声过大   ⇒ 跳过（不判红）。
+    print("\n[selftest] G6 专项（门禁必须**不判红**，且如实跳过）：")
+    for name, script, script_args, mut, expect in QUIET_CASES:
+        case_dir = os.path.join(tmp, f"quiet_{name.replace('/', '_')}")
+        shutil.copytree(dst, case_dir)
+        desc = mut(case_dir)
+        rc, out = run(script, case_dir, *script_args)
+        not_red = (rc == 0) and ("REGRESSION" not in out)
+        hit = expect in out
+        ok = not_red and hit
+        results.append((name, ok, f"违规=[{desc}] rc={rc} 未判红={not_red} "
+                                 f"命中「{expect}」={hit}"))
+        print(f"  [{'OK ' if ok else 'BAD'}] {name}: {desc} → rc={rc} "
+              f"{'未判红' if not_red else '误判红'} "
+              f"{'命中' if hit else '未命中'}关键词「{expect}」")
 
     # ── 回归断言：锁死"已经修好的事实"（不是造违规，是防回退） ─────────────
     print("\n[selftest] 回归断言（修好的事实不得被改回去）：")
