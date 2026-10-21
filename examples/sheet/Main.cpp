@@ -316,7 +316,13 @@ bool BuildUi(Ui* ui, const sheetapp::Sheet& sheet) {
         XgTableColumnOpts opts;
         std::memset(&opts, 0, sizeof(opts));
         opts.structSize = static_cast<int32_t>(sizeof(XgTableColumnOpts));
-        opts.title = sheetapp::ColumnName(col).c_str();
+        /* ⚠ **列名必须活在 AddColumn 调用之后**：`ColumnName(col)` 返回临时
+         *   `std::string`，直接写 `opts.title = ColumnName(col).c_str();`
+         *   会在该语句结束时销毁临时 ⇒ `opts.title` 变悬垂指针
+         *   （ASan 实测报 stack-use-after-scope；普通构建读到陈旧栈内存
+         *   反而"看起来没事"）。故先绑到具名局部变量。 */
+        const std::string columnName = sheetapp::ColumnName(col);
+        opts.title = columnName.c_str();
         opts.width = 96.0f;
         opts.minWidth = 48.0f;
         opts.flags = 0u;
