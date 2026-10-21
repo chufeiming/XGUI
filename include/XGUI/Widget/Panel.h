@@ -29,6 +29,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：面板值模型骨架）
+ *      2026-10-21  rev2  追加子项裁剪开关（补齐行为层）
  *============================================================================*/
 #ifndef XGUI_WIDGET_PANEL_H
 #define XGUI_WIDGET_PANEL_H
@@ -68,6 +69,31 @@ typedef XgHandle XgPanel;
  * @see XgPanel_SetClipChildren()
  */
 XgStatus XgPanel_AskContentRect(XgPanel panel, XgRectF* out);
+
+/**
+ * @brief 设置是否裁剪超出的子项。[STABLE]
+ * @param[in] panel 面板控件句柄。
+ * @param[in] clip  true 表示子项超出面板范围时被裁剪，false 表示允许溢出。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   panel 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 裁剪只影响**绘制**；子项的布局几何不变（溢出部分仍占据其分配矩形）。
+ * @see XgPanel_AskClipChildren()
+ */
+XgStatus XgPanel_SetClipChildren(XgPanel panel, bool clip);
+
+/**
+ * @brief 查询是否裁剪超出的子项。[STABLE]
+ * @param[in]  panel 面板控件句柄。
+ * @param[out] out   是否裁剪（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   panel 或 out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgPanel_SetClipChildren()
+ */
+XgStatus XgPanel_AskClipChildren(XgPanel panel, bool* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
