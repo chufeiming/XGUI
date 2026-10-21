@@ -7,14 +7,21 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **图像控件持有的是"解码后的图像数据"，不是"图像句柄"**：`XgImage` 虽在
- *      Core/Handle.h 里预留了句柄别名，但**全仓没有任何生产者**（L0 公共面只有
- *      只读查询 `XgObject_Class` / `XgObject_Affinity`，没有通用对象创建口）
- *      ⇒ 用它等于承诺一个不存在的对象，控件的图像源将永远填不上。
- *      L2 的 `XgImage_Decode()` 是**真实生产者**，产出 arena-scoped 的
- *      `XgImageData*`。故本头直接收 `const XgImageData*`（**借用**：宿主须在
- *      控件可见期间保持其 Arena 存活），控件不复制像素。
- *      **将来若 L2 具备跨 Arena 的句柄生产者，再评估切换**（登记为待 v2）。
+ *      **图像控件持有的是"图像句柄"，不是"像素数据"**：绘制管线的图像引用是
+ *      **句柄 + 版本**（`XgPaintRef`：handle + version + kind，重放时逐个校验
+ *      世代与版本）⇒ 控件若只持有 `const XgImageData*`，**就无法发出可被渲染层
+ *      解析的 DRAW_IMAGE 命令**（像素永远落不了地）。
+ *      `XgImage` 是 L0 的类型化句柄（Core/Handle.h），它可跨 Arena 存活、可被多处
+ *      共享；L2 的 `XgImageData` 是**作用域内**的解码产物（arena-scoped），把它
+ *      直接交给控件会让控件的寿命被某个 Arena 绑架。故本头只接受句柄。
+ *
+ *      ⚠ **2026-10-21 订正（负责人）**：本头 rev3 曾把图像源改为
+ *      `const XgImageData*`，理由是"句柄全仓无生产者"。该理由**成立但处置错了**：
+ *      **没有生产者是生产者缺失，不是接口该降级**——把架构缺口推给调用方，等于
+ *      让每个宿主各自造一遍图像资源管理。⇒ 已改回句柄，并**派专项补上 L2 的
+ *      图像句柄生产者**（`XgImage_Create` / `XgImage_Destroy` + 版本号）。
+ *      **本头与该生产者同批落地**，在生产者落地前，图像源无法填充（**如实登记**
+ *      ⇒ 见台账 A-053）。
  *
  *      **缩放模式是"四种明确语义"，不是"一个缩放因子"**：等比适配（FIT，
  *      letterbox）与等比铺满（FILL，cover）保持宽高比、留边不同；拉伸
@@ -26,8 +33,7 @@
  *      本头的替代文本与 a11y 名称是**同一份事实**（a11y 名称的优先级里，
  *      显式设置最高），不另开第二套命名通道。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、draw/image、widget/a11y、widget/widget
- *          （仅允许向下依赖；draw/image 为 L2，方向向下）
+ *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
  *  导出:   XgImageWidget、XG_ROLE_IMAGE_DEFAULT、XgImageScaleMode、
  *          XgImageWidget_*
  *  不变量: 图像源句柄至多一个；替代文本恒为 NUL 结尾的 UTF-8
@@ -38,6 +44,9 @@
  *      2026-10-21  rev2  追加缩放模式与替代文本（补齐呈现层）
  *      2026-10-21  rev3  图像源由 `XgImage` 句柄改为 `const XgImageData*`
  *                      （负责人裁定：句柄全仓无生产者，L2 解码器才是真源）
+ *      2026-10-21  rev4  **改回 `XgImage` 句柄**（负责人自我订正：绘制管线的
+ *                      图像引用是"句柄 + 版本"，控件收指针则像素永远落不了地；
+ *                      缺的是**生产者**，不是接口该降级 ⇒ 派专项补 L2 生产者）
  *============================================================================*/
 #ifndef XGUI_WIDGET_IMAGE_H
 #define XGUI_WIDGET_IMAGE_H
@@ -47,7 +56,6 @@
 
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
-#include "XGUI/Draw/Image.h"
 #include "XGUI/Widget/A11y.h"
 #include "XGUI/Widget/Widget.h"
 
@@ -77,28 +85,28 @@ typedef enum XgImageScaleMode {
 /**
  * @brief 设置图像源。[STABLE]
  * @param[in] widget 图像控件句柄。
- * @param[in] image  图像数据（NULL 表示无图像）。
+ * @param[in] image  图像句柄（XG_HANDLE_NULL 表示无图像）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   widget 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 图像数据是**借用**（arena-scoped）：控件不取得所有权、也不复制像素，
- *       宿主须在控件可见期间保持其 Arena 存活。
+ * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在按钮可见期间
+ *       保持图像有效。
  * @see XgImageWidget_AskImage()
  */
-XgStatus XgImageWidget_SetImage(XgImageWidget widget, const XgImageData* image);
+XgStatus XgImageWidget_SetImage(XgImageWidget widget, XgImage image);
 
 /**
  * @brief 查询图像源。[STABLE]
  * @param[in]  widget 图像控件句柄。
- * @param[out] out    图像数据（**borrowed**；无图像时为 NULL）。
+ * @param[out] out    图像句柄（**borrowed**；无图像时为 XG_HANDLE_NULL）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   widget 或 out 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @see XgImageWidget_SetImage()
  */
-XgStatus XgImageWidget_AskImage(XgImageWidget widget, const XgImageData** out);
+XgStatus XgImageWidget_AskImage(XgImageWidget widget, XgImage* out);
 
 /**
  * @brief 设置缩放模式。[STABLE]

@@ -207,6 +207,58 @@ XgStatus XgImage_AskInfo(const XgImageData* src, XgImageInfo* info);
 XgStatus XgImage_AskPixels(const XgImageData* src, const uint8_t** data,
                             int32_t* stride, XgTextureFormat* format);
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * 图像**句柄**（2026-10-21 负责人补齐；这是"生产者缺失"的正解）
+ *
+ *  背景：绘制管线的图像引用是 **句柄 + 版本**（`XgPaintRef`：handle + version
+ *  + kind，重放时逐个校验世代与版本）⇒ 控件若只持有 `const XgImageData*`，
+ *  **无法发出可被渲染层解析的 DRAW_IMAGE 命令**（像素永远落不了地）。
+ *  而 `XgImage` 句柄此前**全仓无生产者** ⇒ 图像功能是空的。
+ *
+ *  ⇒ 补上生产者：句柄跨 Arena 存活、可被多处共享、内容变化时版本号递增，
+ *  与 `XgPaintRef` 的重放校验模型对齐。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * @brief 由已解码的图像数据创建图像句柄。[STABLE]
+ * @param[in]  data 已解码图像数据（arena-scoped；**调用方须保证其存活**）。
+ * @param[out] out  新建的图像句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM data 或 out 为空。
+ * @retval XG_OOM      内存不足或超出句柄表配额。
+ * @note 句柄**不拥有** data 的像素：data 所在的 Arena 必须活得比句柄久。
+ * @see XgImage_Destroy()
+ * @see XgImage_AskData()
+ */
+XgStatus XgImage_Create(const XgImageData* data, XgImage* out);
+
+/**
+ * @brief 销毁图像句柄。[STABLE]
+ * @param[in] image 图像句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    image 为空句柄。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 销毁后该句柄**一律**失效；重复销毁返回 XG_STALE_HANDLE（不崩溃）。
+ * @see XgImage_Create()
+ */
+XgStatus XgImage_Destroy(XgImage image);
+
+/**
+ * @brief 取图像句柄对应的像素数据与版本号。[STABLE]
+ * @param[in]  image     图像句柄。
+ * @param[out] outData   像素数据（**borrowed**，仅调用内有效）。
+ * @param[out] outVersion 版本号（内容变化即递增；可为空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    image 或 outData 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 版本号供 `XgPaintRef.version` 使用 ⇒ 绘制命令流可检测"内容已变、需重建"。
+ * @see XgImage_Create()
+ */
+XgStatus XgImage_AskData(XgImage image, const XgImageData** outData,
+                         uint32_t* outVersion);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
