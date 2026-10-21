@@ -19,15 +19,20 @@
  *        · UNVERIFIED = **引擎缺少该判据所需的能力**（不是"通过"，也不是
  *                       "失败"）——如实登记，不许用"跑通了"冒充通过。
  *
- *      **为什么要有 UNVERIFIED**：当前公共冻结面**没有焦点环 API**
- *      （无 `XgWidget_SetFocus` / 无 Tab 序查询）⇒ "焦点顺序 == Tab 顺序"
- *      这条判据**在本台上无法被评估**。把它写成 PASS 就是伪绿 ⇒ 本台登记
- *      UNVERIFIED 并在报告里写明缺什么 API，交负责人裁决（补 API 还是改判据）。
+ *      **为什么要有 UNVERIFIED**：某条判据所需的**公共导出缺失**时，该判据
+ *      **在本台上无法被评估**。把它写成 PASS 就是伪绿 ⇒ 本台登记 UNVERIFIED
+ *      并在报告里写明缺什么 API，交负责人裁决（补 API 还是改判据）。
  *
- *      **朗读序断言是"焦点序 == Tab 序"的必要前提**：a11y 树是控件树的剪枝
- *      投影（09 篇 §7.1）⇒ 若朗读序与控件树前序一致，则将来引擎补上焦点环后
- *      两者必然一致。本台实测这条前提（READING_ORDER），并**实测引擎当前的
- *      实际行为**（注册顺序 vs 子控件顺序是否一致）——不一致即引擎缺陷。
+ *      **焦点序判据已从"无法评估"转为"真的评估"**（2026-10-22）：公共冻结面
+ *      补齐了焦点环 API（`XgWidget_SetFocus` / `XgWidget_AskFocusOrder`）⇒
+ *      `FOCUS_EQ_TAB` 现在**逐项实测**（Tab 序 vs 朗读序 + 焦点环），它
+ *      **可能判红**。代价：它依赖的导出若缺失，**不再是 UNVERIFIED，而是判红
+ *      并点名缺哪个导出**——"能力缺失"绝不能变成伪绿。
+ *
+ *      **朗读序断言是"焦点序 == Tab 序"的前提**：a11y 树是控件树的剪枝
+ *      投影（09 篇 §7.1）⇒ 若朗读序与控件树前序一致，则焦点序与 Tab 序
+ *      一致。`FOCUS_EQ_TAB` 现在**直接实测**这个等式（不再只验前提），
+ *      并另行实测"焦点环至多一个焦点 / 旧焦点被撤销"。
  *
  *      **自检含负例**（`--selftest`）：本台必须能"判红"。故意植入缺名 /
  *      乱序注册 / 低对比度三处缺陷，断言对应判据确实 FAIL ⇒ 一个永远绿的
@@ -41,6 +46,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（B2 批次：无障碍合规检查器落地）
+ *      2026-10-22  rev2  FOCUS_EQ_TAB 由硬编码 UNVERIFIED 改为**真实动态求值**
+ *                  （Tab 序 vs 朗读序逐项比对 + 焦点环"同时至多一个 / 旧焦点撤销"）；
+ *                  所需公共导出缺失或不可用 ⇒ **判红并点名缺哪个导出**，不得判 PASS；
+ *                  自检负例 3/4 换锚（原锚随引擎缺陷 #3 的修复而恒绿）、负例 5 改述。
  *============================================================================*/
 #include <cmath>
 #include <cstdio>
@@ -518,11 +527,174 @@ void CheckLateParentRegistration(const std::vector<WidgetInfo>& widgets, XgWidge
                  (same ? " ⇒ 与控件子顺序一致" : " ⇒ **顺序不可预测**（兄弟顺序来自无序表迭代）"));
 }
 
-/// 判据 8：焦点顺序 == Tab 顺序（**引擎缺焦点环 API ⇒ UNVERIFIED**）。
-void CheckFocusOrder(Report* rep) {
-    rep->Add("FOCUS_EQ_TAB", "焦点顺序 == Tab 顺序", Verdict::Unverified,
-             "公共冻结面无焦点环 API（无 XgWidget_SetFocus / 无 Tab 序查询导出）"
-             "⇒ 本台无法评估该判据；已改验其结构性前提 READING_ORDER");
+/// 焦点环**能力供给**（生产 = 真实公共导出；自检 = 可控桩）。
+///
+/// ⚠ 这**不是**弱化判据：生产路径（`RealFocusCapability()`）逐个调用**真实导出**，
+///   判据结论完全由实测结果决定。桩只在自检里复现"导出缺失 / 不可用"这条分支，
+///   用来证明"能力缺失时判据**不得判 PASS**"。
+struct FocusCapability {
+    /// 取 Tab 序（两段式；对应公共导出 `XgWidget_AskFocusOrder`）。
+    XgStatus (*askFocusOrder)(XgWidget root, XgWidget* out, int32_t cap, int32_t* count) = nullptr;
+    /// 授予 / 撤销焦点（对应公共导出 `XgWidget_SetFocus`）。
+    XgStatus (*setFocus)(XgWidget w, bool focus) = nullptr;
+};
+
+/// 生产环境的焦点环能力（**真实公共导出**）。
+///
+/// @return 指向真实导出的能力供给。
+const FocusCapability& RealFocusCapability() {
+    static const FocusCapability cap = {&XgWidget_AskFocusOrder, &XgWidget_SetFocus};
+    return cap;
+}
+
+/// 自检桩：`XgWidget_SetFocus` **存在但不可用**（模拟导出降级 / 桩实现）。
+///
+/// @param[in] w     控件句柄（未用）。
+/// @param[in] focus 是否授予焦点（未用）。
+/// @return 恒为 XG_UNSUPPORTED。
+XgStatus StubSetFocusUnavailable(XgWidget, bool) {
+    return XG_UNSUPPORTED;
+}
+
+/// 判据 8：焦点顺序 == Tab 顺序（**公共面已补焦点环 API ⇒ 本判据可评估**）。
+///
+/// 三个口径**同时**成立才算满足：
+///   ① Tab 序（`XgWidget_AskFocusOrder`）与朗读序（a11y 树前序）**逐项相同**；
+///   ② 按 Tab 序逐个授予焦点时，**同时最多一个**控件持有焦点；
+///   ③ 授予新焦点时，**旧焦点确实被撤销**。
+///
+/// ⚠ 判据从"无法评估"变成"真的评估"——它现在**可能判红**（引擎若把 Tab 序
+///   改成跟随注册时刻、或焦点环允许两个焦点同时存在，本判据即 FAIL）。
+///
+/// ⚠ **能力缺失 ⇒ 判红，不得判 PASS**：所需公共导出（`XgWidget_AskFocusOrder`
+///   / `XgWidget_SetFocus`）缺失或不可用时，本判据**无法被评估**；此时判 PASS
+///   就是伪绿 ⇒ 一律 FAIL，并在细节里**点名缺的是哪个导出**。
+///
+/// @param[in]  root 被检树根。
+/// @param[out] rep  判据结果。
+/// @param[in]  cap  焦点环能力供给（生产 = 真实导出）。
+void CheckFocusOrder(XgWidget root, Report* rep, const FocusCapability& cap) {
+    static const char kDesc[] = "焦点顺序 == Tab 顺序";
+    if (cap.askFocusOrder == nullptr) {
+        rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                 "公共导出 XgWidget_AskFocusOrder 缺失（Tab 序查询不可用）⇒ 不得判 PASS");
+        return;
+    }
+    if (cap.setFocus == nullptr) {
+        rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                 "公共导出 XgWidget_SetFocus 缺失（焦点授予不可用）⇒ 不得判 PASS");
+        return;
+    }
+
+    /* ① Tab 序（公共导出 XgWidget_AskFocusOrder；两段式查询） */
+    int32_t need = 0;
+    XgStatus st = cap.askFocusOrder(root, nullptr, 0, &need);
+    if (st != XG_OK) {
+        rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                 std::string("公共导出 XgWidget_AskFocusOrder 不可用（两段式查询失败：") +
+                     XgStatus_Text(st) + "）⇒ 不得判 PASS");
+        return;
+    }
+    std::vector<XgWidget> tab;
+    if (need > 0) {
+        tab.assign(static_cast<size_t>(need), XG_HANDLE_NULL);
+        int32_t got = 0;
+        st = cap.askFocusOrder(root, tab.data(), need, &got);
+        if (st != XG_OK) {
+            rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                     std::string("公共导出 XgWidget_AskFocusOrder 不可用（取回 Tab 序失败：") +
+                         XgStatus_Text(st) + "）⇒ 不得判 PASS");
+            return;
+        }
+        if (got < 0 || static_cast<size_t>(got) > tab.size()) {
+            rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                     "公共导出 XgWidget_AskFocusOrder 返回个数异常（need=" + std::to_string(need) +
+                         " got=" + std::to_string(got) + "）⇒ 不得判 PASS");
+            return;
+        }
+        tab.resize(static_cast<size_t>(got));
+    }
+
+    /* ② 朗读序（a11y 树前序） */
+    std::vector<XgHandle> reading;
+    const XgStatus rst = AskA11yTree(root, &reading);
+    if (rst != XG_OK) {
+        rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                 std::string("公共导出 XgA11y_AskTree 不可用（朗读序取不到：") +
+                     XgStatus_Text(rst) + "）⇒ 不得判 PASS");
+        return;
+    }
+
+    /* ③ 逐项比对：Tab 序 == 朗读序 */
+    bool same = (reading.size() == tab.size());
+    int32_t firstDiff = -1;
+    for (size_t i = 0; same && i < tab.size(); ++i) {
+        if (reading[i] != tab[i]) {
+            same = false;
+            firstDiff = static_cast<int32_t>(i);
+        }
+    }
+    if (!same && firstDiff < 0) {
+        firstDiff = static_cast<int32_t>(tab.size() < reading.size() ? tab.size() : reading.size());
+    }
+
+    /* ④ 状态可观测性：Tab 序上的控件必须都有可访问影子（否则焦点环无法核实） */
+    int32_t unobservable = 0;
+    for (size_t k = 0; k < tab.size(); ++k) {
+        uint32_t bits = 0u;
+        (void)XgA11y_AskState(tab[k], &bits);
+        if ((bits & XG_A11Y_STATE_INVALID) != 0u) {
+            ++unobservable;
+        }
+    }
+
+    /* ⑤ 焦点环：按 Tab 序逐个授予焦点 ⇒ 同时至多一个 + 旧焦点被撤销 */
+    int32_t grants = 0;
+    int32_t transfers = 0;
+    int32_t multiFocus = 0;
+    XgWidget previous = XG_HANDLE_NULL;
+    for (size_t i = 0; i < tab.size(); ++i) {
+        const XgStatus fst = cap.setFocus(tab[i], true);
+        if (fst != XG_OK) {
+            rep->Add("FOCUS_EQ_TAB", kDesc, Verdict::Fail,
+                     std::string("公共导出 XgWidget_SetFocus 不可用（授予焦点失败：") +
+                         XgStatus_Text(fst) + "）⇒ 不得判 PASS");
+            return;
+        }
+        ++grants;
+        if (previous != XG_HANDLE_NULL) {
+            uint32_t prevBits = 0u;
+            (void)XgA11y_AskState(previous, &prevBits);
+            if ((prevBits & XG_A11Y_STATE_FOCUSED) == 0u) {
+                ++transfers;
+            }
+        }
+        int32_t holders = 0;
+        for (size_t k = 0; k < tab.size(); ++k) {
+            uint32_t bits = 0u;
+            (void)XgA11y_AskState(tab[k], &bits);
+            if ((bits & XG_A11Y_STATE_FOCUSED) != 0u) {
+                ++holders;
+            }
+        }
+        if (holders > 1) {
+            ++multiFocus;
+        }
+        previous = tab[i];
+    }
+    const bool ringOk = (grants == static_cast<int32_t>(tab.size())) && (multiFocus == 0) &&
+                        (unobservable == 0) && (tab.empty() || transfers + 1 == grants);
+
+    const Verdict v = (same && ringOk) ? Verdict::Pass : Verdict::Fail;
+    std::string detail = "Tab 序 " + std::to_string(tab.size()) + " 项，朗读序 " +
+                         std::to_string(reading.size()) + " 项";
+    if (!same) {
+        detail += "，首个不一致位置 #" + std::to_string(firstDiff);
+    }
+    detail += "；焦点环：授予 " + std::to_string(grants) + " 次，旧焦点撤销 " +
+              std::to_string(transfers) + " 次，同时多焦点 " + std::to_string(multiFocus) +
+              " 次，状态不可观测 " + std::to_string(unobservable) + " 个";
+    rep->Add("FOCUS_EQ_TAB", kDesc, v, detail);
 }
 
 /// 对比度对的定义（前景/背景 + 阈值 + 说明）。
@@ -631,9 +803,10 @@ void CheckEngineStats(Report* rep) {
 
 /// 被检树的**注册次序**变体（不同变体暴露引擎的不同行为）。
 enum class RegOrder {
-    Natural,         ///< 父先注册，子按控件顺序注册（应用的最自然写法）
-    ReverseChildren, ///< 父先注册，子**逆序**注册（考察顺序是否与注册耦合）
-    ParentLast      ///< 子先注册，父**后**注册（父注册时子无处挂靠）
+    Natural,           ///< 父先注册，子按控件顺序注册（应用的最自然写法）
+    ReverseChildren,   ///< 父先注册，子**逆序**注册（考察顺序是否与注册耦合）
+    ParentLast,        ///< 子先注册，父**后**注册（父注册时子无处挂靠）
+    ParentLastReverse, ///< 子先注册且**逆序**注册，父**后**注册
 };
 
 /// 被检树的构造参数（供负例自检复用）。
@@ -641,6 +814,13 @@ struct TreeSpec {
     bool skipName = false;   ///< 故意不给某个控件命名
     bool badContrast = false;  ///< 故意用低对比度配色
     RegOrder order = RegOrder::Natural;  ///< 注册次序变体
+    /// 负例注入：把兄弟朗读序**显式覆盖**成"跟随注册顺序"（复现引擎缺陷 #3 的旧形态）。
+    ///
+    /// ⚠ 引擎缺陷 #3 已由 `221eede` 修复（朗读序改按**文档序**）⇒ "子逆序注册"
+    ///   这个**自然触发**已不再产生缺陷形态 ⇒ 旧负例恒 PASS（检查器少一颗牙）。
+    ///   这里用公共导出 `XgA11y_SetChildOrder` 把朗读序**覆盖**回注册顺序，
+    ///   制造**同一形态**的缺陷 ⇒ 对应判据必须判红。
+    bool readingFollowsRegistration = false;
 };
 
 /// 造一棵被检控件树（面板 + 标签 + 输入框 + 按钮 + 开关）。
@@ -698,6 +878,10 @@ XgStatus BuildTree(const TreeSpec& spec, XgWidget* root, XgTheme* theme) {
         kids.push_back(w);
     }
 
+    /* 子控件的**注册次序**（负例注入用：把朗读序覆盖回这个次序） */
+    std::vector<XgHandle> childRegOrder;
+    childRegOrder.reserve(4);
+
     /* 注册一个子控件（角色 + 名称 + 值）。 */
     auto registerChild = [&](size_t idx) -> XgStatus {
         const Item& item = kItems[idx];
@@ -705,6 +889,7 @@ XgStatus BuildTree(const TreeSpec& spec, XgWidget* root, XgTheme* theme) {
         if (rst != XG_OK) {
             return rst;
         }
+        childRegOrder.push_back(kids[idx]);
         const bool skipName = spec.skipName && (idx == 1);
         if (!skipName) {
             (void)XgA11y_SetName(kids[idx], item.name);
@@ -726,10 +911,15 @@ XgStatus BuildTree(const TreeSpec& spec, XgWidget* root, XgTheme* theme) {
     };
 
     const size_t count = kids.size();
-    if (spec.order == RegOrder::ParentLast) {
+    /* 两个正交开关：父控件是否**后**注册 / 子控件是否**逆序**注册。 */
+    const bool parentLast =
+        (spec.order == RegOrder::ParentLast || spec.order == RegOrder::ParentLastReverse);
+    const bool reverseChildren =
+        (spec.order == RegOrder::ReverseChildren || spec.order == RegOrder::ParentLastReverse);
+    if (parentLast) {
         /* 子先注册：此时父未注册 ⇒ 子无处挂靠（引擎须在父注册后补挂） */
         for (size_t i = 0; i < count; ++i) {
-            st = registerChild(i);
+            st = registerChild(reverseChildren ? (count - 1u - i) : i);
             if (st != XG_OK) {
                 return st;
             }
@@ -743,20 +933,23 @@ XgStatus BuildTree(const TreeSpec& spec, XgWidget* root, XgTheme* theme) {
         if (st != XG_OK) {
             return st;
         }
-        if (spec.order == RegOrder::ReverseChildren) {
-            for (size_t i = count; i > 0; --i) {
-                st = registerChild(i - 1);
-                if (st != XG_OK) {
-                    return st;
-                }
+        for (size_t i = 0; i < count; ++i) {
+            st = registerChild(reverseChildren ? (count - 1u - i) : i);
+            if (st != XG_OK) {
+                return st;
             }
-        } else {
-            for (size_t i = 0; i < count; ++i) {
-                st = registerChild(i);
-                if (st != XG_OK) {
-                    return st;
-                }
-            }
+        }
+    }
+
+    /* 负例注入：把兄弟朗读序**覆盖**成"跟随注册顺序"（复现引擎缺陷 #3 的旧形态）。
+     *
+     * ⚠ 必须在父控件注册**之后**做（朗读序覆盖表挂在父的可访问影子上）。
+     */
+    if (spec.readingFollowsRegistration && !childRegOrder.empty()) {
+        st = XgA11y_SetChildOrder(panel, childRegOrder.data(),
+                                  static_cast<int32_t>(childRegOrder.size()));
+        if (st != XG_OK) {
+            return st;
         }
     }
     return XG_OK;
@@ -783,7 +976,7 @@ XgStatus RunChecks(const TreeSpec& spec, Report* rep) {
     CheckTreeStructure(root, rep);
     CheckProjection(widgets, root, rep);
     CheckReadingOrder(widgets, root, rep);
-    CheckFocusOrder(rep);
+    CheckFocusOrder(root, rep, RealFocusCapability());
     CheckContrast(theme, rep);
     CheckEngineStats(rep);
     return XG_OK;
@@ -818,6 +1011,41 @@ XgStatus RunOrderProbes(Report* rep) {
     return XG_OK;
 }
 
+/// 负例探针：把朗读序**覆盖**成"跟随注册顺序"（复现引擎缺陷 #3 的旧形态）。
+///
+/// ⚠ **只在自检里用**（巡检绝不能注入缺陷，否则巡检必然假红）。
+/// ⚠ 这是"负例 3/4 换锚"（2026-10-22）：原锚（子逆序注册 / 父后注册的**自然
+///   触发**）随引擎缺陷 #3 的修复（`221eede`）而恒 PASS ⇒ 检查器少一颗牙。
+///   这里注入**同一形态**的缺陷（朗读序跟随注册顺序）⇒ 对应判据必须判红。
+///
+/// @param[out] rep 判据结果。
+/// @return XG_OK 成功；其它为引擎状态码。
+XgStatus RunNegativeProbes(Report* rep) {
+    /* 负例 3：子逆序注册 + 朗读序覆盖成注册顺序 ⇒ SIBLING_ORDER_INDEPENDENCE 必须 FAIL */
+    XgWidget rootA = XG_HANDLE_NULL;
+    XgTheme themeA = XG_HANDLE_NULL;
+    XgStatus st =
+        BuildTree(TreeSpec{false, false, RegOrder::ReverseChildren, true}, &rootA, &themeA);
+    if (st != XG_OK) {
+        return st;
+    }
+    std::vector<WidgetInfo> widgetsA;
+    (void)CollectTree(rootA, &widgetsA);
+    CheckSiblingOrderIndependence(widgetsA, rootA, rep);
+
+    /* 负例 4：父后注册（子逆序注册）+ 朗读序覆盖成注册顺序 ⇒ LATE_PARENT_REGISTRATION 必须 FAIL */
+    XgWidget rootB = XG_HANDLE_NULL;
+    XgTheme themeB = XG_HANDLE_NULL;
+    st = BuildTree(TreeSpec{false, false, RegOrder::ParentLastReverse, true}, &rootB, &themeB);
+    if (st != XG_OK) {
+        return st;
+    }
+    std::vector<WidgetInfo> widgetsB;
+    (void)CollectTree(rootB, &widgetsB);
+    CheckLateParentRegistration(widgetsB, rootB, rep);
+    return XG_OK;
+}
+
 /// 查判据结论。
 Verdict FindVerdict(const Report& rep, const char* id) {
     for (const Criterion& c : rep.items) {
@@ -826,6 +1054,21 @@ Verdict FindVerdict(const Report& rep, const char* id) {
         }
     }
     return Verdict::Unverified;
+}
+
+/// 查判据细节是否**点名**了指定文本（用于"必须指出缺的是哪个导出"这类断言）。
+///
+/// @param[in] rep    判据结果。
+/// @param[in] id     判据 id。
+/// @param[in] needle 要点名的文本。
+/// @return true 细节里含该文本。
+bool DetailMentions(const Report& rep, const char* id, const char* needle) {
+    for (const Criterion& c : rep.items) {
+        if (c.id == id) {
+            return c.detail.find(needle) != std::string::npos;
+        }
+    }
+    return false;
 }
 
 /* ── 报告输出 ─────────────────────────────────────────────────────────────── */
@@ -883,7 +1126,7 @@ int RunSelfTest() {
     }
     const char* const kGoodIds[] = {"ROLE_COVERAGE", "NAME_COVERAGE", "STATE_COVERAGE",
                                     "VALUE_COVERAGE", "TREE_STRUCTURE", "TREE_PROJECTION",
-                                    "READING_ORDER", "CONTRAST_WCAG_AA"};
+                                    "READING_ORDER", "FOCUS_EQ_TAB", "CONTRAST_WCAG_AA"};
     for (const char* id : kGoodIds) {
         ++checks;
         const Verdict v = FindVerdict(good, id);
@@ -912,30 +1155,90 @@ int RunSelfTest() {
         std::fprintf(stderr, "[a11y][selftest] 负例2（低对比度）未被查出\n");
     }
 
-    /* 负例 3：子逆序注册 ⇒ SIBLING_ORDER_INDEPENDENCE 必须 FAIL（顺序与注册耦合） */
+    /* 正例（顺序探针）：引擎缺陷 #3 已修 ⇒ **自然触发**（子逆序注册 / 父后注册）
+     * 下两条判据必须 PASS（守住"修复不回退"；负例侧靠注入制造缺陷形态）。 */
     Report probes;
     if (RunOrderProbes(&probes) != XG_OK) {
         std::fprintf(stderr, "[a11y][selftest] 顺序探针构造失败\n");
         return 2;
     }
     ++checks;
-    if (FindVerdict(probes, "SIBLING_ORDER_INDEPENDENCE") != Verdict::Fail) {
+    if (FindVerdict(probes, "SIBLING_ORDER_INDEPENDENCE") != Verdict::Pass) {
         ++failures;
-        std::fprintf(stderr, "[a11y][selftest] 负例3（注册逆序）未被查出\n");
+        std::fprintf(stderr,
+                     "[a11y][selftest] 正例（子逆序注册下朗读序仍等于控件子顺序）未 PASS\n");
+    }
+    ++checks;
+    if (FindVerdict(probes, "LATE_PARENT_REGISTRATION") != Verdict::Pass) {
+        ++failures;
+        std::fprintf(stderr,
+                     "[a11y][selftest] 正例（父后注册下朗读序仍等于控件子顺序）未 PASS\n");
     }
 
-    /* 负例 4：父后注册 ⇒ LATE_PARENT_REGISTRATION 必须 FAIL（兄弟顺序不可预测） */
+    /* 负例 3：朗读序**跟随注册顺序** ⇒ SIBLING_ORDER_INDEPENDENCE 必须 FAIL。
+     *
+     * ⚠ 换锚（2026-10-22）：原锚是"子逆序注册 ⇒ 必须 FAIL"，那是**引擎缺陷 #3
+     *   的自然触发**；该缺陷已由 `221eede` 修复（朗读序改按文档序）⇒ 原锚恒
+     *   PASS（自检长期红灯，且检查器少一颗牙）。现锚 = **同一缺陷形态**：
+     *   "朗读序跟随注册顺序" ⇒ 用公共导出 `XgA11y_SetChildOrder` 把兄弟朗读序
+     *   覆盖回注册顺序来制造该形态 ⇒ 判据必须判红。
+     */
+    Report negProbes;
+    if (RunNegativeProbes(&negProbes) != XG_OK) {
+        std::fprintf(stderr, "[a11y][selftest] 负例探针构造失败\n");
+        return 2;
+    }
     ++checks;
-    if (FindVerdict(probes, "LATE_PARENT_REGISTRATION") != Verdict::Fail) {
+    if (FindVerdict(negProbes, "SIBLING_ORDER_INDEPENDENCE") != Verdict::Fail) {
         ++failures;
-        std::fprintf(stderr, "[a11y][selftest] 负例4（父后注册）未被查出\n");
+        std::fprintf(stderr, "[a11y][selftest] 负例3（朗读序跟随注册顺序）未被查出\n");
     }
 
-    /* 负例 5：UNVERIFIED 不得被误判成 PASS（焦点序判据） */
+    /* 负例 4：父后注册（子逆序注册）+ 朗读序跟随注册顺序 ⇒ LATE_PARENT_REGISTRATION
+     * 必须 FAIL（换锚同上：锚点从"自然触发"移到"缺陷形态"）。 */
     ++checks;
-    if (FindVerdict(good, "FOCUS_EQ_TAB") != Verdict::Unverified) {
+    if (FindVerdict(negProbes, "LATE_PARENT_REGISTRATION") != Verdict::Fail) {
         ++failures;
-        std::fprintf(stderr, "[a11y][selftest] 负例5（焦点序判据）未被登记为 UNVERIFIED\n");
+        std::fprintf(stderr,
+                     "[a11y][selftest] 负例4（父后注册且朗读序跟随注册顺序）未被查出\n");
+    }
+
+    /* 负例 5：焦点序判据所需的**公共导出缺失 / 不可用** ⇒ **不得判 PASS**。
+     *
+     * ⚠ 改述（2026-10-22）：原断言是"FOCUS_EQ_TAB 必须保持 UNVERIFIED"，那与
+     *   "判据可评估"**互斥**（判据一旦真的求值就不该再是 UNVERIFIED）⇒ 原断言
+     *   已过期。改述为其**本来意图**：能力（公共导出）缺失时，检查器**不得**把
+     *   它当成通过（伪绿）——必须**判红**并**点名缺的是哪个导出**。
+     */
+    XgWidget focusRoot = XG_HANDLE_NULL;
+    XgTheme focusTheme = XG_HANDLE_NULL;
+    if (BuildTree(TreeSpec(), &focusRoot, &focusTheme) != XG_OK) {
+        std::fprintf(stderr, "[a11y][selftest] 负例5（导出缺失）构造失败\n");
+        return 2;
+    }
+    ++checks;  /* 5a：XgWidget_AskFocusOrder 导出缺失（桩 = 空指针） */
+    {
+        const FocusCapability missingAsk = {nullptr, &XgWidget_SetFocus};
+        Report degraded;
+        CheckFocusOrder(focusRoot, &degraded, missingAsk);
+        if (FindVerdict(degraded, "FOCUS_EQ_TAB") == Verdict::Pass ||
+            !DetailMentions(degraded, "FOCUS_EQ_TAB", "XgWidget_AskFocusOrder")) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[a11y][selftest] 负例5a（XgWidget_AskFocusOrder 缺失）未判红或未点名\n");
+        }
+    }
+    ++checks;  /* 5b：XgWidget_SetFocus 导出不可用（桩 = 返回 XG_UNSUPPORTED） */
+    {
+        const FocusCapability brokenSet = {&XgWidget_AskFocusOrder, &StubSetFocusUnavailable};
+        Report degraded;
+        CheckFocusOrder(focusRoot, &degraded, brokenSet);
+        if (FindVerdict(degraded, "FOCUS_EQ_TAB") == Verdict::Pass ||
+            !DetailMentions(degraded, "FOCUS_EQ_TAB", "XgWidget_SetFocus")) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[a11y][selftest] 负例5b（XgWidget_SetFocus 不可用）未判红或未点名\n");
+        }
     }
 
     std::fprintf(stdout, "[a11y][selftest] checks=%d failures=%d\n", checks, failures);
