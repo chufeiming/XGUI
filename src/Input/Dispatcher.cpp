@@ -714,12 +714,10 @@ XgStatus dispatchEvent(XgHandle target, XgEvent* ev, XgDispatchPhase phase) {
     t_dispatchDepth += 1;
     bool rejected = false;
     bool terminated = false;  /* ACCEPT/REJECT ⇒ 终止所有后续阶段 */
-
-    /* 手势认领优先：已认领的手势吞掉指针事件（不再送达目标，见 03 篇 §9.1） */
-    const bool swallowed = feedGesture(*ev);
+    bool swallowed = false;   /* 已被手势认领吞掉（不再送达任何节点） */
 
     /* 阶段 1：捕获（自根至叶） */
-    if (!swallowed && !terminated && (phase == XG_PHASE_CAPTURE || phase == XG_PHASE_COUNT)) {
+    if (!terminated && (phase == XG_PHASE_CAPTURE || phase == XG_PHASE_COUNT)) {
         for (int32_t i = 0; i < chainLen - 1; ++i) {
             const XgDispatchResult r = chain[i].fn(ev, chain[i].user);
             if (trace) {
@@ -737,14 +735,20 @@ XgStatus dispatchEvent(XgHandle target, XgEvent* ev, XgDispatchPhase phase) {
     }
 
     /* 阶段 2：目标（目标节点恰被访问一次） */
-    if (!swallowed && !terminated && (phase == XG_PHASE_TARGET || phase == XG_PHASE_COUNT)) {
-        const XgDispatchResult r = chain[chainLen - 1].fn(ev, chain[chainLen - 1].user);
-        if (trace) {
-            XgDiag_Emit(XG_DIAG_TRACE, XG_OK, "dispatch target", __FILE__, __LINE__);
-        }
-        if (r == XG_DISPATCH_ACCEPT || r == XG_DISPATCH_REJECT) {
-            terminated = true;
-            rejected = (r == XG_DISPATCH_REJECT);
+    if (!terminated && (phase == XG_PHASE_TARGET || phase == XG_PHASE_COUNT)) {
+        /* 手势认领优先于送达：已认领的手势吞掉该指针事件（见 03 篇 §9.1）。
+         * 识别器只在"事件确实要送达目标"时才被喂入——只跑捕获/冒泡阶段
+         * 不推进手势状态机。 */
+        swallowed = feedGesture(*ev);
+        if (!swallowed) {
+            const XgDispatchResult r = chain[chainLen - 1].fn(ev, chain[chainLen - 1].user);
+            if (trace) {
+                XgDiag_Emit(XG_DIAG_TRACE, XG_OK, "dispatch target", __FILE__, __LINE__);
+            }
+            if (r == XG_DISPATCH_ACCEPT || r == XG_DISPATCH_REJECT) {
+                terminated = true;
+                rejected = (r == XG_DISPATCH_REJECT);
+            }
         }
     }
 
