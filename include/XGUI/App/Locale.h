@@ -221,7 +221,10 @@ XgStatus XgLocale_AskCalendar(XgLocale locale, const char* language, const char*
  * @retval XG_BAD_PARAM    out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空。
  * @retval XG_NOT_FOUND    未知语言标签。
- * @note RTL 语言的插入符方向与逻辑方向相反，是编辑体验的关键细节。
+ * @note **光标前进方向 = 语言方向**（LTR ⇒ 0，RTL ⇒ 1）：RTL 语言的插入符随书写
+ *       方向反向移动，是编辑体验的关键细节。
+ *       ⚠ 本值**不是**"逻辑方向"，也不是"与逻辑方向相反"——后者按字面推导会恒等于
+ *       LTR（语言方向已含该信息），API 将失去意义。
  */
 XgStatus XgLocale_AskCaretPolicy(XgLocale locale, const char* language, int32_t* out);
 
@@ -272,10 +275,11 @@ XgStatus XgLocale_AskMissing(XgLocale locale, const char* key, bool* found);
  * @param[in]  cap      缓冲字节数。
  * @param[out] len      实际写入长度（不含结尾 NUL；可空）。
  * @return XgStatus 成功返回 XG_OK。
- * @retval XG_BAD_PARAM buf 为空或 cap 为 0。
+ * @retval XG_BAD_PARAM buf 与 cap 的组合非法（buf 为空但 cap 非 0，或 buf 非空但 cap 为 0）。
  * @retval XG_STALE_HANDLE 句柄悬空。
  * @retval XG_OVERFLOW  缓冲不足（此时 len 写入需求字节数）。
- * @note 两段式：传 cap=0 与 buf=NULL 可先查需求长度。
+ * @note 两段式：传 cap=0 且 buf=NULL 是**合法**的查询调用（此时 len 写入需求长度，
+ *       返回 XG_OK）；除此之外 buf/cap 的其它非法组合返回 XG_BAD_PARAM。
  */
 XgStatus XgLocale_FormatNumber(XgLocale locale, double value, const char* style,
                                 char* buf, int32_t cap, int32_t* len);
@@ -289,7 +293,7 @@ XgStatus XgLocale_FormatNumber(XgLocale locale, double value, const char* style,
  * @param[in]  cap      缓冲字节数。
  * @param[out] len      实际写入长度（可空）。
  * @return XgStatus 成功返回 XG_OK。
- * @retval XG_BAD_PARAM buf 为空或 cap 为 0。
+ * @retval XG_BAD_PARAM buf 与 cap 的组合非法（buf 为空但 cap 非 0，或 buf 非空但 cap 为 0）。
  * @retval XG_STALE_HANDLE 句柄悬空。
  * @retval XG_OVERFLOW  缓冲不足（此时 len 写入需求字节数）。
  */

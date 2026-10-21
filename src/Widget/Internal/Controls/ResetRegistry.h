@@ -23,12 +23,15 @@
  *  导出:   XgITree_ResetRegistry、XgITable_ResetRegistry、XgIList_ResetRegistry、
  *          XgICombo_ResetRegistry、XgIStatusBar_ResetRegistry、
  *          XgIProgress_ResetRegistry、XgISeparator_ResetRegistry、
+ *          XgIButton/XgILabel/XgITextLine/XgIEdit/XgIToggle/XgISlider/
+ *          XgIImage/XgIPanel/XgIScroll/XgIDataView_ResetRegistry、
  *          XgIWidget_ResetControlRegistries
  *  不变量: 清扫后各控件的注册表为空；既有控件句柄一律失效
  *  线程:   ctx-confined（无控件在用时调用）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（E2 集成：清偿 ASan 抓到的控件注册表泄漏）
+ *      2026-10-21  rev2  补 10 个基础控件的清扫钩子（E3 批次）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_RESETREGISTRY_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_RESETREGISTRY_H
@@ -47,6 +50,18 @@ XgStatus XgICombo_ResetRegistry(void);
 XgStatus XgIStatusBar_ResetRegistry(void);
 XgStatus XgIProgress_ResetRegistry(void);
 XgStatus XgISeparator_ResetRegistry(void);
+
+/* ── 10 个基础控件（E3 批次） ── */
+XgStatus XgIButton_ResetRegistry(void);
+XgStatus XgILabel_ResetRegistry(void);
+XgStatus XgITextLine_ResetRegistry(void);
+XgStatus XgIEdit_ResetRegistry(void);
+XgStatus XgIToggle_ResetRegistry(void);
+XgStatus XgISlider_ResetRegistry(void);
+XgStatus XgIImage_ResetRegistry(void);
+XgStatus XgIPanel_ResetRegistry(void);
+XgStatus XgIScroll_ResetRegistry(void);
+XgStatus XgIDataView_ResetRegistry(void);
 
 /**
  * @brief 清扫**全部**行为型控件的注册表（退出时调用）。[INTERNAL]

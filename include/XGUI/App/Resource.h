@@ -69,7 +69,7 @@ typedef enum XgResourceKind {
  * @param[out] out     新建的资源包句柄（失败时不写）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM out 为空或 path 为空。
- * @retval XG_IO_OPEN_FAILED  打开失败（路径非法/权限不足）。
+ * @retval XG_APP_IO_OPEN_FAILED 打开失败（路径非法/权限不足/格式损坏）。
  * @retval XG_OVERFLOW        超出限额（12 篇 §2）。
  * @note 打开**不挂载**；挂载用 `XgResource_Mount`。
  */
@@ -122,10 +122,11 @@ const void* XgResource_Find(const char* path, XgResourceKind* kind);
  * @param[in]  cap  缓冲字节数。
  * @param[out] len  实际长度（不含结尾 NUL；可空）。
  * @return XgStatus 成功返回 XG_OK。
- * @retval XG_BAD_PARAM buf 为空或 cap 为 0。
+ * @retval XG_BAD_PARAM buf 与 cap 的组合非法（buf 为空但 cap 非 0，或 buf 非空但 cap 为 0）。
  * @retval XG_NOT_FOUND 资源不存在。
  * @retval XG_OVERFLOW  缓冲不足（此时 len 写入需求字节数）。
- * @note 两段式：传 cap=0 与 buf=NULL 可先查需求长度。
+ * @note 两段式：传 cap=0 且 buf=NULL 是**合法**的查询调用（此时 len 写入需求字节数，
+ *       返回 XG_OK）；除此之外 buf/cap 的其它非法组合返回 XG_BAD_PARAM。
  */
 XgStatus XgResource_ReadBytes(const char* path, void* buf, int32_t cap, int32_t* len);
 

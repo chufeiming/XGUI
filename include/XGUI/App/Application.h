@@ -103,7 +103,9 @@ XgStatus XgApplication_AskConfig(XgApplication app, XgAppConfig* out);
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM    config 为空或 structSize 不匹配。
  * @retval XG_STALE_HANDLE 句柄悬空。
- * @note 仅**可在应用启动前**调用；运行期修改应用名等字段无效果。
+ * @retval XG_READONLY 应用已启动，配置已冻结（运行期修改被**拒绝**，而非"无效果"）。
+ * @note 仅**可在应用启动前**调用；运行期调用返回 XG_READONLY，
+ *       **不返回 XG_OK**（返回成功却不做任何事就是伪成功）。
  */
 XgStatus XgApplication_SetConfig(XgApplication app, const XgAppConfig* config);
 

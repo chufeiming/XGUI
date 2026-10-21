@@ -24,6 +24,16 @@
  *============================================================================*/
 #include "Widget/Internal/Controls/ResetRegistry.h"
 
+#include "Widget/Internal/Controls/Basic/ButtonImpl.h"
+#include "Widget/Internal/Controls/Basic/DataViewImpl.h"
+#include "Widget/Internal/Controls/Basic/EditImpl.h"
+#include "Widget/Internal/Controls/Basic/ImageImpl.h"
+#include "Widget/Internal/Controls/Basic/LabelImpl.h"
+#include "Widget/Internal/Controls/Basic/PanelImpl.h"
+#include "Widget/Internal/Controls/Basic/ScrollImpl.h"
+#include "Widget/Internal/Controls/Basic/SliderImpl.h"
+#include "Widget/Internal/Controls/Basic/TextLineImpl.h"
+#include "Widget/Internal/Controls/Basic/ToggleImpl.h"
 #include "Widget/Internal/Controls/Chrome/SplitterImpl.h"
 #include "Widget/Internal/Controls/Chrome/TabsImpl.h"
 #include "Widget/Internal/Controls/Chrome/ToolbarImpl.h"
@@ -49,5 +59,16 @@ XgStatus XgIWidget_ResetControlRegistries(void) {
     (void)XgIStatusBar_ResetRegistry();
     (void)XgIProgress_ResetRegistry();
     (void)XgISeparator_ResetRegistry();
+    /* ── 10 个基础控件（E3 批次落地） ── */
+    (void)XgIButton_ResetRegistry();
+    (void)XgILabel_ResetRegistry();
+    (void)XgITextLine_ResetRegistry();
+    (void)XgIEdit_ResetRegistry();
+    (void)XgIToggle_ResetRegistry();
+    (void)XgISlider_ResetRegistry();
+    (void)XgIImage_ResetRegistry();
+    (void)XgIPanel_ResetRegistry();
+    (void)XgIScroll_ResetRegistry();
+    (void)XgIDataView_ResetRegistry();
     return XG_OK;
 }
