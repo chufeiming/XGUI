@@ -472,6 +472,54 @@ if os.name != "nt":
                   mut_bench_slow, "core_status_lookup", setup_bench_clean))
 
 
+def _load_benchgate(root: str):
+    """从指定副本目录加载 benchgate 模块（避免与宿主仓库的模块缓存串味）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "benchgate_under_test", os.path.join(tools_dir, "benchgate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    # ⚠ 必须先登记进 sys.modules：@dataclass 解析注解时要回查
+    #   sys.modules[cls.__module__].__dict__，没登记就是 NoneType 异常。
+    sys.modules[spec.name] = mod
+    sys.path.insert(0, tools_dir)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        try:
+            sys.path.remove(tools_dir)
+        except ValueError:
+            pass
+    return mod
+
+
+def reg_benchgate_ab_verdict(root: str) -> tuple[bool, str]:
+    """G6 **A/B 口径判据**的单元级断言（端到端负例只覆盖降级口径）。
+
+    三条都必须成立：
+      ① 真回退（12 轮里 9 轮回退超阈）⇒ **必须判红**；
+      ② 单轮离群（1 轮 0.60，其余 1.00）⇒ **不得判红**；
+      ③ 大噪声（比值在 0.70~1.30 乱跳）⇒ **不得判红**。
+    """
+    bg = _load_benchgate(root)
+
+    def verdict(seq):
+        base = [100.0] * len(seq)
+        cur = [100.0 * r for r in seq]
+        return bg.judge_ab_suite("t", base, cur, [1.0] * len(seq), [1.0] * len(seq))
+
+    v_real = verdict([0.82] * 9 + [0.95, 0.97, 0.99])
+    v_outlier = verdict([0.60] + [1.00] * 11)
+    v_noisy = verdict([0.70, 1.30, 0.72, 1.28, 0.75, 1.25,
+                       0.80, 1.20, 0.85, 1.15, 0.90, 1.10])
+    ok = (v_real.status == "REGRESSION"
+          and v_outlier.status != "REGRESSION"
+          and v_noisy.status != "REGRESSION")
+    return ok, ("A/B 判据：真回退→%s（期望 REGRESSION）/ 单轮离群→%s（期望非红）"
+                "/ 大噪声→%s（期望非红）"
+                % (v_real.status, v_outlier.status, v_noisy.status))
+
+
 # ── 回归断言（正向：锁死"已经修好的事实"） ────────────────────────────────
 #  与上面的"造违规"是两回事：
 #    · 造违规  = 证明门禁**能报红**（门禁不是空壳）；
@@ -579,6 +627,7 @@ REGRESSIONS = [
     ("回归/L5导出数=47", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
     ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
+    ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
 ]
 
 
@@ -642,12 +691,14 @@ def main() -> int:
         desc = mut(case_dir)
         rc, out = run(script, case_dir, *script_args)
         not_red = (rc == 0) and ("REGRESSION" not in out)
+        skipped = "[skip]" in out
         hit = expect in out
-        ok = not_red and hit
+        ok = not_red and skipped and hit
         results.append((name, ok, f"违规=[{desc}] rc={rc} 未判红={not_red} "
-                                 f"命中「{expect}」={hit}"))
+                                 f"如实跳过={skipped} 命中「{expect}」={hit}"))
         print(f"  [{'OK ' if ok else 'BAD'}] {name}: {desc} → rc={rc} "
               f"{'未判红' if not_red else '误判红'} "
+              f"{'如实跳过' if skipped else '未跳过'} "
               f"{'命中' if hit else '未命中'}关键词「{expect}」")
 
     # ── 回归断言：锁死"已经修好的事实"（不是造违规，是防回退） ─────────────

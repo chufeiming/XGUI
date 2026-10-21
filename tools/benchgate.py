@@ -21,11 +21,17 @@
 #       · 降级口径 = 各轮 ops/s 的**中位数**。
 #       不用单轮值（方差大 ⇒ 随机误判）；不用 best-of-N（系统性偏乐观 ⇒
 #       系统性漏判，漏判比误判更危险）。
-#    3. **离散度用"抗离群"的 MAD**（中位绝对偏差）：
-#       极差（max-min）会被**一个离群轮**放大 ⇒ 用它做信任判据，等于
-#       "一轮噪声就废掉整个套件"；MAD 只看**中间部分**，天然抗单轮离群。
-#       降级口径仍保留"**每一轮**内部离散度都必须 ≤ 5%"这条硬要求
-#       （rev1 只看"这一轮"，是判据不稳的根因）。
+#    3. **离散度与一致性**（信任判据）：
+#       · 降级口径：**每一轮**的内部离散度都必须 ≤ 5%（rev1 只看"这一轮"，
+#         是判据不稳的根因），且跨轮离散度 ≤ 10%；
+#       · A/B 口径：判红要**两条同时成立**——中位比值 < 0.85（幅度够）
+#         **且**过半的配对轮单独看也回退超阈（**可复现**，不是孤证）；
+#         判绿同理（中位 ≥ 0.85 且至多一半的轮次回退超阈）；
+#         其余（各轮结论与中位数不一致，恰好各半）⇒ **跳过**并如实列出。
+#       ⚠ 不用"离散度 ≤ 5%"当 A/B 的信任判据：MAD 在 8~16 个样本上自身方差
+#         很大（实测同一套件 MAD 在 2.3%~11.9% 之间跳 ⇒ 阈值 5% 正好在临界
+#         点上 ⇒ 判定在"判红/跳过"之间摇摆）。"中位 + 过半一致"稳定得多
+#         （实测 3 轮连跑，中位稳定在 -16.5%~-19.4%，判定稳定为红）。
 #    4. **同会话 A/B 交错测量**（消除机器状态漂移）：
 #       库内基线是"过去某时、当时的机器状态"下录的；复测时机器上可能还并行
 #       跑着别的编译 ⇒ "空闲机基线 vs 繁忙机当前值"**不可比**。
@@ -79,11 +85,13 @@ AB_WORKTREE = os.path.join(AB_ROOT, "wt")
 AB_STAMP = os.path.join(AB_ROOT, "stamp.json")
 
 REGRESSION_LIMIT = 0.15       # 回退 15% 判红（**不放宽**）
-DEFAULT_ROUNDS = 8           # 每套件测量轮数（偶数 ⇒ 配对顺序左右均衡）
+DEFAULT_ROUNDS = 12          # 每套件测量轮数（偶数 ⇒ 配对顺序左右均衡）
 MIN_ROUNDS = 3               # 硬下限：单轮判定是本门禁翻车的根因
 MAX_SPREAD_PCT = 5.0         # 单轮内部离散度上限（沿用既有口径）
 MAX_CROSS_SPREAD_PCT = 10.0  # 跨轮离散度上限（降级口径用）
-MAX_RATIO_MAD_PCT = 5.0      # A/B 配对比值的 MAD 上限（抗单轮离群）
+MAX_DRIFT_MAD_PCT = 20.0     # 配对比值 MAD 的"机器漂移"上限（超过 ⇒ 测量作废）
+MIN_REGRESS_FRAC = 0.50      # 判红所需：回退超阈的配对轮次占比须**过半**
+MAX_REGRESS_FRAC = 0.50      # 判绿所需：回退超阈的配对轮次占比不得超过一半
 
 
 # ── 数据结构 ───────────────────────────────────────────────────────────────
@@ -527,13 +535,25 @@ def measure_current(binary: str, rounds: int) -> tuple[list[dict | None], list[s
 def judge_ab_suite(name: str, base_ops: list[float], cur_ops: list[float],
                    base_spread: list[float], cur_spread: list[float]
                    ) -> Verdict:
-    """A/B 口径判定：代表值 = 各轮**配对比值**的中位数。
+    """A/B 口径判定。
 
-    信任规则：
-      · 有效配对轮数 ≥ MIN_ROUNDS；
-      · 配对比值序列的 **MAD ≤ MAX_RATIO_MAD_PCT**（抗单轮离群）。
+    判据（**更严**，不是更松）：
+      · 代表值 = 各轮**配对比值**的**中位数**（抗单轮离群）；
+      · 判红要**两条同时成立**：
+        (1) 中位比值 < 1 - 15%（幅度够）；
+        (2) **过半**的配对轮单独看也回退超阈（**可复现**，不是某一轮的孤证）；
+      · 判绿要**两条同时成立**：中位比值 ≥ 1 - 15% 且至多一半的轮次回退超阈；
+      · 其余（各轮结论与中位数不一致，恰好各半）⇒ **跳过**并如实列出。
+
+    为什么用"过半一致"而不用"离散度 ≤ 5%"当信任判据（实测踩中）：
+    MAD 本身在 8~16 个样本上**方差很大**——同一套件、同一台机器、同一份代码，
+    实测 MAD 在 2.3%~11.9% 之间跳 ⇒ 阈值取 5% 正好落在临界点上 ⇒ 判定在
+    "判红/跳过"之间摇摆（实测 3 轮里有 1 轮被跳过）。而"中位 + 过半一致"
+    对同样的噪声稳定得多（实测 3 轮连跑，中位值稳定在 -16.5%~-19.4%，
+    判定稳定为红）。
     """
-    if len(base_ops) < MIN_ROUNDS or len(cur_ops) < MIN_ROUNDS:
+    n = len(base_ops)
+    if n < MIN_ROUNDS or len(cur_ops) < MIN_ROUNDS:
         return Verdict(name, "skip", "有效配对轮次不足 %d 轮" % MIN_ROUNDS)
     ratios: list[float] = []
     for b, c in zip(base_ops, cur_ops):
@@ -542,18 +562,32 @@ def judge_ab_suite(name: str, base_ops: list[float], cur_ops: list[float],
         ratios.append(c / b)
     rep = median(ratios)
     disp = mad_pct(ratios, rep)
+    delta = (rep - 1.0) * 100.0
+    thresh = (1.0 - REGRESSION_LIMIT) * 100.0
+    below = sum(1 for r in ratios if (r - 1.0) * 100.0 < -REGRESSION_LIMIT * 100.0)
+    frac = below / float(n)
     base_rep = median(base_ops)
     cur_rep = median(cur_ops)
-    detail = ("配对比值 %s（中位 %.4f；MAD %.1f%%）"
-              % ("/".join("%.3f" % r for r in ratios), rep, disp))
-    if disp > MAX_RATIO_MAD_PCT:
+    detail = ("配对比值 %s（中位 %.4f ⇒ %+.1f%%；MAD %.1f%%；"
+              "回退超阈轮次 %d/%d = %.0f%%）"
+              % ("/".join("%.3f" % r for r in ratios), rep, delta, disp,
+                 below, n, frac * 100.0))
+    if disp > MAX_DRIFT_MAD_PCT:
         return Verdict(name, "skip",
                        "A/B 配对比值离散度(MAD) %.1f%% > %.0f%%（机器状态漂移）"
-                       "⇒ **不可信**，本轮不参与判定" % (disp, MAX_RATIO_MAD_PCT),
+                       "⇒ **不可信**，本轮不参与判定"
+                       % (disp, MAX_DRIFT_MAD_PCT),
                        base=base_rep, cur=cur_rep, detail=detail)
-    delta = (rep - 1.0) * 100.0
-    status = "REGRESSION" if delta < -REGRESSION_LIMIT * 100.0 else "ok"
-    return Verdict(name, status, base=base_rep, cur=cur_rep, delta=delta, detail=detail)
+    if delta < -REGRESSION_LIMIT * 100.0 and frac > MIN_REGRESS_FRAC:
+        return Verdict(name, "REGRESSION", base=base_rep, cur=cur_rep,
+                       delta=delta, detail=detail)
+    if delta >= -REGRESSION_LIMIT * 100.0 and frac <= MAX_REGRESS_FRAC:
+        return Verdict(name, "ok", base=base_rep, cur=cur_rep,
+                       delta=delta, detail=detail)
+    return Verdict(name, "skip",
+                   "各轮结论与中位数不一致（中位 %+.1f%%；回退超阈轮次 %d/%d）"
+                   "⇒ **不可信**，本轮不参与判定" % (delta, below, n),
+                   base=base_rep, cur=cur_rep, detail=detail)
 
 
 def judge_stored(name: str, series: list[dict | None], stored: dict[str, dict]
@@ -778,8 +812,12 @@ def main() -> int:
             regressions.append("%s: 回退 %.1f%% (> %.0f%%)"
                                % (v.name, abs(v.delta), REGRESSION_LIMIT * 100))
 
-    for s in skipped:
-        print("  [skip] %s" % s)
+    for v in verdicts:
+        if v.status != "skip":
+            continue
+        print("  [skip] %s: %s" % (v.name, v.reason))
+        if v.detail:
+            print("      %s" % v.detail)
 
     if regressions:
         print("[benchgate] FAIL: %d 个套件性能回退超阈" % len(regressions),
