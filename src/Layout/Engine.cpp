@@ -410,16 +410,37 @@ float knownSizeOf(const LayoutRegistry& reg, XgHandle widget, int32_t axisIndex)
     return (axisIndex == 0) ? node.bounds.size.width : node.bounds.size.height;
 }
 
-/// 取 Flex 子项属性（未登记 ⇒ 默认：grow=0 / shrink=1 / basis=0）。
-XgFlexItem flexItemOf(const LayoutRegistry& reg, const LayoutObject& obj,
-                       XgHandle child) {
+/// Flex 子项属性表（**索引化**：子控件句柄 → 子项属性）。
+///
+/// ⚠ **为什么要索引化**：子项属性原先靠"线性扫描 `obj.children`"查 ⇒ N 个子项
+///   就是 N² 次比较（深度 10000 的链式用例实测 698 ms 的主因）⇒ 一次建表、
+///   之后 O(1) 查。建表保持"**首个匹配胜出**"的口径（与线性扫描同语义）。
+using FlexItemMap = std::unordered_map<XgHandle, XgFlexItem>;
+
+/// 建 Flex 子项属性表（未登记的子项不在表里 ⇒ 查时用默认值）。
+///
+/// @param[in] obj 布局对象。
+/// @return 子控件 → 子项属性。
+FlexItemMap buildFlexItemMap(const LayoutObject& obj) {
+    FlexItemMap map;
+    map.reserve(obj.children.size() * 2u + 8u);
     for (const ChildEntry& entry : obj.children) {
-        if (entry.child == child) {
-            return entry.flex;
-        }
+        map.emplace(entry.child, entry.flex);  /* 首个匹配胜出 */
+    }
+    return map;
+}
+
+/// 取 Flex 子项属性（未登记 ⇒ 默认：grow=0 / shrink=1 / basis=0）。
+///
+/// @param[in] map   子项属性表。
+/// @param[in] child 子控件句柄。
+/// @return 子项属性。
+XgFlexItem flexItemOf(const FlexItemMap& map, XgHandle child) {
+    const auto it = map.find(child);
+    if (it != map.end()) {
+        return it->second;
     }
     XgFlexItem fresh = {0.0f, 1.0f, 0.0f, 0, XG_FLEX_ALIGN_AUTO};
-    (void)reg;
     return fresh;
 }
 
@@ -447,13 +468,14 @@ void collectOrderedChildren(const LayoutRegistry& reg, const LayoutObject& obj,
         out = kids;
         return;
     }
+    const FlexItemMap items = buildFlexItemMap(obj);
     std::vector<FlexOrderEntry> ordered;
     ordered.reserve(kids.size());
     int32_t seq = 0;
     for (XgHandle child : kids) {
         FlexOrderEntry entry;
         entry.child = child;
-        entry.order = flexItemOf(reg, obj, child).order;
+        entry.order = flexItemOf(items, child).order;
         entry.seq = seq;
         seq += 1;
         ordered.push_back(entry);
@@ -477,8 +499,8 @@ bool flexIsReversed(const LayoutObject& obj) {
 }
 
 /// 交叉轴对齐（返回 0=起始 1=居中 2=终止 3=拉伸）。
-int32_t flexAlignOf(const LayoutRegistry& reg, const LayoutObject& obj, XgHandle child) {
-    const XgFlexItem item = flexItemOf(reg, obj, child);
+int32_t flexAlignOf(const FlexItemMap& items, const LayoutObject& obj, XgHandle child) {
+    const XgFlexItem item = flexItemOf(items, child);
     if (item.alignSelf != XG_FLEX_ALIGN_AUTO) {
         switch (item.alignSelf) {
             case XG_FLEX_ALIGN_START:
@@ -537,6 +559,7 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
     }
 
     /* 主轴基准尺寸与权重。 */
+    const FlexItemMap items = buildFlexItemMap(obj);
     std::vector<float> sizes(count, 0.0f);
     std::vector<float> growW(count, 0.0f);
     std::vector<float> shrinkW(count, 0.0f);
@@ -544,7 +567,7 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
     float growSum = 0.0f;
     float shrinkSum = 0.0f;
     for (size_t i = 0u; i < count; ++i) {
-        XgFlexItem item = flexItemOf(reg, obj, seq[i]);
+        XgFlexItem item = flexItemOf(items, seq[i]);
         float base = item.basis;
         if (base <= 0.0f) {
             base = knownSizeOf(reg, seq[i], main);
@@ -633,7 +656,7 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
     for (size_t i = 0u; i < count; ++i) {
         const float mainExtent = sizes[i];
         const float childCross = knownSizeOf(reg, seq[i], cross);
-        const int32_t align = flexAlignOf(reg, obj, seq[i]);
+        const int32_t align = flexAlignOf(items, obj, seq[i]);
         float childCrossStart = crossStart;
         float childCrossExtent = childCross;
         if (align == kStackAlignStretch) {
@@ -908,6 +931,7 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
     }
 
     if (isFlexKind(obj->kind)) {
+        const FlexItemMap items = buildFlexItemMap(*obj);
         const int32_t main = flexMainAxis(*obj);
         const float availMain = (main == 0) ? availWidth : availHeight;
         const float availCross = (main == 0) ? availHeight : availWidth;
@@ -916,7 +940,7 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
         float growSum = 0.0f;
         float shrinkSum = 0.0f;
         for (XgHandle child : kids) {
-            const XgFlexItem item = flexItemOf(reg, *obj, child);
+            const XgFlexItem item = flexItemOf(items, child);
             auto it = childResults.find(child);
             const XgMeasureResult cr = (it != childResults.end())
                                            ? it->second
@@ -946,7 +970,7 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
             const float need = mainTotal - availMain;
             float removed = 0.0f;
             for (XgHandle child : kids) {
-                const XgFlexItem item = flexItemOf(reg, *obj, child);
+                const XgFlexItem item = flexItemOf(items, child);
                 auto it = childResults.find(child);
                 const XgMeasureResult cr = (it != childResults.end())
                                                ? it->second
@@ -1144,37 +1168,49 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
         sn.prefV = kidRects[i].origin.y;
         solveNodes.push_back(sn);
     }
+    /* ── 句柄 → 节点下标（**索引化**） ──────────────────────────────────────
+     * ⚠ **为什么必须索引化**：约束目标是否"已在子图里"若用线性扫描判定，
+     *   复杂度是 O(约束数 × 节点数) ⇒ 深链式约束图（深度 10000 ⇒ 9999 条约束
+     *   × 10001 个节点）退化成 O(n²)：实测 1 739 930 µs，是深度 1000 的 92×。
+     *   改成哈希索引后是 O(节点数 + 约束数) ⇒ 期望线性。
+     * ⚠ **语义等价**：线性扫描取的是**首个**匹配项 ⇒ 这里用 `emplace`
+     *   （后插入的同键项不覆盖）保持"首个胜出"的口径，求解结果逐位不变。 */
+    std::unordered_map<XgHandle, int32_t> nodeIndex;
+    nodeIndex.reserve(solveNodes.size() * 2u + 8u);
+    for (size_t i = 0u; i < solveNodes.size(); ++i) {
+        nodeIndex.emplace(solveNodes[i].widget, static_cast<int32_t>(i));
+    }
     for (const XgConstraint& c : node.constraints) {
         if (XgHandle_IsNull(c.to)) {
             continue;
         }
-        bool known = false;
-        for (const SolveNode& sn : solveNodes) {
-            if (sn.widget == c.to) {
-                known = true;
-                break;
-            }
+        if (nodeIndex.find(c.to) != nodeIndex.end()) {
+            continue;  /* 已在子图里 */
         }
-        if (!known) {
-            SolveNode sn;
-            sn.widget = c.to;
-            solveNodes.push_back(sn);
-        }
+        SolveNode sn;
+        sn.widget = c.to;
+        nodeIndex.emplace(c.to, static_cast<int32_t>(solveNodes.size()));
+        solveNodes.push_back(sn);
     }
     const XgStatus solveStatus = solveConstraintGraph(node.constraints, solveNodes, solved);
     if (solveStatus != XG_OK) {
         return solveStatus;
     }
-    /* 显式约束优先于管理器的预设摆放。 */
+    /* 显式约束优先于管理器的预设摆放。
+     * ⚠ **索引化**（同上的理由）：子项 → 求解结果位置若线性扫描，是 O(子项数 ×
+     *   求解节点数) ⇒ 同样退化到 O(n²)。这里用哈希索引取"首个匹配"，语义不变。 */
+    std::unordered_map<XgHandle, size_t> solvedIndex;
+    solvedIndex.reserve(solved.widgets.size() * 2u + 8u);
+    for (size_t k = 0u; k < solved.widgets.size(); ++k) {
+        solvedIndex.emplace(solved.widgets[k], k);  /* 首个胜出（与线性扫描同口径） */
+    }
     for (size_t i = 0u; i < kids.size(); ++i) {
-        for (size_t k = 0u; k < solved.widgets.size(); ++k) {
-            if (solved.widgets[k] != kids[i]) {
-                continue;
-            }
-            kidRects[i].origin.x = solved.posH[k];
-            kidRects[i].origin.y = solved.posV[k];
-            break;
+        const auto it = solvedIndex.find(kids[i]);
+        if (it == solvedIndex.end()) {
+            continue;
         }
+        kidRects[i].origin.x = solved.posH[it->second];
+        kidRects[i].origin.y = solved.posV[it->second];
     }
     return XG_OK;
 }
