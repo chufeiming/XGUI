@@ -33,6 +33,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
+ *      2026-10-21  rev3  追加 XG_STYLE_PROP_ROW_HEIGHT_PX（**像素**行高），
+ *                       属性总数 19 ⇒ 20。
+ *                       ⚠ 与 XG_STYLE_PROP_LINE_HEIGHT（**倍数**语义）**并存**：
+ *                       改既有属性的语义即 ABI 破坏 ⇒ 只能另加一个。
+ *                       ⚠ 追加前先确认了属性表的写入侧（**逐字段写**，不做整结构体
+ *                       赋值）与读取侧（**版本守卫 + 元素上界**）⇒ 步长变化不会
+ *                       越界写 / 越界读。
  *============================================================================*/
 #ifndef XGUI_WIDGET_STYLE_H
 #define XGUI_WIDGET_STYLE_H
@@ -76,7 +83,8 @@ typedef enum XgStylePropId {
     XG_STYLE_PROP_OPACITY         = 16, ///< 不可继承
     XG_STYLE_PROP_TRANSFORM       = 17, ///< 不可继承
     XG_STYLE_PROP_CARET_COLOR     = 18, ///< 可继承
-    XG_STYLE_PROP_COUNT           = 19  ///< 属性总数（**不是**合法属性 id）
+    XG_STYLE_PROP_ROW_HEIGHT_PX   = 19, ///< 行高（**像素**；与 LINE_HEIGHT 的**倍数**语义并存）
+    XG_STYLE_PROP_COUNT           = 20  ///< 属性总数（**不是**合法属性 id）
 } XgStylePropId;
 
 /// 样式值类型（tagged union 的判别值）[STABLE]
