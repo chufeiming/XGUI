@@ -377,6 +377,26 @@ XgStatus XgWidget_QueueRepaint(XgWidget w);
 XgStatus XgWidget_SetPaintHandler(XgWidget w, XgWidgetPaintFn fn, void* user);
 
 /**
+ * @brief 把控件树画进一个**绘制命令接收器**。[STABLE]
+ * @param[in] root     控件树的根（子树自它向下遍历）。
+ * @param[in] cmdSink  绘制命令接收器（**不透明**；与 `XgPaintCtx.cmdSink` 同一约定，
+ *                     由 L4 的 `XgPaintSink*` 传入）。
+ * @param[in] viewport 视口矩形（设备空间；可空 ⇒ 用根控件自身几何）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    root 无效或 cmdSink 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **这是"控件树 → 像素"的唯一公共入口**：26 篇 §1 要求"界面进黄金快照"，
+ *       而此前该能力只存在于层内（`src/Widget/Internal/WidgetCore.h`）⇒ 示例层
+ *       无法产出像素级快照（E5 批次的 6 项验收因此只能"部分通过"）。
+ *       ⇒ 本导出把该能力提到公共面，且**不新增任何类型**（沿用 `cmdSink` 的
+ *       不透明约定，避免 L7 公共面依赖 L4 的具体类型）。
+ * @warning 绘制期**禁止修改控件状态**（回调内修改返回 `XG_WIDGET_STATE_MUTATED`）。
+ * @see XgWidget_SetPaintHandler()
+ */
+XgStatus XgWidget_PaintTree(XgWidget root, void* cmdSink, const XgRectI* viewport);
+
+/**
  * @brief 注册控件的钩子表（子类化扩展点 E4）。[STABLE]
  * @param[in] w     控件句柄。
  * @param[in] hooks 钩子表（可空 ⇒ 清除全部钩子）。
