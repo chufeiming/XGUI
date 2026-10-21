@@ -38,6 +38,8 @@
 
 #include <string.h>
 
+#include <thread>
+
 #include "Widget/Internal/WidgetCore.h"
 
 #include "XGUI/Core/Mem.h"
@@ -461,8 +463,50 @@ XG_TEST(FocusRing, SetFocusInsidePaintCallbackIsRejected) {
     destroyTree(tree);
 }
 
-/* ── 控件树 → 像素：公共入口与层内入口逐条相同 ─────────────────────────── */
+/* ── 线程亲和 ────────────────────────────────────────────────────────────── */
 
+XG_TEST(FocusRing, CrossThreadAccessIsRejected) {
+    Tree tree;
+    CHECK_EQ(buildTree(false, &tree), static_cast<long long>(XG_OK));
+
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(65536u, &arena), static_cast<long long>(XG_OK));
+    XgPaintSink* sink = nullptr;
+    CHECK_EQ(XgPaintSink_Create(arena, &sink), static_cast<long long>(XG_OK));
+    const XgRectI viewport = XgRectI_Make(0, 0, 200, 200);
+
+    XgStatus focusStatus = XG_OK;
+    XgStatus orderStatus = XG_OK;
+    XgStatus paintStatus = XG_OK;
+    std::thread worker([tree, sink, &viewport, &focusStatus, &orderStatus, &paintStatus]() {
+        focusStatus = XgWidget_SetFocus(tree.edit, true);
+        XgWidget handles[8] = {};
+        int32_t count = 0;
+        orderStatus = XgWidget_AskFocusOrder(tree.panel, handles, 8, &count);
+        paintStatus = XgWidget_PaintTree(tree.panel, sink, &viewport);
+    });
+    worker.join();
+
+    /* 负例：控件不属于当前线程 ⇒ 三个导出都报线程不符。 */
+    CHECK_EQ(focusStatus, static_cast<long long>(XG_WRONG_THREAD));
+    CHECK_EQ(orderStatus, static_cast<long long>(XG_WRONG_THREAD));
+    CHECK_EQ(paintStatus, static_cast<long long>(XG_WRONG_THREAD));
+
+    /* 同入口同形状的正例：本线程调用成功，且焦点**确实**落在控件上。 */
+    CHECK_EQ(XgWidget_SetFocus(tree.edit, true), static_cast<long long>(XG_OK));
+    CHECK(hasFocus(tree.edit));
+    XgWidget handles[8] = {};
+    int32_t count = 0;
+    CHECK_EQ(XgWidget_AskFocusOrder(tree.panel, handles, 8, &count),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(count, 4);
+    CHECK_EQ(XgWidget_PaintTree(tree.panel, sink, &viewport), static_cast<long long>(XG_OK));
+
+    XgArena_Destroy(arena);
+    destroyTree(tree);
+}
+
+/* ── 控件树 → 像素：公共入口与层内入口逐条相同 ─────────────────────────── */
 XG_TEST(FocusRing, PaintTreeMatchesInternalEntryCommandByCommand) {
     Tree tree;
     CHECK_EQ(buildTree(false, &tree), static_cast<long long>(XG_OK));
