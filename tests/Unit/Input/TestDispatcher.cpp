@@ -367,3 +367,51 @@ XG_TEST(InputDispatcher, SameInputSequenceIsDeterministic) {
     CHECK_EQ(second.lastTarget, first.lastTarget);
     CHECK_EQ(strcmp(second.lastText, first.lastText), 0);
 }
+
+XG_TEST(InputDispatcher, LimitSweepReleasesEveryNode) {
+    /* **回归用例（泄漏）**：队列限额触发后，已投递的节点总数与被拒数**可查**，
+     * 释放后**归零**——状态真的变了，不是"没报错就算过"。
+     * 背景：队列节点是 `XgMem_Alloc` 的堆块，此前"只进空闲池、从不归还分配器"
+     * ⇒ 进程退出时整批丢失（ASan/LSan 实测 6272 字节 / 16 处分配泄漏）。 */
+    resetInput();
+    Recorder rec;
+    const XgHandle target = makeTarget(26);
+    CHECK_EQ(registerRecorder(target, &rec), XG_OK);
+    CHECK_EQ(XgEventQueue_SetLimits(4, 0), XG_OK);
+
+    XgEventPoolStats before;
+    CHECK_EQ(XgEventPool_AskStats(&before), XG_OK);
+    CHECK_EQ(before.liveEvents, 0);      /* 复位后无在用节点 */
+    CHECK_EQ(before.poolBytes, 0);       /* 复位后池字节归零 */
+
+    /* 投到上限 ⇒ 触发限额 */
+    for (int32_t i = 0; i < 4; ++i) {
+        XgEvent ev = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_A);
+        CHECK_EQ(XgEventQueue_Post(target, &ev, XG_POST_DEFAULT), XG_OK);
+    }
+    XgEvent overflow = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_B);
+    CHECK_EQ(XgEventQueue_Post(target, &overflow, XG_POST_DEFAULT), XG_INPUT_QUEUE_OVERFLOW);
+
+    /* 已投递的节点总数可查：4 个节点**真的被分配**了 */
+    XgEventPoolStats after;
+    CHECK_EQ(XgEventPool_AskStats(&after), XG_OK);
+    CHECK_EQ(after.allocCount - before.allocCount, 4);
+    CHECK_EQ(after.liveEvents, before.liveEvents + 4);
+    CHECK(after.poolBytes > before.poolBytes);
+    CHECK_EQ(after.freeCount, before.freeCount);  /* 此刻尚未释放 */
+
+    /* 被拒数可查：丢弃不是静默的 */
+    XgMergeStats stats;
+    CHECK_EQ(XgEventQueue_AskMergeStats(&stats), XG_OK);
+    CHECK_EQ(stats.postedCount, 5);
+    CHECK_EQ(stats.rejectedCount, 1);
+
+    /* 释放（清扫）后归零：节点全部归还分配器，分配与回收配平 */
+    xgui::input::teardownInputState();
+    XgEventPoolStats swept;
+    CHECK_EQ(XgEventPool_AskStats(&swept), XG_OK);
+    CHECK_EQ(swept.poolBytes, 0);
+    CHECK_EQ(swept.liveEvents, 0);
+    CHECK_EQ(swept.allocCount - before.allocCount, swept.freeCount - before.freeCount);
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+}

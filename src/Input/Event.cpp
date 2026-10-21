@@ -18,6 +18,11 @@
  *      **侧表三条生命周期**：① 随事件一起生死（派发结束即回收）；② 派发期间有效、
  *      派发后立即失效（处理器要持有必须复制）；③ 合并时不共享（避免悬垂）。
  *
+ *      **侧表空闲池必须在进程退出时归还**：侧表是 `XgMem_Alloc` 出来的堆块，空闲
+ *      池此前只按"超 64 条才整体归还"的策略回收 ⇒ 退出时残留整批丢失（消毒器
+ *      报泄漏）。修法：空闲池的归还口抽成 `flushSidecarPoolLocked`，被淘汰
+ *      （`releaseSidecarImpl`）与队列销毁（`teardownStateLocked`）共用同一条路径。
+ *
  *      **限额前置**：侧表分配**之前**先查池容量，超限返回 `XG_OOM`——不静默截断
  *      文本（截断会让 IME 提交出半个词，比失败更难查）。
  *
@@ -36,6 +41,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-21  rev2  抽出 flushSidecarPoolLocked（侧表空闲池的统一归还口）
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -73,16 +79,7 @@ void releaseSidecarImpl(InputState& st, uint64_t serial) {
     }
     st.sidecarFree.push_back(sc);
     /* 空闲池过长 ⇒ 整体归还分配器（池字节回落，限额重新可用） */
-    if (st.sidecarFree.size() > kSidecarFreeKeep) {
-        for (XgEventSidecar* dead : st.sidecarFree) {
-            const int64_t bytes = static_cast<int64_t>(sizeof(XgEventSidecar)) +
-                                  static_cast<int64_t>(dead->capacity);
-            st.sidecarBytes -= bytes;
-            st.freeCount += 1;
-            XgMem_Free(dead);
-        }
-        st.sidecarFree.clear();
-    }
+    xgui::input::flushSidecarPoolLocked(st, kSidecarFreeKeep);
 }
 
 /// 文本是否落在"键事件内联区"（UTF-8，最长 7 字节 + NUL）。
@@ -319,6 +316,20 @@ XgStatus XgEventPool_AskStats(XgEventPoolStats* out) {
 
 namespace xgui {
 namespace input {
+
+void flushSidecarPoolLocked(InputState& st, size_t keep) {
+    if (st.sidecarFree.size() <= keep) {
+        return;
+    }
+    for (XgEventSidecar* dead : st.sidecarFree) {
+        const int64_t bytes = static_cast<int64_t>(sizeof(XgEventSidecar)) +
+                              static_cast<int64_t>(dead->capacity);
+        st.sidecarBytes -= bytes;
+        st.freeCount += 1;
+        XgMem_Free(dead);
+    }
+    st.sidecarFree.clear();
+}
 
 XgStatus attachSidecar(XgEvent* ev, const char* data, uint32_t bytes) {
     if (ev == nullptr || (data == nullptr && bytes != 0u)) {

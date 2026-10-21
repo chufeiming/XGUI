@@ -43,10 +43,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-21  rev2  增补退出期清扫入口（teardownInputState）与侧表池归还口
+ *                    （flushSidecarPoolLocked）——队列节点/侧表是堆块，进程退出时
+ *                    不清扫 ⇒ 消毒器报泄漏
  *============================================================================*/
 #ifndef XGUI_INPUT_INTERNAL_INPUTCORE_H
 #define XGUI_INPUT_INTERNAL_INPUTCORE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <atomic>
@@ -315,6 +319,25 @@ void releaseSidecar(const XgEvent* ev);
  * @note 供"合并时转移侧表所有权"这类已在持锁路径上的调用使用。
  */
 void releaseSidecarLocked(uint64_t serial);
+
+/**
+ * @brief 把空闲侧表池整体归还分配器（**调用方须已持锁**）。[INTERNAL]
+ * @param[in,out] st  输入状态。
+ * @param[in]     keep 保留条数上限（0 = 全部归还）。
+ * @note 侧表空闲池与节点空闲池同构：超量保留既占住池字节（限额），又会在进程
+ *       退出时整批丢失 ⇒ 消毒器报泄漏。侧表被淘汰与队列销毁共用本入口。
+ */
+void flushSidecarPoolLocked(InputState& st, size_t keep);
+
+/**
+ * @brief 清空 L5 的进程级状态：队列节点、节点池与侧表全部归还分配器。[INTERNAL]
+ * @note **进程退出时必须清扫**（同 L0 `XgStore_Shutdown`、L7
+ *       `XgWidgetCore_Shutdown`）：L5 的节点与侧表都是 `XgMem_Alloc` 出来的堆块，
+ *       不清扫 ⇒ 消毒器（ASan/LSan）报泄漏。层内已有退出期守卫自动调用本入口，
+ *       本入口供宿主在退出流程中显式调用（公共冻结面暂无对应导出，属契约缺口）。
+ * @warning 会清掉排队事件、处理器登记与设备状态（生产路径只应在退出时调用）。
+ */
+void teardownInputState(void);
 
 /**
  * @brief 三阶段派发核心。

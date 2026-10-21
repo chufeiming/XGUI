@@ -33,6 +33,14 @@
  *
  *      **返回值的所有权**：`XgEventQueue_Post` 成功后**事件内容的所有权转移给队列**
  *      （调用方不得再访问 event）；失败时所有权仍归调用方。本文件不返回裸指针。
+ *
+ *      **节点池必须在进程退出时归还（消毒器实测教训）**：队列节点由
+ *      `XgMem_Alloc` 分配，淘汰时只进**空闲池**，而空闲池此前**没有任何归还
+ *      分配器的出口** ⇒ 进程退出时整批丢失（ASan/LSan 实测 6272 字节 / 16 处
+ *      分配泄漏）。修法：**一条释放路径**——节点被淘汰（`releaseNode`）、队列
+ *      销毁（`teardownStateLocked`）、进程退出（`ExitSweepGuard`）三者共用
+ *      `flushPoolLocked`；被淘汰的节点同时**断开桶内链接**（否则空闲池里仍是一串
+ *      互相指向的"活链"，消毒器判成间接泄漏）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、core/mem、core/diag、
  *          input/event、input/dispatcher、input/internal/inputcore（同层与向下）
@@ -44,6 +52,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-21  rev2  修队列节点泄漏：抽出 flushPoolLocked 统一归还口 +
+ *                    节点淘汰时断链 + 新增 teardownStateLocked/teardownInputState
+ *                    + 退出期守卫 ExitSweepGuard
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -57,6 +68,7 @@ namespace {
 
 using xgui::input::InputState;
 using xgui::input::XgEventNode;
+using xgui::input::XgEventSidecar;
 using xgui::input::XgMergeKey;
 using xgui::input::XgMergeSlot;
 
@@ -125,6 +137,28 @@ int32_t bucketFor(XgEventType type, XgPostFlags flags) {
     }
 }
 
+/// 清空 L5 的进程级状态（**调用方须已持锁**；定义见文件后段）。
+void teardownStateLocked(InputState& st);
+
+/// 退出期清扫守卫（进程退出时把堆块归还分配器）。
+///
+/// **为什么需要**：L5 的队列节点与侧表都是 `XgMem_Alloc` 出来的堆块，进程退出时
+/// 若不清扫，消毒器（ASan/LSan）必报泄漏——与 L0 `XgStore_Shutdown`、L7
+/// `XgWidgetCore_Shutdown` 同一类问题（队列节点"只放回空闲池、从不归还分配器"
+/// ⇒ 退出时整批丢失）。
+///
+/// **构造点决定析构顺序（安全性关键）**：守卫在**首次节点分配之后**才构造（见
+/// `acquireNode`），而 Core 分配器的进程级互斥（`Mem.cpp` 的 `allocMutex()`）在
+/// **首次 `XgMem_Alloc`** 时构造 ⇒ 守卫的析构一定**早于**该互斥的析构 ⇒ 清扫时
+/// 调用的 `XgMem_Free` 不会用到已析构的互斥。
+struct ExitSweepGuard {
+    ~ExitSweepGuard() {
+        InputState& st = xgui::input::inputState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        teardownStateLocked(st);
+    }
+};
+
 /// 取队列节点（**调用方须已持锁**；池空则分配）。
 XgEventNode* acquireNode(InputState& st) {
     XgEventNode* node = nullptr;
@@ -143,11 +177,32 @@ XgEventNode* acquireNode(InputState& st) {
         node = static_cast<XgEventNode*>(raw);
         st.poolBytes += need;
         st.allocCount += 1;
+        /* 首次分配**之后**构造退出期清扫守卫（构造点决定析构顺序，见其注释） */
+        static ExitSweepGuard guard;
+        (void)guard;
     }
     *node = XgEventNode{};
     node->mergeSlot = 0xFFFFFFFFu;
     st.liveEvents += 1;
     return node;
+}
+
+/// 把空闲节点池整体归还分配器（**调用方须已持锁**）。
+///
+/// @param[in,out] st  输入状态。
+/// @param[in]     keep 保留条数上限（0 = 全部归还）。
+/// @note **唯一的节点归还出口**：节点被淘汰（`releaseNode`）与队列销毁
+///       （`teardownStateLocked`）都走这里 ⇒ 不存在"只放回池、从不归还"的路径。
+void flushPoolLocked(InputState& st, size_t keep) {
+    if (st.poolFree.size() <= keep) {
+        return;
+    }
+    for (XgEventNode* dead : st.poolFree) {
+        st.poolBytes -= static_cast<int64_t>(sizeof(XgEventNode));
+        st.freeCount += 1;
+        XgMem_Free(dead);
+    }
+    st.poolFree.clear();
 }
 
 /// 归还队列节点（**调用方须已持锁**）。
@@ -158,15 +213,13 @@ void releaseNode(InputState& st, XgEventNode* node) {
     if (st.liveEvents > 0) {
         st.liveEvents -= 1;
     }
+    /* 断开桶内链接：被淘汰的节点不得再互相指向（否则空闲池里仍是一串"活链"，
+     * 消毒器会把它们判成互相可达的间接泄漏）。 */
+    node->next = nullptr;
+    node->prev = nullptr;
+    node->inQueue = false;
     st.poolFree.push_back(node);
-    if (st.poolFree.size() > kNodeFreeKeep) {
-        for (XgEventNode* dead : st.poolFree) {
-            st.poolBytes -= static_cast<int64_t>(sizeof(XgEventNode));
-            st.freeCount += 1;
-            XgMem_Free(dead);
-        }
-        st.poolFree.clear();
-    }
+    flushPoolLocked(st, kNodeFreeKeep);
 }
 
 /// 重建合并索引（**调用方须已持锁**）。
@@ -299,6 +352,43 @@ void enqueueLocked(InputState& st, XgEventNode* node, int32_t bucket) {
     if (st.queueCount > st.stats.queuePeak) {
         st.stats.queuePeak = st.queueCount;
     }
+}
+
+/// 清空 L5 的进程级状态：队列节点、节点池与侧表全部归还分配器（**调用方须已持锁**）。
+///
+/// @note **唯一的清扫实现**：用例间复位（`resetForTesting`）与进程退出守卫
+///       （`ExitSweepGuard`）共用它 ⇒ 只有一条遍历，不会出现"两条路径行为不一致"。
+/// @note 队列节点逐个走既有的回收路径（`releaseNode`），空闲池与侧表走各自的
+///       归还口（`flushPoolLocked` / `flushSidecarPoolLocked`）——**不新造第二份**。
+void teardownStateLocked(InputState& st) {
+    /* ① 队列：桶内节点逐个回收（releaseNode ⇒ 断开链接并进空闲池） */
+    for (int32_t b = 0; b < xgui::input::kBucketCount; ++b) {
+        XgEventNode* node = st.bucketHead[b];
+        while (node != nullptr) {
+            XgEventNode* next = node->next;
+            releaseNode(st, node);
+            node = next;
+        }
+        st.bucketHead[b] = nullptr;
+        st.bucketTail[b] = nullptr;
+    }
+    st.queueCount = 0;
+    st.mergeSlots.clear();
+
+    /* ② 空闲节点池：整体归还分配器（池字节回落 ⇒ 限额重新可用） */
+    flushPoolLocked(st, 0);
+
+    /* ③ 侧表：在用的与空闲的全部归还分配器 */
+    for (auto& entry : st.sidecars) {
+        XgEventSidecar* sc = entry.second;
+        st.sidecarBytes -= static_cast<int64_t>(sizeof(XgEventSidecar)) +
+                           static_cast<int64_t>(sc->capacity);
+        st.freeCount += 1;
+        XgMem_Free(sc);
+    }
+    st.sidecars.clear();
+    xgui::input::flushSidecarPoolLocked(st, 0);
+    st.sidecarLive = 0;
 }
 
 /// 取目标的处理器登记项（**调用方须已持锁**）。
@@ -907,19 +997,8 @@ XgStatus postEvent(XgHandle target, XgEvent* ev, XgPostFlags flags) {
 void resetForTesting(void) {
     InputState& st = inputState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    /* 队列节点全部归还池 */
-    for (int32_t b = 0; b < xgui::input::kBucketCount; ++b) {
-        XgEventNode* node = st.bucketHead[b];
-        while (node != nullptr) {
-            XgEventNode* next = node->next;
-            releaseNode(st, node);
-            node = next;
-        }
-        st.bucketHead[b] = nullptr;
-        st.bucketTail[b] = nullptr;
-    }
-    st.queueCount = 0;
-    st.mergeSlots.clear();
+    /* 节点与侧表全部归还分配器（与退出期守卫共用同一条清扫路径） */
+    teardownStateLocked(st);
     st.handlers.clear();
     st.pointer = xgui::input::PointerState{};
     st.keyboard = xgui::input::KeyboardState{};
@@ -932,19 +1011,12 @@ void resetForTesting(void) {
     st.queueLimit = XG_EVENT_QUEUE_LIMIT;
     st.poolCapacity = xgui::input::kDefaultPoolBytes;
     st.trace = false;
-    /* 侧表全部归还分配器 */
-    for (auto& entry : st.sidecars) {
-        XgMem_Free(entry.second);
-    }
-    st.sidecars.clear();
-    for (XgEventSidecar* sc : st.sidecarFree) {
-        st.sidecarBytes -= static_cast<int64_t>(sizeof(XgEventSidecar)) +
-                           static_cast<int64_t>(sc->capacity);
-        st.freeCount += 1;
-        XgMem_Free(sc);
-    }
-    st.sidecarFree.clear();
-    st.sidecarLive = 0;
+}
+
+void teardownInputState(void) {
+    InputState& st = inputState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    teardownStateLocked(st);
 }
 
 int64_t pumpQueue(void) {    int64_t dispatched = 0;
