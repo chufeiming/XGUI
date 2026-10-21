@@ -23,6 +23,11 @@
  *      **无 IME 时按合成降级**：`XgIme_SynthesizeText` 用内核自带的键位-字符表
  *      把按键翻译成 UTF-8 文本——不依赖平台，跨平台行为一致且可测。
  *
+ *      **死键要合成，不要"前缀 + 字母"**：平台（X11/Wayland/Windows）送来的是
+ *      **已合成**的字符（é），降级路径拿到的只是**前缀**（´）⇒ 若不合成，用户看到
+ *      的是 "´e" 而不是 "é"。故死键键**本次不产出字符**，只把前缀挂起；下一个
+ *      字符键到来时查表合成（´ + e ⇒ é）；**查不到就原样补发前缀**（不丢字符）。
+ *
  *      **文本侧不碰 L3**：预编辑串与提交串以**码点串**（本层用 UTF-8 字节）表达，
  *      字形与排版是 L3 的事；本层不调用 L3 的任何 API。
  *
@@ -39,10 +44,16 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-21  rev2  死键合成：前缀挂起 + 下一个字符键查表合成（´+e ⇒ é）；
+ *                       查不到则原样补发前缀（不丢字符）——修 tools/ime 的
+ *                       DEAD_KEY_COMPOSITION 缺口（降级路径曾输出 "´e"）
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
 #include <string.h>
+
+#include <mutex>
+#include <string>
 
 #include "XGUI/Core/Diag.h"
 
@@ -76,6 +87,104 @@ const char kDigit[10][2] = {
 const char kShiftDigit[10][2] = {
     ")", "!", "@", "#", "$", "%", "^", "&", "*", "("
 };
+
+/// 死键合成表（死键前缀 + 基础字母 → 预组合字符）。
+///
+/// **为什么要有它**：平台（X11/Wayland/Windows）通常直接送来**已合成**的字符；
+/// 降级路径（按键合成）拿到的只是**前缀**（如 ´）⇒ 不合成的话用户看到的是
+/// "´e" 而不是 "é"（IME.h 契约："降级路径必须覆盖基本拉丁输入"）。
+///
+/// **覆盖范围**：常用拉丁死键（尖音符/重音符/抑扬符/波浪号/分音符/尾音符/车
+/// 角符）× 西/法/德/北欧常用字母。**未登记的组合一律不合成**（退化为"前缀 +
+/// 字母"原样输出 ⇒ 绝不吞字符）。
+struct DeadKeyEntry {
+    const char* prefix;   ///< 死键前缀（UTF-8）
+    const char* base;     ///< 基础字母（UTF-8；单字节 ASCII）
+    const char* composed; ///< 合成结果（UTF-8）
+};
+
+constexpr DeadKeyEntry kDeadKeys[] = {
+    /* 尖音符 ´（U+00B4） */
+    {"\xC2\xB4", "a", "\xC3\xA1"},  /* á */
+    {"\xC2\xB4", "e", "\xC3\xA9"},  /* é */
+    {"\xC2\xB4", "i", "\xC3\xAD"},  /* í */
+    {"\xC2\xB4", "o", "\xC3\xB3"},  /* ó */
+    {"\xC2\xB4", "u", "\xC3\xBA"},  /* ú */
+    {"\xC2\xB4", "y", "\xC3\xBD"},  /* ý */
+    {"\xC2\xB4", "c", "\xC3\xA7"},  /* ç */
+    {"\xC2\xB4", "n", "\xC3\xB1"},  /* ñ */
+    {"\xC2\xB4", "s", "\xC5\xA1"},  /* š */
+    {"\xC2\xB4", "z", "\xC5\xBE"},  /* ž */
+    /* 重音符 `（U+0060） */
+    {"`", "a", "\xC3\xA0"},  /* à */
+    {"`", "e", "\xC3\xA8"},  /* è */
+    {"`", "i", "\xC3\xAC"},  /* ì */
+    {"`", "o", "\xC3\xB2"},  /* ò */
+    {"`", "u", "\xC3\xB9"},  /* ù */
+    /* 抑扬符 ^（U+005E） */
+    {"^", "a", "\xC3\xA2"},  /* â */
+    {"^", "e", "\xC3\xAA"},  /* ê */
+    {"^", "i", "\xC3\xAE"},  /* î */
+    {"^", "o", "\xC3\xB4"},  /* ô */
+    {"^", "u", "\xC3\xBB"},  /* û */
+    /* 波浪号 ~（U+007E） */
+    {"~", "a", "\xC3\xA3"},      /* ã */
+    {"~", "e", "\xE1\xBA\xBD"},  /* ẽ */
+    {"~", "i", "\xC4\xA9"},      /* ĩ */
+    {"~", "o", "\xC3\xB5"},      /* õ */
+    {"~", "u", "\xC5\xA9"},      /* ũ */
+    {"~", "n", "\xC3\xB1"},      /* ñ */
+    /* 分音符 ¨（U+00A8） */
+    {"\xC2\xA8", "a", "\xC3\xA4"},  /* ä */
+    {"\xC2\xA8", "e", "\xC3\xAB"},  /* ë */
+    {"\xC2\xA8", "i", "\xC3\xAF"},  /* ï */
+    {"\xC2\xA8", "o", "\xC3\xB6"},  /* ö */
+    {"\xC2\xA8", "u", "\xC3\xBC"},  /* ü */
+    {"\xC2\xA8", "y", "\xC3\xBF"},  /* ÿ */
+    /* 尾音符 ¸（U+00B8） */
+    {"\xC2\xB8", "c", "\xC3\xA7"},  /* ç */
+    /* 车角符 ˇ（U+02C7） */
+    {"\xC2\x87", "c", "\xC4\x8D"},  /* č */
+    {"\xC2\x87", "d", "\xC4\x8F"},  /* ď */
+    {"\xC2\x87", "e", "\xC4\x9B"},  /* ě */
+    {"\xC2\x87", "n", "\xC5\x88"},  /* ň */
+    {"\xC2\x87", "r", "\xC5\x99"},  /* ř */
+    {"\xC2\x87", "s", "\xC5\xA1"},  /* š */
+    {"\xC2\x87", "t", "\xC5\xA5"},  /* ť */
+    {"\xC2\x87", "z", "\xC5\xBE"},  /* ž */
+};
+
+/// 死键的挂起状态（**进程级**：降级路径的死键没有会话上下文可挂靠）。
+///
+/// **为什么进程级**：`XgIme_SynthesizeText` 的签名里没有 IME 上下文 ⇒ 死键前缀
+/// 只能挂在进程级的输入状态上（与 `InputState` 同级）。
+struct DeadKeyState {
+    std::mutex mutex;      ///< 保护下列字段
+    std::string prefix;    ///< 待合成的死键前缀（空 = 无挂起）
+    std::string composed;  ///< 产出缓冲（**借出指针的持有者**；借用期 = 本次调用栈）
+};
+
+/// 取进程级死键状态（函数内静态 ⇒ 无文件作用域可变状态）。
+DeadKeyState& deadKeyState() {
+    static DeadKeyState instance;
+    return instance;
+}
+
+/// 查死键合成表（死键前缀 + 基础字母 → 预组合字符）。
+///
+/// @param[in]  prefix   死键前缀（UTF-8）。
+/// @param[in]  base     基础字符（UTF-8）。
+/// @param[out] out      合成结果（UTF-8；未命中时不写）。
+/// @return true = 命中合成表。
+bool composeDeadKey(const char* prefix, const char* base, std::string* out) {
+    for (const DeadKeyEntry& entry : kDeadKeys) {
+        if (strcmp(entry.prefix, prefix) == 0 && strcmp(entry.base, base) == 0) {
+            out->assign(entry.composed);
+            return true;
+        }
+    }
+    return false;
+}
 
 /// 查会话（**调用方须已持锁**）；不存在则惰性创建。
 ///
@@ -116,6 +225,39 @@ ImeSession* findSession(InputState& st, XgImeContext ctx) {
     return nullptr;
 }
 
+/// 产出文本：若有挂起的死键前缀 ⇒ 先尝试合成。
+///
+/// **合成成功** ⇒ 输出预组合字符（"é" 2 字节，而不是 "´e" 3 字节）；
+/// **合成不成** ⇒ **原样补发前缀**再输出基础字符（绝不吞字符 ⇒ 未登记的组合
+/// 仍然可见，只是没被合成）。
+///
+/// @param[in]  base    基础字符（UTF-8）。
+/// @param[in]  baseLen 基础字符字节数。
+/// @param[out] out     产出文本（**borrowed**：仅在本次调用栈内有效）。
+/// @param[out] len     产出字节数（可空）。
+/// @return XG_OK 成功。
+XgStatus emitText(const char* base, int32_t baseLen, const char** out, int32_t* len) {
+    DeadKeyState& state = deadKeyState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.prefix.empty()) {
+        state.composed.assign(base, static_cast<size_t>(baseLen));
+    } else {
+        std::string composed;
+        if (composeDeadKey(state.prefix.c_str(), base, &composed)) {
+            state.composed = composed;
+        } else {
+            state.composed.assign(state.prefix);
+            state.composed.append(base, static_cast<size_t>(baseLen));
+        }
+        state.prefix.clear();
+    }
+    *out = state.composed.c_str();
+    if (len != nullptr) {
+        *len = static_cast<int32_t>(state.composed.size());
+    }
+    return XG_OK;
+}
+
 /// 按键 → 文本（内核自带映射表，不依赖平台）。
 ///
 /// @param[in]  keyEv 按键事件。
@@ -134,54 +276,57 @@ XgStatus synthesize(const XgKeyEvent* keyEv, const char** out, int32_t* len) {
         return XG_NOT_FOUND;  /* 组合键是快捷键，不是文本 */
     }
     if (keyEv->isDeadKey != 0u) {
-        /* 死键：文本区携带的是组合前缀（重音符号） */
+        /* 死键：文本区携带的是组合前缀（重音符号）。
+         * ⚠ **本次不产出字符**：死键的正确行为是"**前缀挂起 + 与下一个字母合成**"
+         *   （平台送来的是已合成字符，降级路径拿到的只是前缀 ⇒ 不合成的话用户看到
+         *   的是 "´e" 而不是 "é"）。前缀挂起到下一个字符键：合成成功则输出预组合
+         *   字符，合成不成则原样补发前缀（不丢字符）。 */
         if (keyEv->text[0] == '\0') {
             return XG_NOT_FOUND;
         }
-        *out = keyEv->text;
+        DeadKeyState& state = deadKeyState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.prefix.assign(keyEv->text);
+        state.composed.clear();
+        *out = state.composed.c_str();  /* 借出：本次不产出字符（len = 0） */
         if (len != nullptr) {
-            *len = static_cast<int32_t>(strlen(keyEv->text));
+            *len = 0;
         }
         return XG_OK;
     }
     const bool shifted = (mods & (XG_MODIFIER_SHIFT | XG_MODIFIER_CAPS_LOCK)) != 0u;
     const uint32_t key = keyEv->key;
+    char base[8] = {0};
+    int32_t baseLen = 0;
     if (key >= static_cast<uint32_t>(XG_KEY_A) && key <= static_cast<uint32_t>(XG_KEY_Z)) {
         const uint32_t index = key - static_cast<uint32_t>(XG_KEY_A);
-        *out = shifted ? kUpper[index] : kLower[index];
-        if (len != nullptr) {
-            *len = 1;
-        }
-        return XG_OK;
-    }
-    if (key >= static_cast<uint32_t>(XG_KEY_0) && key <= static_cast<uint32_t>(XG_KEY_9)) {
+        base[0] = shifted ? kUpper[index][0] : kLower[index][0];
+        baseLen = 1;
+    } else if (key >= static_cast<uint32_t>(XG_KEY_0) && key <= static_cast<uint32_t>(XG_KEY_9)) {
         const uint32_t index = key - static_cast<uint32_t>(XG_KEY_0);
-        *out = (shifted && (mods & XG_MODIFIER_SHIFT) != 0u) ? kShiftDigit[index] : kDigit[index];
-        if (len != nullptr) {
-            *len = 1;
+        base[0] = (shifted && (mods & XG_MODIFIER_SHIFT) != 0u) ? kShiftDigit[index][0]
+                                                              : kDigit[index][0];
+        baseLen = 1;
+    } else {
+        switch (key) {
+            case XG_KEY_SPACE:
+                base[0] = ' ';
+                break;
+            case XG_KEY_ENTER:
+                base[0] = '\r';
+                break;
+            case XG_KEY_TAB:
+                base[0] = '\t';
+                break;
+            case XG_KEY_BACKSPACE:
+                base[0] = '\b';
+                break;
+            default:
+                return XG_NOT_FOUND;
         }
-        return XG_OK;
+        baseLen = 1;
     }
-    switch (key) {
-        case XG_KEY_SPACE:
-            *out = " ";
-            break;
-        case XG_KEY_ENTER:
-            *out = "\r";
-            break;
-        case XG_KEY_TAB:
-            *out = "\t";
-            break;
-        case XG_KEY_BACKSPACE:
-            *out = "\b";
-            break;
-        default:
-            return XG_NOT_FOUND;
-    }
-    if (len != nullptr) {
-        *len = 1;
-    }
-    return XG_OK;
+    return emitText(base, baseLen, out, len);
 }
 
 }  // namespace
