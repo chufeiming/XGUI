@@ -74,6 +74,15 @@ foreach(ex IN LISTS XGUI_EXAMPLE_TARGETS)
     # Component 公共头在 src/ 下（模块根相对路径风格）。
     target_include_directories(xgui_example_${ex} PRIVATE "${XGUI_SRC_DIR}")
 
+    # ribbon：黄金快照路径（**内置进二进制**⇒ 无显示环境也能比对）。
+    # 路径里的反斜杠会落进 C 字符串字面量变成转义序列 ⇒ 统一转正斜杠。
+    if(ex STREQUAL "ribbon")
+        file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/ribbon/golden/ribbon.state"
+             _xgui_ribbon_golden)
+        target_compile_definitions(xgui_example_${ex} PRIVATE
+            XGUI_RIBBON_GOLDEN="${_xgui_ribbon_golden}")
+    endif()
+
     if(XGUI_BUILD_TESTS)
         # 产物落盘目录（示例自己写文件 ⇒ 目录必须在配置期就存在）。
         file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/examples/${ex}")

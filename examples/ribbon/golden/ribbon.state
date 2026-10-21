@@ -1,0 +1,35 @@
+[fold_wide]
+available = 1200
+visible_groups = 4
+overflow_groups = 0
+content_width = 540
+overflow_width = 0
+[fold_narrow]
+available = 200
+visible_groups = 1
+overflow_groups = 3
+content_width = 120
+overflow_width = 420
+overflow_id = font
+overflow_id = paragraph
+overflow_id = cells
+[items]
+item item.paste kind=button enabled=1 checked=0 visible=1 command=app.paste
+item item.cut kind=button enabled=0 checked=0 visible=1 command=app.cut
+item item.copy kind=button enabled=0 checked=0 visible=1 command=app.copy
+item item.save kind=button enabled=1 checked=0 visible=1 command=app.save
+item item.bold kind=toggle enabled=1 checked=1 visible=1 command=view.bold
+item item.italic kind=toggle enabled=1 checked=0 visible=1 command=view.italic
+item item.size kind=button enabled=1 checked=0 visible=1 command=view.size
+item item.align.left kind=toggle enabled=1 checked=0 visible=1 command=para.align.left
+item item.sep.paragraph kind=separator enabled=1 checked=0 visible=1 command=
+item item.bullet kind=toggle enabled=1 checked=0 visible=1 command=para.bullet
+item item.merge kind=button enabled=1 checked=0 visible=1 command=cells.merge
+item item.wrap kind=toggle enabled=1 checked=0 visible=1 command=cells.wrap
+item item.table.insert kind=button enabled=1 checked=0 visible=1 command=table.insert
+item item.table.pivot kind=button enabled=0 checked=0 visible=1 command=table.pivot
+item item.chart.column kind=button enabled=1 checked=0 visible=1 command=chart.column
+item item.chart.line kind=button enabled=1 checked=0 visible=1 command=chart.line
+[commands]
+trigger_count = 1
+last_command = view.bold
