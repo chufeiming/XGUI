@@ -78,7 +78,7 @@ const char* VerdictText(Verdict v) {
 
 /// 一条判据（id 稳定 ⇒ 报告可被机器差分）。
 struct Criterion {
-    const char* id = "";       ///< 判据标识
+    std::string id;       ///< 判据标识
     const char* desc = "";     ///< 判据说明（对照 README 验收标准）
     Verdict verdict = Verdict::Unverified;
     std::string detail;        ///< 实测细节（**必须带数字**）
@@ -89,7 +89,7 @@ struct Report {
     std::vector<Criterion> items;
 
     /// 追加一条判据。
-    void Add(const char* id, const char* desc, Verdict v, const std::string& detail) {
+    void Add(const std::string& id, const char* desc, Verdict v, const std::string& detail) {
         Criterion c;
         c.id = id;
         c.desc = desc;
@@ -821,7 +821,7 @@ XgStatus RunOrderProbes(Report* rep) {
 /// 查判据结论。
 Verdict FindVerdict(const Report& rep, const char* id) {
     for (const Criterion& c : rep.items) {
-        if (std::strcmp(c.id, id) == 0) {
+        if (c.id == id) {
             return c.verdict;
         }
     }
