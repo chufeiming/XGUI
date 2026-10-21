@@ -22,23 +22,41 @@
  *
  *      **高对比是一等模式而不是另一套皮肤**：切换模式会递增主题代次，并只把
  *      **真正受影响的控件**标脏（经样式引擎的规则级依赖），不做全量重排。
+ *
+ *      **变量改值/删除只重编译引用它的规则**（09 篇 §5.6）：本文件提供三个变量
+ *      写入口——`SetVariable`（同名即 `XG_ALREADY_EXISTS`，不静默改写）、
+ *      `SetVariableOverwrite`（**显式覆盖**）、`UnsetVariable`（**删除**）。三者
+ *      走同一条失效路径：先按"变量→规则反向索引"补齐**规则级依赖**，再交给样式
+ *      引擎的变量失效（重编译 → 差异比对 → 标脏）。
+ *
+ *      **为什么依赖要按"规则级"补**：引擎挑候选时看的是**生效值**引用了哪些变量；
+ *      而规则里写下的 `@name` 是**规则级依赖**——变量尚未绑定时那条声明被丢弃
+ *      （属性不生效），依赖边随之消失，此后变量**新建/重建**就再也选不到该绑定
+ *      ⇒ 规则永远停在"未定义"。规则的"引用了哪些变量"记在 `StyleRule::varRefs`
+ *      （解析期采集，与值能否解析无关）⇒ 用它把依赖边补回来。
  *------------------------------------------------------------------------------
  *  依赖:   widget/internal/styleengine、platform/theme、core/status、
  *          core/handle、core/thread（仅允许向下或同层依赖）
- *  导出:   XgTheme_Create/SetMode/AskMode/SyncPlatform/SetVariable/AskVariable/
- *          SetStyleSheet
+ *  导出:   XgTheme_Create/SetMode/AskMode/SyncPlatform/SetVariable/
+ *          SetVariableOverwrite/UnsetVariable/AskVariable/SetStyleSheet
  *  不变量: 同一变量名在同一主题内只有一个绑定；变量引用在编译期已展开；
  *          主题代次单调不减；主题对象绑定创建线程
  *  线程:   thread-affine（主题对象绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 样式系统与主题真实实现）
+ *      2026-10-21  rev2  补主题变量的覆盖式设置与删除（§5.6 的"变量改值"入口：
+ *                       `SetVariable` 同名即已存在 ⇒ 用户改设置没有入口），
+ *                       并补"变量→规则反向索引"（规则级依赖 ⇒ 变量新建/重建后
+ *                       引用它的规则同样会被重编译）
  *============================================================================*/
 #include "Widget/Internal/StyleEngine.h"
 
 #include "XGUI/Platform/Theme.h"
 
 #include <string.h>
+#include <string>
+#include <vector>
 
 namespace xgui_style {
 
@@ -334,6 +352,147 @@ static XgStatus parseVarExpression(const char* expr, XgLengthUnit unit, XgStyleV
     return XG_OK;
 }
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * 变量 → 规则的反向索引（09 篇 §5.6）
+ * ------------------------------------------------------------------------ */
+/// 取样式表句柄对应的解析产物（样式表注册表：句柄 → 槽位 → 产物）。
+///
+/// **为什么本地来一份**：样式层的 `resolveSheetLocked` 是样式模块的私有静态
+/// 函数，主题层拿不到；这里按同一口径（分区号 + 槽位 + 世代号）复刻一份**只读**
+/// 视图，不改注册表。
+static StyleSheetData* resolveSheetDataLocked(StyleEngine& eng, XgStyleSheet handle) {
+    if (XgHandle_IsNull(handle) || XgHandle_AskPartition(handle) != kPartitionSheet) {
+        return nullptr;
+    }
+    const uint32_t slot = XgHandle_AskSlot(handle);
+    if (slot >= eng.sheets.size()) {
+        return nullptr;
+    }
+    const SheetSlot& entry = eng.sheets[slot];
+    if (!entry.live || entry.gen != XgHandle_AskGen(handle)) {
+        return nullptr;
+    }
+    return entry.data;
+}
+
+/// 把"引用了该变量"的规则级依赖补进绑定（09 篇 §5.6 的变量→规则反向索引）。
+///
+/// **为什么需要**：引擎挑重编译候选时看的是**生效值**引用了哪些变量
+/// （`compiled.varUsed`）。但规则里写下的 `@name` 是**规则级依赖**——变量尚未
+/// 绑定时那条声明被丢弃（属性不生效），依赖边随之消失；此后变量**新建或重建**，
+/// 引擎再也选不到这个绑定 ⇒ 规则永远停在"未定义"。
+///
+/// **怎么补**：规则的"引用了哪些变量"记在 `StyleRule::varRefs`（解析期采集，与值
+/// 能否解析无关）⇒ 按它找出命中的规则，把变量名补进这些绑定的依赖集合，引擎的
+/// 变量失效就能选到它们 ⇒ 走引擎自己的"重编译 → 差异比对 → 标脏"路径。
+///
+/// **副作用范围**：只往依赖集合里**追加**一个名字；不动属性表、不动指纹、不动
+/// 命中规则集 ⇒ 真正的重编译与标脏仍由引擎按"值确实变了"决定。
+static void widenVariableDependencyLocked(StyleEngine& eng, const char* name) {
+    std::vector<uint64_t> ruleHashes;
+    for (int32_t level = 0; level < kLevelCount; ++level) {
+        StyleSheetData* data = resolveSheetDataLocked(eng, eng.installed[level]);
+        if (data == nullptr) {
+            continue;
+        }
+        for (int32_t r = 0; r < data->ruleCount; ++r) {
+            const StyleRule& rule = data->rules[r];
+            for (int32_t v = 0; v < rule.varRefCount; ++v) {
+                if (equalTextExact(rule.varRefs[v], name)) {
+                    ruleHashes.push_back(rule.hash);
+                    break;
+                }
+            }
+        }
+    }
+    if (ruleHashes.empty()) {
+        return;
+    }
+    for (size_t i = 0; i < eng.bindings.size(); ++i) {
+        StyleBinding& binding = eng.bindings[i];
+        if (!binding.live) {
+            continue;
+        }
+        bool depends = false;
+        for (size_t m = 0; m < binding.compiled.matched.size() && !depends; ++m) {
+            for (size_t h = 0; h < ruleHashes.size() && !depends; ++h) {
+                depends = (binding.compiled.matched[m].hash == ruleHashes[h]);
+            }
+        }
+        if (!depends) {
+            continue;
+        }
+        bool known = false;
+        for (size_t v = 0; v < binding.compiled.varUsed.size() && !known; ++v) {
+            known = (binding.compiled.varUsed[v] == name);
+        }
+        if (!known) {
+            binding.compiled.varUsed.push_back(std::string(name));
+        }
+    }
+}
+
+/// 变量改值/删除后的增量失效：只重编译**引用了该变量**的规则（09 篇 §5.6）。
+///
+/// ① 先按"变量→规则反向索引"补齐规则级依赖；② 再交给引擎的变量失效路径，由它
+/// 完成"重编译 → 差异比对 → 标脏"，增量范围仍限于引用者（其余绑定不进候选集）。
+static void invalidateVariableScopeLocked(StyleEngine& eng, const char* name) {
+    widenVariableDependencyLocked(eng, name);
+    XgI_StyleInvalidateVariableLocked(eng, name);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 参数校验（三个变量写入口共用同一口径）
+ * ------------------------------------------------------------------------ */
+/// 校验变量名（空 / 带 '@' 前缀 / 超长 ⇒ XG_BAD_PARAM）。
+static XgStatus checkVariableName(const char* name) {
+    if (name == nullptr || name[0] == '\0') {
+        return XG_BAD_PARAM;
+    }
+    if (name[0] == '@') {
+        return XG_BAD_PARAM;  /* 变量名不含 '@' 前缀 */
+    }
+    if (strlen(name) >= static_cast<size_t>(kNameLen)) {
+        return XG_BAD_PARAM;
+    }
+    return XG_OK;
+}
+
+/// 校验变量写入的公共参数（名字 / 表达式 / 单位）。
+static XgStatus checkVariableWriteParams(const char* name, const char* expr, XgLengthUnit unit) {
+    if (expr == nullptr || expr[0] == '\0') {
+        return XG_BAD_PARAM;
+    }
+    if (unit != XG_UNIT_PX && unit != XG_UNIT_DP && unit != XG_UNIT_SP) {
+        return XG_BAD_PARAM;
+    }
+    return checkVariableName(name);
+}
+
+/// 严格的主题访问检查（覆盖式设置与删除两个入口用）。
+///
+/// **为什么不用 `checkThemeAccess`**：那把"空句柄 / 非主题句柄 / 槽位越界 /
+/// 世代号不匹配"一律判成 `XG_STALE_HANDLE`。冻结契约要求区分：**空/无效** ⇒
+/// `XG_BAD_PARAM`，**悬空（世代号不匹配）** ⇒ `XG_STALE_HANDLE` ⇒ 这里按口径拆开。
+static XgStatus checkThemeAccessStrict(StyleEngine& eng, XgTheme handle, StyleTheme** out) {
+    if (XgHandle_IsNull(handle) || XgHandle_AskPartition(handle) != kPartitionTheme) {
+        return XG_BAD_PARAM;  /* 空句柄 / 不是主题句柄 = 参数非法 */
+    }
+    const uint32_t slot = XgHandle_AskSlot(handle);
+    if (slot >= eng.themes.size()) {
+        return XG_STALE_HANDLE;  /* 槽位已被回收 = 悬空 */
+    }
+    StyleTheme& theme = eng.themes[slot];
+    if (!theme.live || theme.gen != XgHandle_AskGen(handle)) {
+        return XG_STALE_HANDLE;  /* 世代号不匹配 = 悬空 */
+    }
+    if (theme.affinity != XG_THREAD_INVALID && theme.affinity != XgThread_Current()) {
+        return XG_WRONG_THREAD;
+    }
+    *out = &theme;
+    return XG_OK;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
  * 公共 API
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -477,14 +636,9 @@ XgStatus XgTheme_SyncPlatform(XgTheme theme, XgHandle platformTheme, uint64_t* o
 
 XgStatus XgTheme_SetVariable(XgTheme theme, const char* name, const char* expr,
                              XgLengthUnit unit) {
-    if (name == nullptr || name[0] == '\0' || expr == nullptr || expr[0] == '\0') {
-        return XG_BAD_PARAM;
-    }
-    if (name[0] == '@') {
-        return XG_BAD_PARAM;  /* 变量名不含 '@' 前缀 */
-    }
-    if (unit != XG_UNIT_PX && unit != XG_UNIT_DP && unit != XG_UNIT_SP) {
-        return XG_BAD_PARAM;
+    const XgStatus pcheck = checkVariableWriteParams(name, expr, unit);
+    if (pcheck != XG_OK) {
+        return pcheck;
     }
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
@@ -492,9 +646,6 @@ XgStatus XgTheme_SetVariable(XgTheme theme, const char* name, const char* expr,
     const XgStatus st = checkThemeAccess(eng, theme, &obj);
     if (st != XG_OK) {
         return st;
-    }
-    if (strlen(name) >= static_cast<size_t>(kNameLen)) {
-        return XG_BAD_PARAM;
     }
     for (int32_t i = 0; i < obj->varCount; ++i) {
         if (equalTextExact(obj->vars[i].name, name)) {
@@ -520,8 +671,91 @@ XgStatus XgTheme_SetVariable(XgTheme theme, const char* name, const char* expr,
     slot.hasValue = !isRef;
     obj->varCount++;
     obj->generation++;
-    /* 变量改值 ⇒ 只重编译引用了该变量的控件 */
-    XgI_StyleInvalidateVariableLocked(eng, name);
+    /* 变量改值 ⇒ 只重编译引用了该变量的规则 */
+    invalidateVariableScopeLocked(eng, name);
+    return XG_OK;
+}
+
+XgStatus XgTheme_SetVariableOverwrite(XgTheme theme, const char* name, const char* expr,
+                                      XgLengthUnit unit) {
+    const XgStatus pcheck = checkVariableWriteParams(name, expr, unit);
+    if (pcheck != XG_OK) {
+        return pcheck;
+    }
+    StyleEngine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.mutex);
+    StyleTheme* obj = nullptr;
+    const XgStatus st = checkThemeAccessStrict(eng, theme, &obj);
+    if (st != XG_OK) {
+        return st;
+    }
+    XgStyleValue value;
+    char ref[kNameLen];
+    bool isRef = false;
+    const XgStatus pst = parseVarExpression(expr, unit, &value, ref, &isRef);
+    if (pst != XG_OK) {
+        return pst;
+    }
+    /* 覆盖：同名即替换旧值（与 SetVariable 的"同名即已存在"是两种契约）；
+       不存在即新建（变量表满了才是 XG_RANGE）。 */
+    int32_t slot = -1;
+    for (int32_t i = 0; i < obj->varCount; ++i) {
+        if (equalTextExact(obj->vars[i].name, name)) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        if (obj->varCount >= kMaxVars) {
+            return XG_RANGE;
+        }
+        slot = obj->varCount;
+        obj->varCount++;
+        memset(&obj->vars[slot], 0, sizeof(obj->vars[slot]));
+        copyText(obj->vars[slot].name, kNameLen, name);
+    }
+    StyleVar& var = obj->vars[slot];
+    copyText(var.ref, kNameLen, ref);
+    var.value = value;
+    var.unit = unit;
+    var.hasValue = !isRef;
+    obj->generation++;
+    /* 变量改值 ⇒ 只重编译引用了该变量的规则 */
+    invalidateVariableScopeLocked(eng, name);
+    return XG_OK;
+}
+
+XgStatus XgTheme_UnsetVariable(XgTheme theme, const char* name) {
+    const XgStatus pcheck = checkVariableName(name);
+    if (pcheck != XG_OK) {
+        return pcheck;
+    }
+    StyleEngine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.mutex);
+    StyleTheme* obj = nullptr;
+    const XgStatus st = checkThemeAccessStrict(eng, theme, &obj);
+    if (st != XG_OK) {
+        return st;
+    }
+    int32_t slot = -1;
+    for (int32_t i = 0; i < obj->varCount; ++i) {
+        if (equalTextExact(obj->vars[i].name, name)) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        return XG_NOT_FOUND;  /* 响亮失败：不存在即报错，不静默 */
+    }
+    /* 删除：后继槽位前移（保持表内顺序 ⇒ 覆盖与回读的顺序稳定） */
+    for (int32_t i = slot; i + 1 < obj->varCount; ++i) {
+        obj->vars[i] = obj->vars[i + 1];
+    }
+    obj->varCount--;
+    memset(&obj->vars[obj->varCount], 0, sizeof(obj->vars[obj->varCount]));
+    obj->generation++;
+    /* 删除 ⇒ 引用它的规则回落内置默认值 ⇒ 同样要重编译 */
+    invalidateVariableScopeLocked(eng, name);
     return XG_OK;
 }
 

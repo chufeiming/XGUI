@@ -2372,7 +2372,9 @@ XGUI/Widget/Theme.h	FUNC	XgTheme_Create	XgTheme* out
 XGUI/Widget/Theme.h	FUNC	XgTheme_SetMode	XgTheme theme, XgThemeMode mode
 XGUI/Widget/Theme.h	FUNC	XgTheme_SetStyleSheet	XgTheme theme, XgStyleSheet sheet
 XGUI/Widget/Theme.h	FUNC	XgTheme_SetVariable	XgTheme theme, const char* name, const char* expr, XgLengthUnit unit
+XGUI/Widget/Theme.h	FUNC	XgTheme_SetVariableOverwrite	XgTheme theme, const char* name, const char* expr, XgLengthUnit unit
 XGUI/Widget/Theme.h	FUNC	XgTheme_SyncPlatform	XgTheme theme, XgHandle platformTheme, uint64_t* outGeneration
+XGUI/Widget/Theme.h	FUNC	XgTheme_UnsetVariable	XgTheme theme, const char* name
 XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_CHECKABLE	0x0001
 XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_DISABLED	0x0002
 XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_HIDDEN	0x0004
