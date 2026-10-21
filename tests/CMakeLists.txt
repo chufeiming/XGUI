@@ -21,6 +21,12 @@ if(xgui_unit_srcs)
     if(TARGET xgui_core)
         target_link_libraries(xgui_tests PRIVATE xgui_core)
     endif()
+    # ⚠ Component 是**可选库**（不进 xgui_core）⇒ 测试要**显式链它**，
+    # 否则"库根本没被测"这件事没有任何检查会发现（测试会因自己 include 了
+    # 实现 .cpp 而全绿，与库产物是否正确无关）。
+    if(TARGET xgui_component)
+        target_link_libraries(xgui_tests PRIVATE xgui_component)
+    endif()
     add_test(NAME xgui_unit COMMAND xgui_tests)
 
     # ── 契约测试（公共头 ABI 断言；枚举即 ABI） ───────────────────────────
