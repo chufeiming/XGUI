@@ -254,6 +254,45 @@ def mut_implcheck(root: str) -> str:
     return "把 XgStatus_Segment 的真实实现换成桩（src/Core/Status.cpp，非 Stubs 目录）"
 
 
+# ── G-6：句柄分区号唯一性 ──────────────────────────────────────────────────
+# ⚠ 这两条造的是**合法状态**（能编译、能链接，只是违反了"分区号唯一"的契约）：
+#   改的是常量**值**或**新增一个合规的常量声明**，不是语法错误 ⇒
+#   编译器不会拦 ⇒ 只有门禁能抓（这正是本仓真实事故的形态：
+#   负责人凭印象让 L2 "用分区 4"，而 4 已被 L1 光标占用）。
+
+def mut_partcheck_collision(root: str) -> str:
+    """G-6：**跨层撞号** —— 把 L2 图像句柄表的分区号改成 L1 光标已占用的 4。
+
+    预期：门禁判红，且**点名双方**（抢号方 `XG_DRAW_PARTITION` 与受害方
+    `XG_PARTITION_CURSOR`）—— 只报"有冲突"而不点名，等于没人能修。
+    """
+    p = os.path.join(root, "src", "Draw", "Internal", "ImageStore.h")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = "#define XG_DRAW_PARTITION 5u"
+    new = "#define XG_DRAW_PARTITION 4u"
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "把 L2 Draw 图像句柄表的分区号从 5 改成 4（L1 光标已占用 4）"
+
+
+def mut_partcheck_new_layer(root: str) -> str:
+    """G-6：**新层忘了登记** —— 造一个权威表里没有的分区常量。
+
+    预期：门禁判红并指出"该分区号未登记"（= 门禁的"新层忘了登记"这一条）。
+    """
+    p = os.path.join(root, "src", "Draw", "Internal", "__Selftest_Part.h")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write("/* 自检用：新层自持句柄表，但忘了在权威表登记分区号 */\n"
+                "#ifndef XGUI_DRAW_INTERNAL__SELFTEST_PART_H\n"
+                "#define XGUI_DRAW_INTERNAL__SELFTEST_PART_H\n"
+                "#define XG_SELFTEST_PARTITION 6u\n"
+                "#endif\n")
+    return "新增一个定义 XG_SELFTEST_PARTITION = 6 的头（权威表里没有这个分区号）"
+
+
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词) ───────────────
 CASES = [
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
@@ -271,6 +310,9 @@ CASES = [
     ("G-重复定义", "dupcheck.py", (), mut_dupcheck, "XG_SELFTEST_DUP_MACRO"),
     ("G-跨层同名", "crosscheck.py", (), mut_crosscheck, "XgSelftestCrossName"),
     ("G-真实实现", "implcheck.py", (), mut_implcheck, "XgStatus_Segment"),
+    ("G-分区/跨层撞号", "partcheck.py", (), mut_partcheck_collision, "XG_DRAW_PARTITION"),
+    ("G-分区/跨层撞号-点名受害方", "partcheck.py", (), mut_partcheck_collision, "XG_PARTITION_CURSOR"),
+    ("G-分区/新层忘了登记", "partcheck.py", (), mut_partcheck_new_layer, "分区号未登记"),
 ]
 
 

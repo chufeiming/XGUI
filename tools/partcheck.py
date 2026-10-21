@@ -114,7 +114,7 @@ class Site:
     def owner(self) -> str:
         """人类可读的占用者标识（层 / 常量名 / 位置）。"""
         tag = self.name if self.named else "<字面量>"
-        return "%s %s（%s:%d，%s）" % (self.layer, tag, self.file, self.line, self.name or "无具名常量")
+        return "%s / %s（%s:%d）" % (self.layer, tag, self.file, self.line)
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
         return "<Site %d %s:%d %s>" % (self.value, self.file, self.line, self.name)
@@ -387,11 +387,15 @@ def main() -> int:
         doc_rows = doc_by_value.get(value, [])
         doc_group = doc_rows[0].group if doc_rows else ""
         if len(layers) > 1 and not doc_group:
-            detail = "\n".join(
-                "  · %s —— 权威表登记：%s"
-                % (o.owner, ("%s（%s:%d）" % (r.owner, r.file, r.line))
-                   if any(r.file == o.file for r in doc_rows) else "**未登记**")
-                for o in owners)
+            detail_parts = []
+            for o in owners:
+                hit = [r for r in doc_rows if r.file == o.file]
+                if hit:
+                    reg = "%s（%s:%d）" % (hit[0].owner, hit[0].file, hit[0].line)
+                else:
+                    reg = "**未登记**"
+                detail_parts.append("  · %s —— 权威表登记：%s" % (o.owner, reg))
+            detail = "\n".join(detail_parts)
             problems.append(
                 "分区 %s 被 **%d 个层**（%s）共用，但权威表未登记共享组"
                 " ⇒ 外来句柄会穿过分区闸门：\n%s"
