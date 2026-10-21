@@ -69,10 +69,18 @@ enum class EditKind : int32_t {
 };
 
 /// 一条编辑记录（增量编辑日志的元素；也是撤销栈的元素）。
+///
+/// ⚠ **必须同时记两个坐标系下的区间终点**（本次实测踩中）：编辑会让后续文本
+///   整体左移/右移，于是"被替换的那段"在编辑前与编辑后**不是同一段字节**。
+///   · `preEnd`  = 编辑**前**被替换区间的终点（= 插入前的区间尾）；
+///   · `postEnd` = 编辑**后**该区间在文本中的终点（= 插入后的区间尾）。
+///   撤销 = 用 postEnd 定位"刚写进去的那段"并换回 oldText；
+///   重做 = 用 preEnd 定位"当初被换掉的那段"并重放 newText。
 struct EditOp {
     EditKind  kind = EditKind::Insert;  ///< 编辑种类
-    Position  start{0, 0};               ///< 编辑起点
-    Position  endAfter{0, 0};            ///< 编辑**之后**的区间终点
+    Position  start{0, 0};               ///< 编辑起点（两坐标系相同）
+    Position  preEnd{0, 0};              ///< 编辑**前**的区间终点
+    Position  postEnd{0, 0};             ///< 编辑**后**的区间终点
     std::string newText;                 ///< 写入的文本（删除时为空）
     std::string oldText;                 ///< 被替换掉的文本（插入时为空）
 };
@@ -96,27 +104,7 @@ public:
      * @note 会清空编辑日志与撤销指针（装载 = 新文档）。
      */
     void SetText(std::string_view text) {
-        lines_.clear();
-        std::string current;
-        for (size_t i = 0; i < text.size(); ++i) {
-            const char c = text[i];
-            if (c == '\r') {
-                if (i + 1 < text.size() && text[i + 1] == '\n') {
-                    ++i;  // CRLF → 一行
-                }
-                lines_.push_back(current);
-                current.clear();
-                continue;
-            }
-            if (c == '\n') {
-                lines_.push_back(current);
-                current.clear();
-                continue;
-            }
-            current.push_back(c);
-        }
-        lines_.push_back(current);
-        RebuildOffsets();
+        RebuildFromFlat(text);
         log_.clear();
         undoDepth_ = 0;
         cursor_ = Position{0, 0};
@@ -278,14 +266,15 @@ public:
         EditOp op;
         op.kind = inserted.empty() ? EditKind::Delete : EditKind::Insert;
         op.start = s;
-        op.endAfter = Advance(s, inserted);
+        op.preEnd = e;                                  // 编辑前的区间终点
+        op.postEnd = inserted.empty() ? s : Advance(s, inserted);  // 编辑后的区间终点
         op.newText = inserted;
         op.oldText = old;
         log_.push_back(op);
         undoDepth_ = log_.size();
-        cursor_ = op.endAfter;
-        selection_ = TextRange{op.endAfter, op.endAfter};
-        RebuildOffsets();
+        cursor_ = op.postEnd;
+        selection_ = TextRange{op.postEnd, op.postEnd};
+        RebuildFlatFromLines();
         return true;
     }
 
@@ -303,8 +292,10 @@ public:
     int32_t LogLength() const { return static_cast<int32_t>(log_.size()); }
 
     /**
-     * @brief 撤销一步（逆放最后一条生效记录）。
+     * @brief 撤销一步（把"刚写进去的那段"换回旧文本）。
      * @return true 表示确实撤销了一步。
+     * @note 用**编辑后**的区间终点定位（postEnd）——编辑会让后续文本移位，
+     *       用编辑前的终点会删错一段（本次实测踩中：撤销删掉了行首三个字符）。
      */
     bool Undo() {
         if (!CanUndo()) {
@@ -312,25 +303,26 @@ public:
         }
         --undoDepth_;
         const EditOp& op = log_[undoDepth_];
-        ApplyRangeReplace(op.start, op.endAfter, op.oldText);
+        ApplyRangeReplace(op.start, op.postEnd, op.oldText);
         cursor_ = op.start;
         selection_ = TextRange{op.start, op.start};
         return true;
     }
 
     /**
-     * @brief 重做一步（正放下一条待重放记录）。
+     * @brief 重做一步（把"当初被换掉的那段"按原样重放）。
      * @return true 表示确实重做了一步。
+     * @note 用**编辑前**的区间终点定位（preEnd）。
      */
     bool Redo() {
         if (!CanRedo()) {
             return false;
         }
         const EditOp& op = log_[undoDepth_];
-        ApplyRangeReplace(op.start, op.endAfter, op.newText);
+        ApplyRangeReplace(op.start, op.preEnd, op.newText);
         ++undoDepth_;
-        cursor_ = op.endAfter;
-        selection_ = TextRange{op.endAfter, op.endAfter};
+        cursor_ = op.postEnd;
+        selection_ = TextRange{op.postEnd, op.postEnd};
         return true;
     }
 
@@ -534,20 +526,89 @@ private:
         return Position{line, column};
     }
 
-    /// 重建行偏移表与扁平文本。
+    /// 重建行表与扁平文本（**不动编辑日志**；撤销/重做走这条路）。
+    ///
+    /// **快路径**：文本里没有 '\r' ⇒ 直接按 '\n' 切分（一次拷贝 + 一次扫描），
+    /// 这是绝大多数文档的常态；慢路径（存在 '\r'）才逐字符规范化。
+    void RebuildFromFlat(std::string_view src) {
+        lines_.clear();
+        lineOffsets_.clear();
+        if (src.find('\r') == std::string_view::npos) {
+            /* 快路径：无 '\r' ⇒ 行 = 按 '\n' 切出的片段，扁平文本 = 原文。 */
+            flat_.assign(src.begin(), src.end());
+            size_t pos = 0;
+            while (pos <= flat_.size()) {
+                const size_t nl = flat_.find('\n', pos);
+                const size_t end = (nl == std::string::npos) ? flat_.size() : nl;
+                lines_.emplace_back(flat_.substr(pos, end - pos));
+                if (nl == std::string::npos) {
+                    break;
+                }
+                pos = nl + 1;
+            }
+        } else {
+            /* 慢路径：CRLF / CR 一律折成 '\n'。 */
+            flat_.clear();
+            std::string current;
+            size_t i = 0;
+            while (i < src.size()) {
+                const char c = src[i];
+                if (c == '\r') {
+                    lines_.push_back(current);
+                    flat_.append(current);
+                    current.clear();
+                    flat_.push_back('\n');
+                    if (i + 1 < src.size() && src[i + 1] == '\n') {
+                        ++i;
+                    }
+                    ++i;
+                    continue;
+                }
+                if (c == '\n') {
+                    lines_.push_back(current);
+                    flat_.append(current);
+                    current.clear();
+                    flat_.push_back('\n');
+                    ++i;
+                    continue;
+                }
+                current.push_back(c);
+                ++i;
+            }
+            lines_.push_back(current);
+            flat_.append(current);
+        }
+        RebuildOffsets();
+    }
+
+    /// 按行表重建扁平文本（编辑后调用）。
+    void RebuildFlatFromLines() {
+        size_t total = 0;
+        for (const std::string& line : lines_) {
+            total += line.size();
+        }
+        if (lines_.size() > 1u) {
+            total += lines_.size() - 1u;  // 行间 '\n'
+        }
+        flat_.clear();
+        flat_.reserve(total);
+        for (size_t i = 0; i < lines_.size(); ++i) {
+            flat_.append(lines_[i]);
+            if (i + 1 < lines_.size()) {
+                flat_.push_back('\n');
+            }
+        }
+        RebuildOffsets();
+    }
+
+    /// 重建行偏移表（扁平文本已在 RebuildFromFlat 里建好）。
     void RebuildOffsets() {
         lineOffsets_.clear();
         lineOffsets_.reserve(lines_.size());
-        flat_.clear();
         size_t offset = 0;
         for (size_t i = 0; i < lines_.size(); ++i) {
             lineOffsets_.push_back(offset);
-            flat_.append(lines_[i]);
-            offset += lines_[i].size();
-            if (i + 1 < lines_.size()) {
-                flat_.push_back('\n');
-                ++offset;
-            }
+            offset += lines_[i].size() + 1u;  // 行尾 '\n'（最后一行没有，但偏移表按"下一行起点"计）
         }
     }
 
@@ -560,7 +621,7 @@ private:
         }
         const std::string merged = flat_.substr(0, offS) + std::string(text) +
                                   flat_.substr(offE);
-        SetText(merged);
+        RebuildFromFlat(merged);
     }
 
     /// 大小写不敏感查找（ASCII 折叠；UTF-8 多字节字节原样比较）。
