@@ -7,10 +7,14 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **图像控件持有的是"图像句柄"，不是"像素数据"**：`XgImage` 是 L0 的
- *      类型化句柄（Core/Handle.h），它可跨 Arena 存活、可被多处共享；L2 的
- *      `XgImageData` 是**作用域内**的解码产物（arena-scoped），把它直接交给
- *      控件会让控件的寿命被某个 Arena 绑架。故本头只接受句柄。
+ *      **图像控件持有的是"解码后的图像数据"，不是"图像句柄"**：`XgImage` 虽在
+ *      Core/Handle.h 里预留了句柄别名，但**全仓没有任何生产者**（L0 公共面只有
+ *      只读查询 `XgObject_Class` / `XgObject_Affinity`，没有通用对象创建口）
+ *      ⇒ 用它等于承诺一个不存在的对象，控件的图像源将永远填不上。
+ *      L2 的 `XgImage_Decode()` 是**真实生产者**，产出 arena-scoped 的
+ *      `XgImageData*`。故本头直接收 `const XgImageData*`（**借用**：宿主须在
+ *      控件可见期间保持其 Arena 存活），控件不复制像素。
+ *      **将来若 L2 具备跨 Arena 的句柄生产者，再评估切换**（登记为待 v2）。
  *
  *      **缩放模式是"四种明确语义"，不是"一个缩放因子"**：等比适配（FIT，
  *      letterbox）与等比铺满（FILL，cover）保持宽高比、留边不同；拉伸
@@ -22,7 +26,8 @@
  *      本头的替代文本与 a11y 名称是**同一份事实**（a11y 名称的优先级里，
  *      显式设置最高），不另开第二套命名通道。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
+ *  依赖:   core/status、core/handle、draw/image、widget/a11y、widget/widget
+ *          （仅允许向下依赖；draw/image 为 L2，方向向下）
  *  导出:   XgImageWidget、XG_ROLE_IMAGE_DEFAULT、XgImageScaleMode、
  *          XgImageWidget_*
  *  不变量: 图像源句柄至多一个；替代文本恒为 NUL 结尾的 UTF-8
@@ -31,6 +36,8 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：图像控件值模型骨架）
  *      2026-10-21  rev2  追加缩放模式与替代文本（补齐呈现层）
+ *      2026-10-21  rev3  图像源由 `XgImage` 句柄改为 `const XgImageData*`
+ *                      （负责人裁定：句柄全仓无生产者，L2 解码器才是真源）
  *============================================================================*/
 #ifndef XGUI_WIDGET_IMAGE_H
 #define XGUI_WIDGET_IMAGE_H
@@ -40,6 +47,7 @@
 
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
+#include "XGUI/Draw/Image.h"
 #include "XGUI/Widget/A11y.h"
 #include "XGUI/Widget/Widget.h"
 
@@ -69,28 +77,28 @@ typedef enum XgImageScaleMode {
 /**
  * @brief 设置图像源。[STABLE]
  * @param[in] widget 图像控件句柄。
- * @param[in] image  图像句柄（XG_HANDLE_NULL 表示无图像）。
+ * @param[in] image  图像数据（NULL 表示无图像）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   widget 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在控件可见期间
- *       保持图像有效。
+ * @note 图像数据是**借用**（arena-scoped）：控件不取得所有权、也不复制像素，
+ *       宿主须在控件可见期间保持其 Arena 存活。
  * @see XgImageWidget_AskImage()
  */
-XgStatus XgImageWidget_SetImage(XgImageWidget widget, XgImage image);
+XgStatus XgImageWidget_SetImage(XgImageWidget widget, const XgImageData* image);
 
 /**
  * @brief 查询图像源。[STABLE]
  * @param[in]  widget 图像控件句柄。
- * @param[out] out    图像句柄（无图像时为 XG_HANDLE_NULL）。
+ * @param[out] out    图像数据（**borrowed**；无图像时为 NULL）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   widget 或 out 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @see XgImageWidget_SetImage()
  */
-XgStatus XgImageWidget_AskImage(XgImageWidget widget, XgImage* out);
+XgStatus XgImageWidget_AskImage(XgImageWidget widget, const XgImageData** out);
 
 /**
  * @brief 设置缩放模式。[STABLE]

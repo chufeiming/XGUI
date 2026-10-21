@@ -11,12 +11,17 @@
  *      压成布尔会丢掉"部分选中"（父项下子项部分勾选时的半选）——这是文件
  *      管理器"全选/半选"必须表达的状态。故本头用**显式枚举**表达勾选态。
  *
- *      **勾选态与交互状态位是"一个事实、两个视图"**：勾选态是控件的值，
- *      `XG_STATE_CHECKED` / `XG_STATE_INDETERMINATE` 是它在交互层与 a11y
- *      层的投影（09 篇 §7.3）。二者必须**恒等**：设置勾选态即同步置/清对应
- *      状态位，反之不成立——状态位是**可外部设置**的，若允许只改状态位，
- *      控件的值与它的外观就会分叉。交互层的不变量已写明 CHECKED 与
- *      INDETERMINATE 互斥（09 篇 §4.1），本头沿用。
+ *      **勾选态与交互状态位是"一个事实、两个视图"**：状态位是**唯一存储**，
+ *      勾选态是它的**读侧视图**（09 篇 §7.3）。`XG_STATE_CHECKED` /
+ *      `XG_STATE_INDETERMINATE` 属交互层白名单里**可外部设置**的语义位；
+ *      若控件另存一份勾选态，就会出现**两个事实源**，二者可能分叉（状态位已置
+ *      而控件值未置 ⇒ "到底勾没勾"没有答案）。故控件**不缓存第二份**：读勾选态
+ *      即读状态位，设勾选态即写状态位（并保证 CHECKED 与 INDETERMINATE 互斥）。
+ *
+ *      **外部直写状态位是"低层入口"**：`XgInteraction_SetState()` 能置
+ *      `XG_STATE_CHECKED`，此时勾选态随之改变（单一存储的必然结果），但
+ *      **不**触发 RADIO 同父互斥、**不**触发变更回调——那两项是控件层语义。
+ *      需要互斥与回调的宿主请走 `XgToggle_SetCheckState()`。
  *
  *      **单选互斥按"同父 + RADIO 角色"判定，不另设组对象**：单选按钮天然
  *      属于一个表单面板，同一父控件下的单选按钮互斥（GTK 语义）。若另开
@@ -27,12 +32,14 @@
  *  导出:   XgToggle、XG_ROLE_TOGGLE_DEFAULT、XG_ROLE_RADIO_DEFAULT、
  *          XgToggleCheckState、XgToggleToggledFn、XgToggle_*
  *  不变量: 勾选态恒为 未勾选/已勾选/未定 之一；XG_STATE_CHECKED 与
- *          XG_STATE_INDETERMINATE 互斥；勾选态与两状态位恒同步
+ *          XG_STATE_INDETERMINATE 互斥；勾选态与两状态位**恒同步**
+ *          （状态位为唯一存储 ⇒ 同步恒成立，不依赖"同步动作"）
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：开关/复选/单选值模型骨架）
  *      2026-10-21  rev2  追加标签与变更回调（补齐交互层）
+ *      2026-10-21  rev3  勾选态改为「状态位唯一存储」（消除第二事实源）
  *============================================================================*/
 #ifndef XGUI_WIDGET_TOGGLE_H
 #define XGUI_WIDGET_TOGGLE_H
@@ -93,6 +100,9 @@ typedef XgStatus (*XgToggleToggledFn)(XgToggle toggle, XgToggleCheckState state,
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 同步置/清 `XG_STATE_CHECKED` 与 `XG_STATE_INDETERMINATE`（二者互斥）。
+ * @note 状态位是勾选态的**唯一存储**：本函数是**受控入口**（附带 RADIO 同父
+ *       互斥与变更回调）；经 `XgInteraction_SetState()` 直写状态位同样会改变
+ *       勾选态，但**不**触发互斥与回调。
  * @note 角色为 RADIO 且本控件被置为已勾选时，同一父控件下其它 RADIO 角色
  *       控件的勾选态被**自动取消**（单选互斥）。
  * @see XgToggle_AskCheckState()
@@ -107,6 +117,7 @@ XgStatus XgToggle_SetCheckState(XgToggle toggle, XgToggleCheckState state);
  * @retval XG_BAD_PARAM   toggle 或 out 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 勾选态由状态位**推导**（单一存储），故本读值不会与交互层状态分叉。
  * @see XgToggle_SetCheckState()
  */
 XgStatus XgToggle_AskCheckState(XgToggle toggle, XgToggleCheckState* out);

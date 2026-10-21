@@ -19,20 +19,26 @@
  *      打字没有答案）。故只读态**只**由状态位表达，编辑接口在被拒时返回
  *      `XG_READONLY`。
  *
- *      **密码态是"显示策略"而不是"另一种值"**：密码输入的**值仍是明文**
- *      （否则剪贴板、输入法、无障碍朗读都拿不到真值），只是绘制期以掩码
- *      呈现。这与 `XG_STYLE_PROP_CARET_COLOR` 属同一层——显示归显示，值归值。
+ *      **密码态是"显示策略"而不是"另一种值"，但呈现面必须包含朗读**：密码输入
+ *      的**值仍是明文**（否则剪贴板、输入法、宿主校验都拿不到真值），绘制期以
+ *      掩码呈现。**无障碍朗读同样必须掩码**——屏幕阅读器会把控件文本念出来，
+ *      在公共场合朗读明文密码是**信息泄漏**；故 a11y 的可访问名称、描述与朗读
+ *      路径取**掩码值**而非明文。只有**程序化读取**（`XgTextLine_AskText`、
+ *      宿主自办的剪贴板处理）才得明文。这与 `XG_STYLE_PROP_CARET_COLOR` 属
+ *      同一层——显示归显示，值归值。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
  *  导出:   XgTextLine、XG_ROLE_TEXTLINE_DEFAULT、XgTextLineChangedFn、
  *          XgTextLine_*
  *  不变量: 文本恒为 NUL 结尾的 UTF-8；超长写入被拒（返回 XG_RANGE）而不截断；
- *          XG_STATE_READONLY 置位时编辑接口返回 XG_READONLY
+ *          XG_STATE_READONLY 置位时编辑接口返回 XG_READONLY；
+ *          密码态下**绘制与无障碍朗读恒为掩码**（朗读明文即信息泄漏）
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：单行输入值模型骨架）
  *      2026-10-21  rev2  追加长度上限、密码态与变更回调（补齐行为层）
+ *      2026-10-21  rev3  密码态补明「无障碍朗读亦须掩码」（防信息泄漏）
  *============================================================================*/
 #ifndef XGUI_WIDGET_TEXTLINE_H
 #define XGUI_WIDGET_TEXTLINE_H
@@ -134,8 +140,9 @@ XgStatus XgTextLine_AskMaxLength(XgTextLine line, int32_t* out);
  * @retval XG_BAD_PARAM   line 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 密码态**只影响呈现**：文本值仍是明文，剪贴板与无障碍朗读取到的也是
- *       明文——这是"显示策略"与"值"的分离。
+ * @note 密码态**只影响呈现**：文本值仍是明文，程序化读取（`XgTextLine_AskText`）
+ *       与宿主自办的剪贴板操作拿到的也是明文；**但绘制与无障碍朗读一律掩码**
+ *       ——朗读明文密码是信息泄漏（负责人裁定，2026-10-21）。
  * @see XgTextLine_AskPassword()
  */
 XgStatus XgTextLine_SetPassword(XgTextLine line, bool password);

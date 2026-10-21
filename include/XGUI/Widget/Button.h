@@ -24,7 +24,8 @@
  *      一套（Qt 的父子析构序、GTK 的 signal 引用计数，在纯 C ABI 下都无处
  *      安放）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、widget/a11y、widget/widget（仅允许向下依赖）
+ *  依赖:   core/status、core/handle、draw/image、widget/a11y、widget/widget
+ *          （仅允许向下依赖；draw/image 为 L2，方向向下）
  *  导出:   XgButton、XG_ROLE_BUTTON_DEFAULT、XgButtonClickedFn、XgButton_*
  *  不变量: 按钮文本恒为 NUL 结尾的 UTF-8；点击回调至多一个；XG_STATE_DISABLED
  *          置位时不触发点击回调
@@ -33,6 +34,8 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件公共头：按钮值模型骨架）
  *      2026-10-21  rev2  追加图标源与点击回调（补齐交互/呈现层）
+ *      2026-10-21  rev3  图标源由 `XgImage` 句柄改为 `const XgImageData*`
+ *                      （负责人裁定：句柄全仓无生产者，L2 解码器才是真源）
  *============================================================================*/
 #ifndef XGUI_WIDGET_BUTTON_H
 #define XGUI_WIDGET_BUTTON_H
@@ -42,6 +45,7 @@
 
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
+#include "XGUI/Draw/Image.h"
 #include "XGUI/Widget/A11y.h"
 #include "XGUI/Widget/Widget.h"
 
@@ -100,28 +104,28 @@ XgStatus XgButton_AskText(XgButton button, const char** out, int32_t* len);
 /**
  * @brief 设置按钮图标。[STABLE]
  * @param[in] button 按钮控件句柄。
- * @param[in] icon   图像句柄（XG_HANDLE_NULL 表示无图标）。
+ * @param[in] icon   图像数据（NULL 表示无图标）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   button 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 图像句柄是**借用**：控件不取得图像的所有权，宿主须在按钮可见期间
- *       保持图像有效。
+ * @note 图像数据是**借用**（arena-scoped）：控件不取得所有权、也不复制像素，
+ *       宿主须在按钮可见期间保持其 Arena 存活。
  * @see XgButton_AskIcon()
  */
-XgStatus XgButton_SetIcon(XgButton button, XgImage icon);
+XgStatus XgButton_SetIcon(XgButton button, const XgImageData* icon);
 
 /**
  * @brief 查询按钮图标。[STABLE]
  * @param[in]  button 按钮控件句柄。
- * @param[out] out    图像句柄（无图标时为 XG_HANDLE_NULL）。
+ * @param[out] out    图像数据（**borrowed**；无图标时为 NULL）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   button 或 out 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @see XgButton_SetIcon()
  */
-XgStatus XgButton_AskIcon(XgButton button, XgImage* out);
+XgStatus XgButton_AskIcon(XgButton button, const XgImageData** out);
 
 /**
  * @brief 注册按钮点击回调。[STABLE]
