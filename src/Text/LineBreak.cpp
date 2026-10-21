@@ -370,6 +370,14 @@ XgStatus XgLineBreak_Split(const XgBidiPara* para, const XgLineBreakParams* para
         box.runCount = runCount;
         lineStart = lineEnd;
     }
+    /* ⚠ **必须回填调用方的数组**：`outLines` 是调用方给的行盒缓冲，
+     *   本函数此前只填了 Arena 里的那份 ⇒ 调用方读到的是**未初始化的缓冲**
+     *   （行盒全 0 ⇒ "行首尾相接、覆盖输入区间"的不变量全线失守）。
+     *   Arena 那份按契约仍是 arena-scoped 的产物（"输出数组为 arena-scoped"），
+     *   故两者都保留：生成在 Arena，回填给调用方。 */
+    if (lineCount > 0) {
+        memcpy(outLines, lines, static_cast<size_t>(lineCount) * sizeof(XgLineBox));
+    }
     *outCount = lineCount;
     return XG_OK;
 }

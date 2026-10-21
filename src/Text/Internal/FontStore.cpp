@@ -272,17 +272,21 @@ XgStatus parseFontBlob(const uint8_t* bytes, size_t size, FontFace* outFace) {
     face.format = XG_FONT_FORMAT_BITMAP;
     face.colorSource = XG_GLYPH_COLOR_NONE;
     face.unitsPerEm = unitsPerEm;
-    face.ascent = readI16(bytes + 12);
-    face.descent = readI16(bytes + 14);
-    face.lineGap = readI16(bytes + 16);
-    face.underlinePosition = readI16(bytes + 18);
-    face.underlineThickness = readI16(bytes + 20);
-    face.strikeoutPosition = readI16(bytes + 22);
-    face.strikeoutThickness = readI16(bytes + 24);
-    face.fsType = readU16(bytes + 26);
-    face.style = (bytes[30] <= 2u) ? static_cast<XgFontStyle>(bytes[30]) : XG_FONT_STYLE_NORMAL;
-    face.weight = static_cast<XgFontWeight>(static_cast<uint32_t>(bytes[31]) * 100u);
-    face.stretch = static_cast<XgFontStretch>(static_cast<uint32_t>(bytes[32]) * 100u);
+    /* ⚠ **元数据偏移必须与文件头的 XGBF1 布局逐条对齐**（glyphCount 是 **u32**，
+     *   占 10..13 ⇒ 其后的字段从 **14** 起；早前误按 u16 排布，整体前移了 2
+     *   字节 ⇒ ascent 读成 0、fsType 读成 strikeoutThickness ⇒ 字体度量全错）。
+     *   布局见本文件头"XGBF1 字体字节格式"表。 */
+    face.ascent = readI16(bytes + 14);
+    face.descent = readI16(bytes + 16);
+    face.lineGap = readI16(bytes + 18);
+    face.underlinePosition = readI16(bytes + 20);
+    face.underlineThickness = readI16(bytes + 22);
+    face.strikeoutPosition = readI16(bytes + 24);
+    face.strikeoutThickness = readI16(bytes + 26);
+    face.fsType = readU16(bytes + 28);
+    face.style = (bytes[32] <= 2u) ? static_cast<XgFontStyle>(bytes[32]) : XG_FONT_STYLE_NORMAL;
+    face.weight = static_cast<XgFontWeight>(static_cast<uint32_t>(bytes[33]) * 100u);
+    face.stretch = static_cast<XgFontStretch>(static_cast<uint32_t>(bytes[34]) * 100u);
     if (face.weight < 1u) {
         face.weight = XG_FONT_WEIGHT_NORMAL;
     }

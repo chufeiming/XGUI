@@ -186,8 +186,9 @@ XG_TEST(TextFontDb, ScanBumpsGenerationAndKeepsExistingFaces) {
 }
 
 XG_TEST(TextFontDb, HostProvidedFontBytesAreRegisteredAndParsed) {
-    /* 宿主把字体字节交给内核 ⇒ 内核用同一套解析器登记为 face。 */
-    std::vector<uint8_t> blob = hostFontBytes("Host Font");
+    /* 宿主把字体字节交给内核 ⇒ 内核用同一套解析器登记为 face。
+     * ⚠ 家族名必须与内建家族**等长**（夹具按等长替换家族名，见 hostFontBytes）。 */
+    std::vector<uint8_t> blob = hostFontBytes("HostFamily12");
     CHECK(!blob.empty());
     xgui::text::fontRegistry().clearSources();
     CHECK_EQ(xgui::text::fontRegistry().addSource(blob.data(), blob.size()),
@@ -195,13 +196,13 @@ XG_TEST(TextFontDb, HostProvidedFontBytesAreRegisteredAndParsed) {
 
     XgFontDb* db = nullptr;
     CHECK_EQ(XgFontDb_Open(&db), static_cast<long long>(XG_OK));
-    XgFontDesc desc = makeDesc("Host Font", 16.0f);
+    XgFontDesc desc = makeDesc("HostFamily12", 16.0f);
     XgHandle font = XG_HANDLE_NULL;
     CHECK_EQ(XgFontDb_Match(db, &desc, &font), static_cast<long long>(XG_OK));
     CHECK_NE(font, XG_HANDLE_NULL);
     XgHandle fonts[4];
     int32_t count = -1;
-    CHECK_EQ(XgFontDb_AskFamily(db, "Host Font", fonts, 4, &count),
+    CHECK_EQ(XgFontDb_AskFamily(db, "HostFamily12", fonts, 4, &count),
              static_cast<long long>(XG_OK));
     CHECK_EQ(count, 1);
     XgFontDb_Close(db);
