@@ -35,13 +35,20 @@
  *============================================================================*/
 #include "Gallery.h"
 
+#include "Widget/Internal/DefaultPaint.h"
+#include "Widget/Internal/StyleEngine.h"
 #include "Widget/Internal/WidgetCore.h"
 
+#include <cstdio>
+#include <cstring>
+
 #include "XGUI/Core/Mem.h"
+#include "XGUI/Draw/Image.h"
 #include "XGUI/Draw/Rect.h"
 #include "XGUI/Render/CPURaster.h"
 #include "XGUI/Render/PaintCmd.h"
 #include "XGUI/Render/PaintSink.h"
+#include "XGUI/Widget/Image.h"
 #include "XGUI/Widget/Interaction.h"
 
 namespace gallery {
@@ -202,6 +209,20 @@ XgStatus RenderCell(const ControlSpec& spec, State state, int32_t cellW, int32_t
         return st;
     }
 
+    /* 1b. 登记到样式引擎（**宿主职责**）。
+     *
+     * ⚠ 控件层只在**挂载**（有父）时自动登记样式快照；本台的格子控件是**游离
+     *   控件**（无父）⇒ 没人替它登记 ⇒ `XgStyleSheet_Compile` 会以
+     *   XG_BAD_PARAM 拒收 ⇒ 宿主样式（面板的背景/边框）永远不生效。
+     *   ⇒ 这里显式登记一次（控件释放时控件层会自动解绑，见 Widget.cpp）。
+     * ⚠ 交互状态位不在此填：状态在**装配之后**才驱动，而样式引擎的"状态变化
+     *   通知"这一路尚未接线（台账 A-048）⇒ 宿主样式不含伪类规则时无影响。 */
+    xgui_style::StyleWidgetInfo styleInfo;
+    memset(&styleInfo, 0, sizeof(styleInfo));
+    styleInfo.kind = static_cast<int32_t>(spec.kind);
+    styleInfo.parent = XG_HANDLE_NULL;
+    (void)xgui_style::XgI_StyleBindWidget(w, &styleInfo);
+
     /* 1. 装配内容（公开 API）。 */
     CellAux aux;
     if (spec.build != nullptr) {
@@ -278,13 +299,26 @@ XgStatus RenderCell(const ControlSpec& spec, State state, int32_t cellW, int32_t
 
     /* 7. 内容像素统计与空白归因。 */
     result.contentPixels = CountContent(out, cellW, cellH);
+    result.blankReason = spec.blankReason;
     if (result.contentPixels == 0) {
-        result.gap = HasDefaultPainter(spec.kind) ? Gap::Blank : Gap::NoPainter;
+        if (spec.blankReason != nullptr) {
+            /* 显式豁免（"有意为空"）：理由随目录项进清单与豁免表 ⇒ 不默默放过。 */
+            result.gap = Gap::IntentionalBlank;
+        } else {
+            result.gap = HasDefaultPainter(spec.kind) ? Gap::Blank : Gap::NoPainter;
+        }
     }
 
     /* 8. 收尾：控件必须在光栅之后销毁。 */
     (void)XgWidget_RequestDestroy(w);
     (void)XgWidget_PumpDeferredDeletes();
+    /* 9. 回收装配期资源（图像句柄 / 数据源）：在控件销毁之后。 */
+    if (spec.teardown != nullptr) {
+        const XgStatus td = spec.teardown(w, &aux);
+        if (td != XG_OK && result.paintStatus == XG_OK) {
+            result.paintStatus = td;  /* 回收失败也要如实上报（判据 B） */
+        }
+    }
     XgArena_Destroy(arena);
     return result.paintStatus;
 }

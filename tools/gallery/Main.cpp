@@ -13,13 +13,17 @@
  *      **机器可判**的断言。
  *
  *      **判据（自检模式，退出码非 0 即失败）**：
- *        · 判据 A：**有默认绘制器的格子必须非空**（空白 = 失败）。
+ *        · 判据 A：**有默认绘制器且未声明"有意为空"的格子必须非空**（空白 = 失败）。
  *          "有没有默认绘制器"现场问引擎（XgIWidget_DefaultPaint），不硬编码。
+ *          ⚠ **"有意为空"是显式豁免**：目录项逐控件声明豁免理由 ⇒ 归因写作
+ *          `INTENTIONAL_BLANK`，理由同时进清单与控制台豁免表 ⇒ 豁免可见可审；
+ *          豁免**不豁免判据 B**，也不豁免"豁免过期"告警。
  *        · 判据 B：**每个格子的装配 / 状态驱动 / 绘制状态码都必须是 XG_OK**。
  *        · 判据 C：**结构性缺口**（该 kind 没有默认绘制器 ⇒ 必然空白）单列计数
  *          并如实报出，默认不判红（否则本台永远红，失去回归网价值）；
  *          `--strict-gaps` 可把它升级为判红（引擎补齐默认绘制后即可转绿）。
- *        · 空白格子**绝不**被当成"正常"：要么判红（判据 A），要么进缺口清单。
+ *        · 空白格子**绝不**被当成"正常"：要么判红（判据 A），要么进缺口清单，
+ *          要么带理由进豁免表。
  *
  *      **确定性**：同一输入两次运行 ⇒ PNG 逐位相同（光栅确定；不读时钟；状态
  *      时间戳固定为 0；字模表只读；命令顺序 = 控件树顺序）⇒ 可进黄金快照。
@@ -74,6 +78,7 @@ constexpr uint8_t kBorderR = 70, kBorderG = 74, kBorderB = 88;
 constexpr uint8_t kGapR = 122, kGapG = 92, kGapB = 40;      ///< 结构性缺口（琥珀）
 constexpr uint8_t kFailR = 224, kFailG = 72, kFailB = 72;     ///< 空白/失败（红）
 constexpr uint8_t kErrR = 220, kErrG = 60, kErrB = 200;       ///< API 错误（品红）
+constexpr uint8_t kIntentR = 86, kIntentG = 132, kIntentB = 214;  ///< 有意为空（蓝）
 
 /// 命令行选项。
 struct Options {
@@ -81,6 +86,7 @@ struct Options {
     std::string manifestPath;                            ///< 清单输出路径（空 ⇒ 跟随 PNG）
     int32_t blankCell = -1;                              ///< 人为置空的格子号（-1 = 不注入）
     bool strictGaps = false;                             ///< 结构性缺口是否判红
+    bool staleDemo = false;                              ///< 自检：构造"豁免过期"场景（标签能画了）
 };
 
 /// 解析命令行。
@@ -96,6 +102,8 @@ Options ParseArgs(int argc, char** argv) {
             opt.blankCell = std::atoi(arg + 13);
         } else if (std::strcmp(arg, "--strict-gaps") == 0) {
             opt.strictGaps = true;
+        } else if (std::strcmp(arg, "--stale-demo") == 0) {
+            opt.staleDemo = true;
         } else {
             std::printf("未知参数: %s（用法见文件头）\n", arg);
             std::exit(2);
@@ -182,6 +190,18 @@ int main(int argc, char** argv) {
     (void)XgPlatform_AskBackendName(backend, static_cast<int32_t>(sizeof(backend)), &backendLen);
     std::printf("  后端: %s\n", backendLen > 0 ? backend : "<未知>");
 
+    /* ── 宿主样式（表面型控件的真实外观由宿主样式给出） ─────────────────── */
+    st = gallery::InstallHostStyles(opt.staleDemo);
+    if (st != XG_OK) {
+        std::printf("  [FAIL] InstallHostStyles -> %s\n", XgStatus_Text(st));
+        (void)XgPlatform_Shutdown();
+        return 2;
+    }
+    if (opt.staleDemo) {
+        std::printf("  [自检] --stale-demo：已给标签加背景 ⇒ 其\"有意为空\"豁免变"
+                    "**过期** ⇒ 应当报出\"豁免过期\"告警\n");
+    }
+
     /* ── 2. 布局与离屏表面 ─────────────────────────────────────────────── */
     const int32_t canvasW = kMargin + kNameW + cols * (kCellW + kGap) + kMargin;
     const int32_t canvasH = kMargin + kHeaderH + rows * (kCellH + kLabelH + kRowGap) + kMargin;
@@ -226,6 +246,8 @@ int main(int argc, char** argv) {
     int32_t noPainterCells = 0;///< 无默认绘制器（结构缺口）格子数
     int32_t failedCells = 0;   ///< 判红的格子数
     int32_t apiErrors = 0;     ///< 链路报错的格子数
+    int32_t intentionalBlankCells = 0;  ///< 显式豁免（"有意为空"）格子数
+    int32_t staleExemptions = 0;        ///< 豁免已过期（声明了豁免却画出了内容）
     int64_t glyphTotal = 0;    ///< 字形命令总数（L3 未落地 ⇒ 应为 0）
     int32_t paintableKinds = 0;///< 有默认绘制器的控件数
 
@@ -270,6 +292,9 @@ int main(int argc, char** argv) {
                 ++apiErrors;
             } else if (res.gap == gallery::Gap::Blank) {
                 br = kFailR; bg = kFailG; bb = kFailB;
+            } else if (res.gap == gallery::Gap::IntentionalBlank) {
+                br = kIntentR; bg = kIntentG; bb = kIntentB;
+                ++intentionalBlankCells;
             } else if (res.gap == gallery::Gap::NoPainter) {
                 br = kGapR; bg = kGapG; bb = kGapB;
                 ++noPainterCells;
@@ -278,6 +303,9 @@ int main(int argc, char** argv) {
 
             if (res.contentPixels > 0) {
                 ++nonEmpty;
+                if (spec.blankReason != nullptr) {
+                    ++staleExemptions;  /* 豁免已过期：控件现在能画出内容 */
+                }
             } else {
                 ++blankCells;
             }
@@ -345,15 +373,15 @@ int main(int argc, char** argv) {
         std::string text;
         text += "# XGUI 控件画廊清单（gallery manifest）\n";
         text += "# 列 = 交互状态（DEFAULT/HOVER/PRESS/FOCUS/SELECTED/DISABLED/EXPANDED）\n";
-        text += "# 字段: 索引 控件 状态 内容像素数 命令数 字形命令数 状态位 归因 装配/状态/绘制\n";
+        text += "# 字段: 索引 控件 状态 内容像素数 命令数 字形命令数 状态位 归因 装配/状态/绘制 | 豁免理由\n";
         for (int32_t r = 0; r < rows; ++r) {
             const gallery::ControlSpec& spec = catalog[r];
             for (int32_t c = 0; c < cols; ++c) {
                 const int32_t index = r * cols + c;
                 const gallery::CellResult& res = results[static_cast<size_t>(index)];
-                char line[256];
+                char line[512];  /* 豁免理由是中文长句 ⇒ 行缓冲留足（snprintf 仍会截断保护） */
                 std::snprintf(line, sizeof(line),
-                              "%04d %-10s %-9s %8lld %6lld %6lld 0x%08X %-16s %s/%s/%s\n",
+                              "%04d %-10s %-9s %8lld %6lld %6lld 0x%08X %-16s %s/%s/%s | %s\n",
                               static_cast<int>(index), spec.name,
                               gallery::StateName(static_cast<gallery::State>(c)),
                               static_cast<long long>(res.contentPixels),
@@ -362,7 +390,8 @@ int main(int argc, char** argv) {
                               static_cast<unsigned>(res.stateBits),
                               gallery::GapName(res.gap),
                               XgStatus_Text(res.buildStatus), XgStatus_Text(res.stateStatus),
-                              XgStatus_Text(res.paintStatus));
+                              XgStatus_Text(res.paintStatus),
+                              (res.blankReason != nullptr) ? res.blankReason : "");
                 text += line;
             }
         }
@@ -402,18 +431,38 @@ int main(int argc, char** argv) {
     std::printf("  有默认绘制器的控件: %d / %d\n", static_cast<int>(paintableKinds),
                 static_cast<int>(rows));
     std::printf("  有内容像素的格子:   %d\n", static_cast<int>(nonEmpty));
-    std::printf("  空白格子:            %d（其中结构性缺口 %d = 无默认绘制器）\n",
-                static_cast<int>(blankCells), static_cast<int>(noPainterCells));
+    std::printf("  空白格子:            %d（结构性缺口 %d = 无默认绘制器；显式豁免 %d = 有意为空）\n",
+                static_cast<int>(blankCells), static_cast<int>(noPainterCells),
+                static_cast<int>(intentionalBlankCells));
     std::printf("  字形命令总数:        %lld（L3 文本层未落地 ⇒ 引擎画不出任何字）\n",
                 static_cast<long long>(glyphTotal));
     std::printf("  链路报错格子:        %d\n", static_cast<int>(apiErrors));
 
     std::printf("\n[判据]\n");
-    std::printf("  A 有默认绘制器的格子必须非空        : %s\n",
+    std::printf("  A 有默认绘制器且未声明有意为空的格子必须非空: %s\n",
                 (failedCells - apiErrors) > 0 ? "判红" : "通过");
     std::printf("  B 装配/状态/绘制状态码必须为 XG_OK  : %s\n", apiErrors > 0 ? "判红" : "通过");
     std::printf("  C 结构性缺口单列计数（--strict-gaps 可判红）: %d 格%s\n",
                 static_cast<int>(noPainterCells), opt.strictGaps ? "（本次判红）" : "");
+
+    /* 豁免表：显式声明的"有意为空"，逐控件列出理由（豁免必须可见）。 */
+    std::printf("\n[豁免表]（显式声明的\"有意为空\"；每条都必须给出理由）\n");
+    int32_t exemptKinds = 0;
+    for (int32_t r = 0; r < rows; ++r) {
+        const gallery::ControlSpec& spec = catalog[r];
+        if (spec.blankReason == nullptr) {
+            continue;
+        }
+        ++exemptKinds;
+        std::printf("  %-10s : %s\n", spec.name, spec.blankReason);
+    }
+    if (exemptKinds == 0) {
+        std::printf("  （无）\n");
+    }
+    if (staleExemptions > 0) {
+        std::printf("  [告警] %d 格声明了豁免却画出了内容 ⇒ 豁免已过期，请复核豁免表\n",
+                    static_cast<int>(staleExemptions));
+    }
 
     std::printf("\n[空白清单]（如实列出，不当正常）\n");
     int32_t listed = 0;
@@ -425,10 +474,14 @@ int main(int argc, char** argv) {
             if (res.contentPixels > 0) {
                 continue;
             }
+            std::string note;
+            if (res.gap == gallery::Gap::IntentionalBlank && res.blankReason != nullptr) {
+                note = std::string("  [") + res.blankReason + "]";
+            }
             if (listed < 24) {
-                std::printf("  %04d %-10s · %-8s => %s\n", static_cast<int>(index), spec.name,
+                std::printf("  %04d %-10s · %-8s => %s%s\n", static_cast<int>(index), spec.name,
                             gallery::StateName(static_cast<gallery::State>(c)),
-                            gallery::GapName(res.gap));
+                            gallery::GapName(res.gap), note.c_str());
             } else if (listed == 24) {
                 std::printf("  ...（其余 %d 格见清单文件）\n", blankCells - listed);
             }
@@ -438,6 +491,7 @@ int main(int argc, char** argv) {
 
     /* ── 9. 收尾与退出码 ───────────────────────────────────────────────── */
     (void)XgWidget_Shutdown();
+    gallery::UninstallHostStyles();  /* 样式引擎已关 ⇒ 此时才可拆本台的样式表 */
     (void)XgSurface_Destroy(surface);
     (void)XgPlatform_Shutdown();
 
