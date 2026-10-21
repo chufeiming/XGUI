@@ -30,11 +30,31 @@ L3 文本（BiDi/整形）· L5 输入（IME 会话）· L7 文本控件 · L9 �
 | `IME_<用例>` | IME 路径：预编辑逐字一致 + 提交串逐字送达 + 提交后预编辑已清 | 组合串渲染 / IME 契约 |
 | `PREEDIT_COMMIT_SEPARATION` | 组合期间退格/取消不删已提交内容 | **预编辑与已提交文本严格分离** |
 | `PATH_PARITY` | 降级路径与 IME 路径**逐字一致** | **降级路径逐字一致** |
-| `DEAD_KEY_COMPOSITION` | 死键前缀与字母合成为单个预组合字符 | 降级路径（**当前 FAIL，见下**） |
+| `DEAD_KEY_COMPOSITION` | 死键前缀与字母合成为单个预组合字符 | 降级路径（**当前 PASS**） |
 | `RTL_CARET_DIRECTION` | RTL 段落基方向 + 语言插入符策略正确 | **RTL 插入符/选区方向** |
-| `PREEDIT_INJECTION_API` | 公共面提供"设置预编辑串"的导出 | **当前 UNVERIFIED（契约缺口）** |
-| `EVENT_QUEUE_CONSUMER_API` | 公共面提供"取事件/排空队列"的导出 | **当前 UNVERIFIED（契约缺口）** |
+| `PREEDIT_INJECTION_API` | 公共面提供"设置预编辑串"的导出（**实测求值**） | **公共面能力：预编辑注入** |
+| `EVENT_QUEUE_CONSUMER_API` | 公共面提供"取事件/排空队列"的导出（**实测求值**） | **公共面能力：队列消费** |
 
+### 判据 6/7 怎么测（2026-10-22 起：实测求值）
+
+这两条查的是**公共冻结面的能力**，**不再是硬编码结论**。
+
+- **`PREEDIT_INJECTION_API`（三步全过才 PASS）**
+  1. **注入**：`XgIme_SetPreedit(ctx, "nihao", 5)` 必须返回 `XG_OK`；
+  2. **回读**：`XgIme_AskPreedit(ctx, &out, &len)` 必须**逐字节**等于 `"nihao"`（5 字节）；
+  3. **负例**：`XgIme_SetPreedit(ctx, "X", -1)`（长度非法）必须返回 `XG_BAD_PARAM`
+     **且预编辑未被改写**（回读仍是 `"nihao"`）。
+
+- **`EVENT_QUEUE_CONSUMER_API`（四步全过才 PASS）**
+  1. **投递**：`XgEventQueue_Post` 一个事件 ⇒ `XgEventQueue_AskCount` 长度 **+1**
+     （用相对量测 ⇒ 不受队列里既有事件干扰；投递带 `XG_POST_NO_MERGE` ⇒ 不受合并策略影响）；
+  2. **两段式查询**：`XgEventQueue_Take(NULL, 0, &len)` ⇒ `len` == 实际队列长度（只问长度、不动队列）；
+  3. **取出即移除**：`XgEventQueue_Take(&ev, 1, &taken)` ⇒ `taken == 1` **且**队列长度**真的减 1**；
+  4. **负例**：`XgEventQueue_Take(NULL, 1, &taken)` 必须返回 `XG_BAD_PARAM` **且队列未被改动**。
+
+> **为什么不能"符号存在即 PASS"**：那会把"导出在但不可用"也算成通过 ⇒ 又是一台骗人的检查器。
+> 故两条判据都**真调导出并核对行为**，负例失败即判红，并**指出失败在哪一步**。
+>
 ## 用法
 
 ```
@@ -44,16 +64,31 @@ xgui_ime_check [--out=<报告文件>] [--selftest]
 - 默认模式：巡检引擎并给出判据级结论（rc 0 = 全通过；**rc 1 = 有判据不满足（引擎缺陷）**；
   **rc 2 = 有判据无法评估（引擎缺能力）**）。
 - `--selftest`：检查器自检（**含负例**：降级路径差一个字符 / 提交串期望不符 /
-  两路径不一致 / 契约缺口误判 PASS 四处必须被查出）。
+  两路径不一致 / **公共导出缺失或不可用 ⇒ 不得判 PASS** 四处必须被查出）。
 
 ## 引擎缺陷与契约缺口（本台实测，见交付报告）
 
 | 项 | 实测结论 | 引擎根因 |
 |---|---|---|
-| `DEAD_KEY_COMPOSITION` | **FAIL**：降级路径产出 "´e"（3 字节）而非 "é"（2 字节） | `src/Input/IME.cpp` 的 `synthesize()` 对死键只回前缀，不做合成 |
-| `PREEDIT_INJECTION_API` | **UNVERIFIED** | 公共 `IME.h` 无"设置预编辑串"导出 ⇒ 平台 IME 后端无公共注入通道 |
-| `EVENT_QUEUE_CONSUMER_API` | **UNVERIFIED** | 公共 `Dispatcher.h` 无"取事件/排空队列"导出 ⇒ 宿主取不到 IME 提交事件 |
+| `DEAD_KEY_COMPOSITION` | **PASS**：`src/Input/IME.cpp` rev2 已合成 ⇒ 产出 "é"（2 字节） | （已修：死键前缀挂起 + 下一个字符键查表合成） |
+| `FALLBACK_DEAD_KEY` | **FAIL**：本台黄金期望仍写着旧的 "´e"（3 字节），引擎已产出 "é"（2 字节） | **本台自身的黄金期望过期**（`Main.cpp` 的 `kCases` 用例表），非引擎缺陷 |
+| `PREEDIT_INJECTION_API` | **PASS**（实测求值）：`XgIme_SetPreedit` 注入→回读逐字节一致 + 负例不改写 | （已修：2026-10-22 L5 新增公共导出 `XgIme_SetPreedit`） |
+| `EVENT_QUEUE_CONSUMER_API` | **PASS**（实测求值）：`XgEventQueue_Take` 两段式查询 + 取出即移除 + 负例不改队列 | （已修：2026-10-22 L5 新增公共导出 `XgEventQueue_Take`） |
+
+### 考古线索：这两条曾长期是硬编码 UNVERIFIED
+
+- **2026-10-21（rev1）**：公共冻结面**没有**"设置预编辑串 / 取事件"的导出（只有层内口
+  `imeSetPreedit` / `pumpQueue`）⇒ `ReportEngineGaps()` 把这两条**硬编码**登记为
+  `UNVERIFIED`，附静态"契约缺口"文案，**没有任何运行时求值**。
+- **2026-10-22（rev2）**：L5 输入层补齐公共导出 `XgIme_SetPreedit` 与 `XgEventQueue_Take`
+  ⇒ 引擎侧前提**已满足**，但硬编码判据**永远翻不了** ⇒ 门禁说"契约缺口"而缺口已不存在
+  ⇒ **判据在骗人**。本台遂把这两条改为**实测求值**（见上"判据 6/7 怎么测"），
+  自检负例 4 同步从"缺口必须登记为 UNVERIFIED"（与动态求值**互斥** ⇒ 负例失效）
+  改述为"**导出缺失/不可用 ⇒ 不得判 PASS**"。
+- **判据意图不变**：两条判据的语义仍是"公共面提供了设置预编辑串 / 取事件的导出"，
+  变的**只是求值方式**——从硬编码换成实测。
 
 ---
 
-*设计见 `txt/XGUI/26_示例工程设计.md`；实现于 B2 批次（2026-10-21）。*
+*设计见 `txt/XGUI/26_示例工程设计.md`；实现于 B2 批次（2026-10-21）；
+rev2（2026-10-22）判据 6/7 由硬编码 `UNVERIFIED` 改为**实测求值**。*

@@ -13,17 +13,24 @@
  *      BiDi 方向三条链路分别驱动一遍，逐字比对结果。
  *
  *      **本台观察引擎，不替引擎实现 IME**：预编辑串通过 L5 的层内注入口
- *      （`imeSetPreedit`）写入——公共冻结面**没有**"设置预编辑串"的导出
- *      （见 `src/Input/Internal/InputCore.h` 的说明），这是**契约缺口**，
- *      本台如实登记为 `ENGINE_GAP`，不改引擎。
+ *      （`imeSetPreedit`）或公共导出（`XgIme_SetPreedit`）写入。
+ *
+ *      **判据 6/7 查的是"公共面能力"，且一律实测求值**：
+ *        2026-10-22 之前，公共冻结面**没有**"设置预编辑串 / 取事件"的导出
+ *        （只有层内口 `imeSetPreedit` / `pumpQueue`），本台把这两条**硬编码**
+ *        登记为 `UNVERIFIED`——那是"契约缺口"，引擎补齐后判据却永远翻不了
+ *        ⇒ **判据在骗人**。L5 当日补齐 `XgIme_SetPreedit` 与
+ *        `XgEventQueue_Take` 两个公共导出 ⇒ 这两条改为**实测求值**：
+ *        真调导出、真核对行为（含负例），而不是"符号存在即 PASS"。
  *
  *      **三条判据各自独立**：
  *        ① 预编辑与已提交文本**严格分离**（按退格不删已提交内容）；
  *        ② 降级路径（`XgIme_SynthesizeText`）与 IME 路径**逐字一致**；
  *        ③ RTL 段的插入符方向与选区方向正确（BiDi 基方向 + 语言插入符策略）。
  *
- *      **自检含负例**：故意提交错字 / 让降级路径与 IME 路径差一个字符 ⇒
- *      对应判据必须 FAIL（一个永远绿的检查器比没有检查器更危险）。
+ *      **自检含负例**：故意提交错字 / 让降级路径与 IME 路径差一个字符 /
+ *      **把公共导出换成"缺失"或"会失败的替身"** ⇒ 对应判据必须 FAIL
+ *      （一个永远绿的检查器比没有检查器更危险）。
  *------------------------------------------------------------------------------
  *  依赖:   XGUI/Core/Status.h、XGUI/Input/IME.h、XGUI/Input/Event.h、
  *          XGUI/Input/Dispatcher.h、XGUI/Text/BiDi.h、XGUI/App/Locale.h
@@ -34,6 +41,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（B2 批次：输入法一致性台落地）
+ *      2026-10-22  rev2  判据 6/7（PREEDIT_INJECTION_API / EVENT_QUEUE_CONSUMER_API）
+ *                       由**硬编码 UNVERIFIED** 改为**实测求值**：L5 当日补齐公共导出
+ *                       `XgIme_SetPreedit` 与 `XgEventQueue_Take` ⇒ 判据真调导出并
+ *                       核对行为（含负例）；自检负例 4 同步改述为"导出缺失/不可用
+ *                       ⇒ 不得判 PASS"（旧表述与动态求值互斥 ⇒ 负例失效）。
  *============================================================================*/
 #include <cstdio>
 #include <cstring>
@@ -121,6 +133,19 @@ Verdict FindVerdict(const Report& rep, const char* id) {
         }
     }
     return Verdict::Unverified;
+}
+
+/// 查判据的详情文本（找不到时返回空串）。
+///
+/// **为什么需要它**：自检负例要验证的不只是"判据变红"，还包括"**红得 intelligible**"
+/// ——变红时必须**指出缺的是哪个导出**，否则宿主拿到一个红判据也不知道该补什么。
+std::string DetailOf(const Report& rep, const char* id) {
+    for (const Criterion& c : rep.items) {
+        if (c.id == id) {
+            return c.detail;
+        }
+    }
+    return std::string();
 }
 
 /* ── 按键序列（用例数据） ─────────────────────────────────────────────────── */
@@ -535,17 +560,233 @@ void CheckRtlCaret(Report* rep) {
     (void)XgArena_Destroy(arena);
 }
 
-/* ── 契约缺口登记 ─────────────────────────────────────────────────────────── */
+/* ── 判据 6/7：公共面能力（实测求值，不硬编码） ────────────────────────────── */
 
-void ReportEngineGaps(Report* rep) {
-    rep->Add("PREEDIT_INJECTION_API", "公共冻结面提供[设置预编辑串]的导出", Verdict::Unverified,
-             "公共 IME.h 只有 Ask/Commit/Cancel/SetFocus/Synthesize；"
-             "预编辑注入走的是 L5 层内口 imeSetPreedit（Input/Internal/InputCore.h）"
-             "⇒ 平台 IME 后端目前**没有公共通道**注入预编辑");
-    rep->Add("EVENT_QUEUE_CONSUMER_API", "公共冻结面提供[取事件/排空队列]的导出",
-             Verdict::Unverified,
-             "公共 Dispatcher.h 只有 Post/Dispatch/RegisterHandler；队列消费走层内口 pumpQueue"
-             "⇒ 宿主目前**无法从公共面**取走 IME 提交事件");
+/**
+ * @brief 判据 6/7 所依赖的**公共导出**（可替换 ⇒ 自检能造出"导出缺失/不可用"）。
+ *
+ * ⚠ **这不是弱化版**：判据仍然**真调**导出并核对行为——"符号存在即 PASS"会把
+ *   "导出在但不可用"也算成通过（那又是一台骗人的检查器）。这里只是把"调哪个
+ *   符号"做成**可替换的槽位**，好让自检能造出"导出缺失"与"导出存在但不可用"
+ *   两种场景：负例必须**真的能红**，否则检查器自己就坏了。
+ */
+struct PublicProbe {
+    XgStatus (*setPreedit)(XgImeContext ctx, const char* text, int32_t len);
+    XgStatus (*take)(XgEvent* out, int32_t max, int32_t* taken);
+    const char* setPreeditName;
+    const char* takeName;
+};
+
+/// 真实公共导出的薄封装（把 C 链接的函数收进 C++ 函数指针槽，避免链接性挑剔）。
+XgStatus CallSetPreedit(XgImeContext ctx, const char* text, int32_t len) {
+    return XgIme_SetPreedit(ctx, text, len);
+}
+
+/// 真实公共导出的薄封装（取事件）。
+XgStatus CallTake(XgEvent* out, int32_t max, int32_t* taken) {
+    return XgEventQueue_Take(out, max, taken);
+}
+
+/// 默认探针：指向公共冻结面的真实导出。
+const PublicProbe kDefaultProbe = {&CallSetPreedit, &CallTake, "XgIme_SetPreedit",
+                                   "XgEventQueue_Take"};
+
+/// 自检临时替换的探针（nullptr = 用默认）。
+const PublicProbe* g_probeOverride = nullptr;
+
+/// 取当前探针。
+const PublicProbe& Probe() {
+    return (g_probeOverride != nullptr) ? *g_probeOverride : kDefaultProbe;
+}
+
+/// 负例替身：模拟"导出存在但不可用"（返回失败 ⇒ 判据必须判红）。
+XgStatus FailingSetPreedit(XgImeContext, const char*, int32_t) {
+    return XG_NOT_FOUND;
+}
+
+/// 负例替身：模拟"导出存在但不可用"（返回失败 ⇒ 判据必须判红）。
+XgStatus FailingTake(XgEvent*, int32_t, int32_t*) {
+    return XG_NOT_FOUND;
+}
+
+/// 预编辑注入判据的黄金串（"nihao"，5 字节）。
+constexpr char kPreeditGolden[] = "nihao";
+constexpr int32_t kPreeditGoldenLen = static_cast<int32_t>(sizeof(kPreeditGolden) - 1u);
+
+/* ── 判据 6：公共面提供[设置预编辑串]的导出 ────────────────────────────────── */
+
+/**
+ * @brief 判据：公共冻结面提供**可用的**[设置预编辑串]导出（**实测求值**）。
+ *
+ * **怎么测（三步全过才 PASS）**：
+ *   ① 注入：`XgIme_SetPreedit(ctx, "nihao", 5)` 必须返回 XG_OK；
+ *   ② 回读：`XgIme_AskPreedit` 必须**逐字节**等于 "nihao"（5 字节）；
+ *   ③ 负例：`XgIme_SetPreedit(ctx, "X", -1)`（长度非法）必须返回 XG_BAD_PARAM
+ *      **且预编辑未被改写**（回读仍是 "nihao"）——负例保证"导出在但形同虚设"
+ *      也会判红。
+ *
+ * **为什么必须实测**：2026-10-22 之前这条判据是**硬编码 UNVERIFIED**（公共面
+ * 没有该导出）——引擎补齐后判据却永远翻不了 ⇒ 门禁说"契约缺口"而缺口已不存在
+ * ⇒ **判据在骗人**。判据的**意图不变**（"公共面提供了设置预编辑串的导出"），
+ * 变的只是**求值方式**：从硬编码换成实测。
+ */
+void CheckPreeditInjectionApi(Session* session, Report* rep) {
+    const PublicProbe& probe = Probe();
+    const char* const desc =
+        "公共冻结面提供[设置预编辑串]的导出（实测：注入→逐字节回读 + 负例不改写）";
+
+    /* ① 导出本身是否可用（缺失 ⇒ 判红并点名，不许当成通过） */
+    if (probe.setPreedit == nullptr) {
+        rep->Add("PREEDIT_INJECTION_API", desc, Verdict::Fail,
+                 std::string("步骤①失败：公共导出 ") + probe.setPreeditName +
+                     " 缺失 ⇒ 平台 IME 后端没有公共通道注入预编辑"
+                     "（判红：导出不存在不得当成通过）");
+        return;
+    }
+
+    /* ② 注入："nihao"（5 字节） */
+    const XgStatus pst = probe.setPreedit(session->ctx, kPreeditGolden, kPreeditGoldenLen);
+    if (pst != XG_OK) {
+        rep->Add("PREEDIT_INJECTION_API", desc, Verdict::Fail,
+                 std::string("步骤②失败：") + probe.setPreeditName + "(ctx, \"nihao\", 5) = " +
+                     XgStatus_Text(pst) + "（期望 OK）");
+        return;
+    }
+
+    /* ③ 回读：必须逐字节等于 "nihao" */
+    const char* out = nullptr;
+    int32_t len = 0;
+    const XgStatus qst = XgIme_AskPreedit(session->ctx, &out, &len);
+    const std::string got =
+        (qst == XG_OK && out != nullptr) ? std::string(out, static_cast<size_t>(len))
+                                         : std::string();
+    if (qst != XG_OK || got != kPreeditGolden) {
+        rep->Add("PREEDIT_INJECTION_API", desc, Verdict::Fail,
+                 std::string("步骤③失败：回读预编辑 = ") + XgStatus_Text(qst) + "，内容=\"" + got +
+                     "\"（" + std::to_string(static_cast<int32_t>(got.size())) +
+                     " 字节），期望 \"nihao\"（5 字节，逐字节一致）");
+        return;
+    }
+
+    /* ④ 负例：len < 0 ⇒ 必须 XG_BAD_PARAM 且预编辑未被改写 */
+    const XgStatus nst = probe.setPreedit(session->ctx, "X", -1);
+    const char* out2 = nullptr;
+    int32_t len2 = 0;
+    const XgStatus qst2 = XgIme_AskPreedit(session->ctx, &out2, &len2);
+    const std::string got2 = (qst2 == XG_OK && out2 != nullptr)
+                                 ? std::string(out2, static_cast<size_t>(len2))
+                                 : std::string();
+    if (nst != XG_BAD_PARAM || got2 != kPreeditGolden) {
+        rep->Add("PREEDIT_INJECTION_API", desc, Verdict::Fail,
+                 std::string("步骤④失败：负例 ") + probe.setPreeditName + "(ctx, \"X\", -1) = " +
+                     XgStatus_Text(nst) + "（期望 BAD_PARAM），负例后预编辑=\"" + got2 +
+                     "\"（期望仍是 \"nihao\" ⇒ 非法调用不得改写状态）");
+        return;
+    }
+
+    rep->Add("PREEDIT_INJECTION_API", desc, Verdict::Pass,
+             std::string("① ") + probe.setPreeditName + "(ctx, \"nihao\", 5) = OK；"
+             "② 回读逐字节 = \"nihao\"（5 字节，与期望一致）；"
+             "③ 负例 " + probe.setPreeditName + "(ctx, \"X\", -1) = BAD_PARAM 且预编辑未被改写"
+             "（回读仍是 \"nihao\"）");
+}
+
+/* ── 判据 7：公共面提供[取事件/排空队列]的导出 ─────────────────────────────── */
+
+/**
+ * @brief 判据：公共冻结面提供**可用的**[取事件/排空队列]导出（**实测求值**）。
+ *
+ * **怎么测（四步全过才 PASS）**：
+ *   ① 投递一个事件 ⇒ `XgEventQueue_AskCount` 长度 **+1**；
+ *   ② 两段式查询 `Take(NULL, 0, &len)` ⇒ `len` == 实际队列长度（只问长度、不动队列）；
+ *   ③ `Take(&ev, 1, &taken)` ⇒ `taken == 1` **且**队列长度**真的减 1**（取出即移除）；
+ *   ④ 负例 `Take(NULL, 1, &taken)` ⇒ 必须 XG_BAD_PARAM **且队列未被改动**。
+ *
+ * **为什么必须实测**：与判据 6 同理——2026-10-22 之前这条判据是**硬编码
+ * UNVERIFIED**（公共面没有"取事件"的导出，只有层内口 `pumpQueue`）；引擎补齐
+ * `XgEventQueue_Take` 后判据却永远翻不了 ⇒ 判据在骗人。**意图不变**，只换取值方式。
+ */
+void CheckEventQueueConsumerApi(Session* session, Report* rep) {
+    const PublicProbe& probe = Probe();
+    const char* const desc =
+        "公共冻结面提供[取事件/排空队列]的导出"
+        "（实测：两段式查询 + 取出即移除 + 负例不改队列）";
+
+    /* ① 导出本身是否可用（缺失 ⇒ 判红并点名，不许当成通过） */
+    if (probe.take == nullptr) {
+        rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Fail,
+                 std::string("步骤①失败：公共导出 ") + probe.takeName +
+                     " 缺失 ⇒ 宿主无法从公共面取走队列里的事件"
+                     "（判红：导出不存在不得当成通过）");
+        return;
+    }
+
+    /* ② 投一个事件 ⇒ 队列长度 +1（用相对量测 ⇒ 不受队列里既有事件干扰） */
+    const int64_t before = XgEventQueue_AskCount();
+    XgEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    (void)XgEvent_Init(&ev, XG_EVENT_IME_COMMIT, session->target);
+    const XgStatus postSt = XgEventQueue_Post(session->target, &ev, XG_POST_NO_MERGE);
+    const int64_t after = XgEventQueue_AskCount();
+    if (postSt != XG_OK || after != before + 1) {
+        rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Fail,
+                 std::string("步骤②失败：投递 = ") + XgStatus_Text(postSt) + "，队列长度 " +
+                     std::to_string(before) + " → " + std::to_string(after) +
+                     "（期望 +1；投递用 XG_POST_NO_MERGE ⇒ 不受合并策略影响）");
+        return;
+    }
+
+    /* ③ 两段式查询：只报长度，不动队列 */
+    int32_t reported = -1;
+    const XgStatus qst = probe.take(nullptr, 0, &reported);
+    const int64_t reportedCount = static_cast<int64_t>(reported);
+    if (qst != XG_OK || reportedCount != after) {
+        rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Fail,
+                 std::string("步骤③失败：两段式查询 ") + probe.takeName + "(NULL, 0, &len) = " +
+                     XgStatus_Text(qst) + "，报长度 " + std::to_string(reportedCount) +
+                     "（期望 " + std::to_string(after) + "，即真实队列长度）");
+        return;
+    }
+
+    /* ④ 取出一个：taken == 1 且队列长度真的减 1 */
+    XgEvent got;
+    std::memset(&got, 0, sizeof(got));
+    int32_t taken = 0;
+    const XgStatus tst = probe.take(&got, 1, &taken);
+    const int64_t afterTake = XgEventQueue_AskCount();
+    if (tst != XG_OK || taken != 1 || afterTake != after - 1) {
+        rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Fail,
+                 std::string("步骤④失败：") + probe.takeName + "(&ev, 1, &taken) = " +
+                     XgStatus_Text(tst) + "，taken = " + std::to_string(taken) +
+                     "（期望 1），队列长度 " + std::to_string(after) + " → " +
+                     std::to_string(afterTake) + "（期望 -1）");
+        return;
+    }
+
+    /* 取出的事件**交还派发器**：侧表随之失效——"取而弃"会让侧表占住池预算直到
+     * 进程退出（不漏内存，但预算被占）。派发出去＝侧表按既有的一条路径回收。 */
+    (void)XgEventQueue_Dispatch(session->target, &got);
+
+    /* ⑤ 负例：out == NULL 且 max > 0 ⇒ 必须 XG_BAD_PARAM 且队列未被改动 */
+    int32_t badTaken = -1;
+    const XgStatus bst = probe.take(nullptr, 1, &badTaken);
+    const int64_t afterBad = XgEventQueue_AskCount();
+    if (bst != XG_BAD_PARAM || afterBad != afterTake) {
+        rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Fail,
+                 std::string("步骤⑤失败：负例 ") + probe.takeName + "(NULL, 1, &taken) = " +
+                     XgStatus_Text(bst) + "（期望 BAD_PARAM），队列长度 " +
+                     std::to_string(afterTake) + " → " + std::to_string(afterBad) +
+                     "（期望不变 ⇒ 非法调用不得改动队列）");
+        return;
+    }
+
+    rep->Add("EVENT_QUEUE_CONSUMER_API", desc, Verdict::Pass,
+             std::string("① 投递后队列长度 ") + std::to_string(before) + " → " +
+                 std::to_string(after) + "（+1）；② 两段式查询 " + probe.takeName +
+                 "(NULL, 0, &len) 报长度 " + std::to_string(reportedCount) + "（等于实际长度）；"
+                 "③ " + probe.takeName + "(&ev, 1, &taken) = OK，taken = 1，队列长度 " +
+                 std::to_string(after) + " → " + std::to_string(afterTake) + "（-1）；"
+                 "④ 负例 " + probe.takeName + "(NULL, 1, &taken) = BAD_PARAM 且队列未被改动");
 }
 
 /* ── 用例表 ───────────────────────────────────────────────────────────────── */
@@ -668,11 +909,14 @@ int RunSelfTest() {
     CheckBackspaceIsolation(&session, &good);
     CheckPathParity(cases[6], &session, &good);
     CheckRtlCaret(&good);
+    CheckPreeditInjectionApi(&session, &good);
+    CheckEventQueueConsumerApi(&session, &good);
 
     const char* const kGoodIds[] = {"FALLBACK_LATIN", "FALLBACK_SHIFT", "FALLBACK_SPACE",
                                     "FALLBACK_DIGITS", "IME_COMPOSE_CJK", "IME_PARITY",
                                     "PREEDIT_COMMIT_SEPARATION", "PATH_PARITY",
-                                    "RTL_CARET_DIRECTION"};
+                                    "RTL_CARET_DIRECTION", "PREEDIT_INJECTION_API",
+                                    "EVENT_QUEUE_CONSUMER_API"};
     for (const char* id : kGoodIds) {
         ++checks;
         const Verdict v = FindVerdict(good, id);
@@ -716,13 +960,73 @@ int RunSelfTest() {
         std::fprintf(stderr, "[ime][selftest] 负例3（两路径不一致）未被查出\n");
     }
 
-    /* 负例 4：契约缺口必须登记为 UNVERIFIED（不得被误判成 PASS） */
-    Report gaps;
-    ReportEngineGaps(&gaps);
+    /* 负例 4：公共导出**缺失/不可用** ⇒ 判据不得判 PASS（必须变红并点名缺的导出）。
+     *
+     * ⚠ 这条负例的**本来意图**一直是"缺口不得被误判成通过"，而不是"缺口必须登记为
+     *   UNVERIFIED"——2026-10-22 引擎补齐两个公共导出后，后者的表述与动态求值
+     *   **互斥**（动态求值下它必然 PASS ⇒ 负例失效 ⇒ **检查器自己就坏了**）。
+     *   故改述为**可执行**的形式：把导出槽位换成"缺失"（置空）或"会失败的替身"，
+     *   判据必须**变红**并**指出缺的是哪个导出**。
+     */
     ++checks;
-    if (FindVerdict(gaps, "PREEDIT_INJECTION_API") != Verdict::Unverified) {
-        ++failures;
-        std::fprintf(stderr, "[ime][selftest] 负例4（契约缺口）未被登记为 UNVERIFIED\n");
+    {
+        /* 场景 A：导出"缺失"（槽位置空）⇒ 判红 + 点名 XgIme_SetPreedit */
+        PublicProbe missing = kDefaultProbe;
+        missing.setPreedit = nullptr;
+        g_probeOverride = &missing;
+        Report neg4a;
+        CheckPreeditInjectionApi(&session, &neg4a);
+        const Verdict va = FindVerdict(neg4a, "PREEDIT_INJECTION_API");
+        const std::string da = DetailOf(neg4a, "PREEDIT_INJECTION_API");
+        g_probeOverride = nullptr;
+        if (va != Verdict::Fail || da.find("XgIme_SetPreedit") == std::string::npos) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[ime][selftest] 负例4a（公共导出缺失）未被判红或未点名导出：%s\n",
+                         da.c_str());
+        }
+
+        /* 场景 B：导出"存在但不可用"（会失败的替身）⇒ 判红 */
+        PublicProbe broken = kDefaultProbe;
+        broken.setPreedit = &FailingSetPreedit;
+        g_probeOverride = &broken;
+        Report neg4b;
+        CheckPreeditInjectionApi(&session, &neg4b);
+        const Verdict vb = FindVerdict(neg4b, "PREEDIT_INJECTION_API");
+        g_probeOverride = nullptr;
+        if (vb != Verdict::Fail) {
+            ++failures;
+            std::fprintf(stderr, "[ime][selftest] 负例4b（导出存在但不可用）未被判红\n");
+        }
+
+        /* 场景 C：队列消费导出"缺失" ⇒ 判红 + 点名 XgEventQueue_Take */
+        PublicProbe missing2 = kDefaultProbe;
+        missing2.take = nullptr;
+        g_probeOverride = &missing2;
+        Report neg4c;
+        CheckEventQueueConsumerApi(&session, &neg4c);
+        const Verdict vc = FindVerdict(neg4c, "EVENT_QUEUE_CONSUMER_API");
+        const std::string dc = DetailOf(neg4c, "EVENT_QUEUE_CONSUMER_API");
+        g_probeOverride = nullptr;
+        if (vc != Verdict::Fail || dc.find("XgEventQueue_Take") == std::string::npos) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[ime][selftest] 负例4c（公共导出缺失）未被判红或未点名导出：%s\n",
+                         dc.c_str());
+        }
+
+        /* 场景 D：队列消费导出"存在但不可用"（会失败的替身）⇒ 判红 */
+        PublicProbe broken2 = kDefaultProbe;
+        broken2.take = &FailingTake;
+        g_probeOverride = &broken2;
+        Report neg4d;
+        CheckEventQueueConsumerApi(&session, &neg4d);
+        const Verdict vd = FindVerdict(neg4d, "EVENT_QUEUE_CONSUMER_API");
+        g_probeOverride = nullptr;
+        if (vd != Verdict::Fail) {
+            ++failures;
+            std::fprintf(stderr, "[ime][selftest] 负例4d（导出存在但不可用）未被判红\n");
+        }
     }
 
     /* 负例 5：死键未合成 ⇒ DEAD_KEY_COMPOSITION 必须是 FAIL（引擎现状：不合成） */
@@ -760,7 +1064,9 @@ XgStatus RunInspection(Report* rep) {
     CheckPathParity(cases[6], &session, rep);
     CheckDeadKeyComposition(rep);
     CheckRtlCaret(rep);
-    ReportEngineGaps(rep);
+    /* 判据 6/7：公共面能力（**实测求值**——不再硬编码 UNVERIFIED）。 */
+    CheckPreeditInjectionApi(&session, rep);
+    CheckEventQueueConsumerApi(&session, rep);
     CloseSession(&session);
     return XG_OK;
 }
