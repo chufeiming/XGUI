@@ -201,6 +201,17 @@ double clampToRange(double value, double minimum, double maximum) {
     return value;
 }
 
+/// 数值是否为有限值（**拒绝 NaN 与 ±Inf**）。
+///
+/// ⚠ **为什么必须显式拒 NaN**：NaN 与任何数的比较恒为 false ⇒ "越界检查"
+/// （`value < min || value > max`）对 NaN **不生效** ⇒ NaN 会被静默存入，
+/// 控件随即进入"当前值恒落在 [min, max] 内"这条不变量被破坏的状态。头里
+/// 没有 NaN 的语义（无对应错误码）⇒ 本实现用最接近的既有码 `XG_BAD_PARAM`
+/// 拒绝它，并把该缺口登记在交付报告里。
+bool isFiniteValue(double value) {
+    return std::isfinite(value);
+}
+
 /// 按步长吸附：吸附到"最小值 + n×步长"的最近点（步长 <= 0 时不吸附）。
 double snapToStep(double value, double minimum, double step) {
     if (!(step > 0.0)) {
@@ -385,6 +396,9 @@ extern "C" {
 /* ── 冻结的十二个公开导出 ─────────────────────────────────────────────── */
 
 XgStatus XgSlider_SetRange(XgSlider slider, double min, double max) {
+    if (!isFiniteValue(min) || !isFiniteValue(max)) {
+        return XG_BAD_PARAM;  /* NaN/Inf 的区间无意义（头里无对应错误码 ⇒ 用最接近的） */
+    }
     if (max < min) {
         return XG_BAD_PARAM;
     }
@@ -426,6 +440,9 @@ XgStatus XgSlider_SetValue(XgSlider slider, double value) {
     if (st != XG_OK) {
         return st;
     }
+    if (!isFiniteValue(value)) {
+        return XG_BAD_PARAM;  /* NaN/Inf 不是合法取值（见 isFiniteValue 的说明） */
+    }
     if (value < state->minimum || value > state->maximum) {
         return XG_RANGE;  /* 越界写入报错，不静默截断 */
     }
@@ -452,7 +469,7 @@ XgStatus XgSlider_AskValue(XgSlider slider, double* out) {
 }
 
 XgStatus XgSlider_SetStep(XgSlider slider, double step) {
-    if (step < 0.0) {
+    if (!isFiniteValue(step) || step < 0.0) {
         return XG_BAD_PARAM;
     }
     SliderState* state = nullptr;
@@ -628,6 +645,9 @@ XgStatus XgISlider_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
 }
 
 XgStatus XgISlider_AdjustValue(XgWidget w, double value) {
+    if (!isFiniteValue(value)) {
+        return XG_BAD_PARAM;  /* NaN/Inf 不是合法取值（见 isFiniteValue 的说明） */
+    }
     SliderState* state = nullptr;
     XgStatus st = acquireWithSemantics(w, &state);
     if (st != XG_OK) {

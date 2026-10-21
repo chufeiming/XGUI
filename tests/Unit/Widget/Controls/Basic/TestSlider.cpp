@@ -34,6 +34,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <cmath>
+
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
 
@@ -232,6 +234,35 @@ XG_TEST(Slider, UserAdjustmentClampsOutOfRange) {
     CHECK_EQ(XgISlider_AdjustValue(slider, -99.0), XG_OK);
     CHECK_EQ(XgSlider_AskValue(slider, &value), XG_OK);
     CHECK_NEAR(value, 0.0, 1e-9);
+}
+
+XG_TEST(Slider, NonFiniteValuesAreRejected) {
+    XgSlider slider = XG_HANDLE_NULL;
+    CHECK_EQ(makeSlider(&slider), XG_OK);
+    CHECK_EQ(XgSlider_SetRange(slider, 0.0, 100.0), XG_OK);
+    CHECK_EQ(XgSlider_SetValue(slider, 50.0), XG_OK);
+    double value = 0.0;
+    double minimum = 0.0;
+    double maximum = 0.0;
+
+    /* 负例：NaN 写入 ⇒ XG_BAD_PARAM，且**值未变**（NaN 会让区间检查失效）。 */
+    CHECK_EQ(XgSlider_SetValue(slider, std::nan("")), XG_BAD_PARAM);
+    CHECK_EQ(XgSlider_AskValue(slider, &value), XG_OK);
+    CHECK_NEAR(value, 50.0, 1e-9);
+
+    /* 负例：NaN 区间 ⇒ XG_BAD_PARAM，且**范围未变**。 */
+    CHECK_EQ(XgSlider_SetRange(slider, std::nan(""), 10.0), XG_BAD_PARAM);
+    CHECK_EQ(XgSlider_AskRange(slider, &minimum, &maximum), XG_OK);
+    CHECK_NEAR(minimum, 0.0, 1e-9);
+    CHECK_NEAR(maximum, 100.0, 1e-9);
+
+    /* 负例：NaN 步长 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgSlider_SetStep(slider, std::nan("")), XG_BAD_PARAM);
+
+    /* 正例（同入口同形状）：合法值**真的**写入。 */
+    CHECK_EQ(XgSlider_SetValue(slider, 42.0), XG_OK);
+    CHECK_EQ(XgSlider_AskValue(slider, &value), XG_OK);
+    CHECK_NEAR(value, 42.0, 1e-9);
 }
 
 /* ── 方向与拖动开关 ───────────────────────────────────────────────────── */
