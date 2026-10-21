@@ -267,6 +267,47 @@ if(EXISTS "${XGUI_TOOLS_DIR}/drawbench/Main.cpp")
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 控件自检台（Widget Gallery）
+#
+#  它是**引擎的验收器**（26 篇 §0）：输入 = 引擎自身状态，输出 = 控件外观矩阵
+#  大图 + 可访问树转储 + 缺语义清单。判定"该 kind 有没有默认绘制器"必须**从
+#  内部**问引擎（`XgIWidget_DefaultPaint`）——硬编码 kind 列表就会在引擎补齐
+#  默认绘制器后**继续报缺口**（假红），故必须走内部查询。
+#
+#  ⚠ 因此它是**白盒目标**：与单元测试同样，私有 include 根 `src/` 让它能引用
+#  `Widget/Internal/*`。这是「Internal 私有头只在本层内可见」的**显式例外**：
+#  例外只对**白盒验收器**（tests/ 与本工具）成立——从内部观察引擎正是它们的
+#  存在意义；**公共头与库目标永远不可见**。
+# ─────────────────────────────────────────────────────────────────────────────
+if(EXISTS "${XGUI_TOOLS_DIR}/gallery/Main.cpp")
+    add_executable(xgui_gallery
+        "${XGUI_TOOLS_DIR}/gallery/Main.cpp"
+        "${XGUI_TOOLS_DIR}/gallery/Catalog.cpp"
+        "${XGUI_TOOLS_DIR}/gallery/Render.cpp"
+        "${XGUI_TOOLS_DIR}/gallery/Font.cpp")
+    target_link_libraries(xgui_gallery PRIVATE xgui_flags)
+    target_include_directories(xgui_gallery PRIVATE "${XGUI_SRC_DIR}")
+    foreach(_lvl Core Platform Draw Text Render Input Layout Widget)
+        if(TARGET xgui_${_lvl})
+            target_link_libraries(xgui_gallery PRIVATE xgui_${_lvl})
+        endif()
+    endforeach()
+    if(TARGET xgui_support)
+        target_link_libraries(xgui_gallery PRIVATE xgui_support)
+    else()
+        message(FATAL_ERROR "xgui_gallery 需要 xgui_support（examples/Support 的 PNG 编码）")
+    endif()
+    if(XGUI_BUILD_TESTS)
+        # 结构性缺口（该 kind 无默认绘制器）默认**不判红**、只单列计数 ⇒
+        # 本条目当前是"跑得起来且既有断言全绿"，不是"画面已无空白格"。
+        add_test(NAME xgui_gallery
+                 COMMAND xgui_gallery
+                         --out=${CMAKE_BINARY_DIR}/gallery/gallery.png
+                         --manifest=${CMAKE_BINARY_DIR}/gallery/gallery.txt)
+    endif()
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 单元/集成测试
 # ─────────────────────────────────────────────────────────────────────────────
 if(XGUI_BUILD_TESTS AND EXISTS "${XGUI_TESTS_DIR}/CMakeLists.txt")
