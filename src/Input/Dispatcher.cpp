@@ -31,6 +31,16 @@
  *      **禁递归**：派发链用显式数组（容量 XG_DISPATCH_DEPTH_MAX），深度超限返回
  *      `XG_INPUT_PHASE_INVALID`，不截断派发链。
  *
+ *      **取出的事件，其侧表仍然有效**：变长数据（IME 提交串/预编辑串）走侧表，
+ *      侧表以**事件序号**为索引。`XgEventQueue_Take` 只把**事件本体**（零指针的
+ *      POD）交给调用方，侧表**留在层内索引里**——否则调用方拿到的提交事件将**不含
+ *      文本**（提交串就此丢失 ⇒ 中文输入直接坏掉）。侧表的回收仍走既有的一条路径：
+ *      调用方把取出的事件派发出去时（`XgEventQueue_Dispatch`），派发器照旧回收该
+ *      事件的侧表（"派发后侧表失效"）。**取而弃**（取出不派发）的侧表在进程退出
+ *      清扫时归还分配器（不泄漏），但会占用侧表池预算（`XgEventPool_AskStats` 的
+ *      `sidecarBytes`/`sidecarLive` 可见）⇒ 池满时 `attachSidecar` **响亮报
+ *      XG_OOM**，绝不截断文本。
+ *
  *      **返回值的所有权**：`XgEventQueue_Post` 成功后**事件内容的所有权转移给队列**
  *      （调用方不得再访问 event）；失败时所有权仍归调用方。本文件不返回裸指针。
  *
@@ -45,7 +55,8 @@
  *  依赖:   core/status、core/handle、core/thread、core/mem、core/diag、
  *          input/event、input/dispatcher、input/internal/inputcore（同层与向下）
  *  导出:   XgEventQueue_Post/PostToThread/Dispatch/DispatchPhase/
- *          RegisterHandler/UnregisterHandler/AskCount/SetLimits/AskMergeStats/SetTrace
+ *          RegisterHandler/UnregisterHandler/AskCount/SetLimits/AskMergeStats/SetTrace/
+ *          Take
  *  不变量: 队列长度 <= 限额；每个在队节点恰在一个桶里；合并索引与在队节点一致；
  *          目标节点在 TARGET 阶段恰被访问一次；派发深度 <= XG_DISPATCH_DEPTH_MAX
  *  线程:   队列与注册表由互斥保护；派发与状态推进限 UI 线程
@@ -55,6 +66,9 @@
  *      2026-10-21  rev2  修队列节点泄漏：抽出 flushPoolLocked 统一归还口 +
  *                    节点淘汰时断链 + 新增 teardownStateLocked/teardownInputState
  *                    + 退出期守卫 ExitSweepGuard
+ *      2026-10-22  rev3  新增公共出口 XgEventQueue_Take（队列的"消费"出口——此前
+ *                    只有投递与同步派发，事件循环取不走队列里的事件）；摘链逻辑
+ *                    抽成 unlinkNodeLocked，与层内消费口 pumpQueue 共用同一条路径
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -354,6 +368,32 @@ void enqueueLocked(InputState& st, XgEventNode* node, int32_t bucket) {
     }
 }
 
+/// 把节点从其优先级桶里摘下（**调用方须已持锁**）。
+///
+/// @param[in,out] st   输入状态。
+/// @param[in]     node 待摘节点（须在队）。
+/// @note **摘链 + 出队计数 + 出合并索引必须一次持锁做完**：分两次取锁时，第二次
+///       解引用的是第一次拿到的指针，中间若发生重哈希/节点复用即悬空。
+/// @note 摘下的节点**不释放**（交还调用方处置）——释放走 `releaseNode`，
+///       以保证"节点池只有一条归还路径"。
+void unlinkNodeLocked(InputState& st, XgEventNode* node) {
+    if (node->prev != nullptr) {
+        node->prev->next = node->next;
+    } else {
+        st.bucketHead[node->bucket] = node->next;
+    }
+    if (node->next != nullptr) {
+        node->next->prev = node->prev;
+    } else {
+        st.bucketTail[node->bucket] = node->prev;
+    }
+    node->next = nullptr;
+    node->prev = nullptr;
+    node->inQueue = false;
+    st.queueCount -= 1;
+    removeMergeIndex(st, node);
+}
+
 /// 清空 L5 的进程级状态：队列节点、节点池与侧表全部归还分配器（**调用方须已持锁**）。
 ///
 /// @note **唯一的清扫实现**：用例间复位（`resetForTesting`）与进程退出守卫
@@ -599,6 +639,50 @@ XgStatus XgEventQueue_SetTrace(bool enabled) {
     InputState& st = xgui::input::inputState();
     std::lock_guard<std::mutex> lock(st.mutex);
     st.trace = enabled;
+    return XG_OK;
+}
+
+/* ── 队列消费（取出） ──────────────────────────────────────────────────────── */
+
+XgStatus XgEventQueue_Take(XgEvent* out, int32_t max, int32_t* taken) {
+    if (out == nullptr && max == 0) {
+        /* **两段式查询**：只报当前队列长度，**不动队列**。
+         * 取数与查长度分两次调用 ⇒ 调用方可以先问"有多少"再决定数组大小。 */
+        InputState& st = xgui::input::inputState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        if (taken != nullptr) {
+            /* 队列长度是 int64（限额可调高），对外按 int32 报 ⇒ 夹到上限，绝不溢出 */
+            const int64_t n = st.queueCount;
+            *taken = (n > static_cast<int64_t>(INT32_MAX)) ? INT32_MAX : static_cast<int32_t>(n);
+        }
+        return XG_OK;
+    }
+    if (out == nullptr || max <= 0) {
+        return XG_BAD_PARAM;
+    }
+
+    int32_t count = 0;
+    {
+        InputState& st = xgui::input::inputState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        /* **取出顺序 = 队列的顺序**：先优先级桶（CRITICAL → INPUT → TIMER → DEFERRED，
+         * 03 篇 §11.2），桶内 FIFO。与层内消费口 `pumpQueue` 同一口径 ⇒ 两个消费
+         * 出口看到的顺序一致，不会出现"内、外顺序不同"的怪现象。 */
+        for (int32_t b = 0; b < xgui::input::kBucketCount && count < max; ++b) {
+            XgEventNode* node = st.bucketHead[b];
+            while (node != nullptr && count < max) {
+                XgEventNode* next = node->next;  /* 摘链会清掉 next ⇒ 先留副本 */
+                unlinkNodeLocked(st, node);
+                out[count] = node->ev;  /* 事件副本归调用方所有（零指针的 POD 拷贝） */
+                ++count;
+                releaseNode(st, node);  /* 节点归还空闲池（唯一归还路径） */
+                node = next;
+            }
+        }
+    }
+    if (taken != nullptr) {
+        *taken = count;
+    }
     return XG_OK;
 }
 
@@ -1035,22 +1119,9 @@ int64_t pumpQueue(void) {    int64_t dispatched = 0;
                 }
             }
             if (node != nullptr) {
-                /* 就地摘链（保持其余节点的相对顺序） */
-                if (node->prev != nullptr) {
-                    node->prev->next = node->next;
-                } else {
-                    st.bucketHead[node->bucket] = node->next;
-                }
-                if (node->next != nullptr) {
-                    node->next->prev = node->prev;
-                } else {
-                    st.bucketTail[node->bucket] = node->prev;
-                }
-                node->next = nullptr;
-                node->prev = nullptr;
-                node->inQueue = false;
-                st.queueCount -= 1;
-                removeMergeIndex(st, node);
+                /* 就地摘链（保持其余节点的相对顺序）；与公共出口 `XgEventQueue_Take`
+                 * 共用同一条摘链路径 ⇒ 两个消费出口的队列语义完全一致。 */
+                unlinkNodeLocked(st, node);
             }
         }
         if (node == nullptr) {

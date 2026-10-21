@@ -379,9 +379,10 @@ bool isRegisteredTarget(XgHandle target);
  * @param[in] cursorPos    光标位置（字节偏移）。
  * @param[in] selectionLen 选区长度（字节）。
  * @return XG_OK 成功；XG_BAD_PARAM 参数非法；XG_STALE_HANDLE 上下文悬空。
- * @note 公共冻结面**没有**"设置预编辑串"的导出（IME.h 只有 Ask/Commit/Cancel/
- *       SetFocus/Synthesize）⇒ 平台 IME 后端无公共通道注入预编辑。此内部入口
- *       供层内接线与白盒测试使用；**契约缺口见交付报告**。
+ * @note **公共面已有"设置预编辑串"的导出**：`XgIme_SetPreedit`（IME.h）——它是
+ *       本入口的**公共封装**（参数形态更严：len 必须显式给出，< 0 非法；空串 =
+ *       取消组合），**不另写一份状态机**。本入口继续供层内接线与白盒测试使用
+ *       （白盒用例需要光标/选区参数，公共面不暴露）。
  */
 XgStatus imeSetPreedit(XgImeContext ctx, const char* text, int32_t len,
                        int32_t cursorPos, int32_t selectionLen);
@@ -404,8 +405,10 @@ XgStatus imeDestroyContext(XgImeContext ctx);
 /**
  * @brief 排空本线程的事件队列（**内部扩展点**：L9 事件循环的接线口）。
  * @return 实际派发的事件条数。
- * @note 公共冻结面**没有**"取事件/排空队列"的导出 ⇒ 队列的消费者尚未接线。
- *       本入口按"归属线程 == 当前线程"过滤，只派发本线程的事件。
+ * @note **公共面已有"取事件"的导出**：`XgEventQueue_Take`（Dispatcher.h）——它把
+ *       事件**取出**（并移除）交给调用方，**不派发**；本入口则是"取出并**就地
+ *       派发**"（按归属线程过滤，只派发本线程的事件）。两个出口共用同一条摘链
+ *       路径（`unlinkNodeLocked`）⇒ 队列语义一致。
  */
 int64_t pumpQueue(void);
 

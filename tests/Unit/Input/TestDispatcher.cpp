@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestDispatcher.cpp
  *  模块:   tests（单元测试） / input（L5 输入与事件）
- *  职责:   事件队列、三阶段派发、合并策略、限额溢出与处理器注册表的单元测试
+ *  职责:   事件队列、队列消费（取出）、三阶段派发、合并策略、限额溢出与处理器注册表的单元测试
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -19,6 +19,10 @@
  *      目标阶段访问 target 恰好一次，冒泡阶段再访问 origin。
  *
  *      **确定性**：同一串输入跑两遍，投递/派发计数、队列长度与事件字段逐位相同。
+ *
+ *      **取出的事件仍带着侧表文本**：变长数据（IME 提交串）走侧表 ⇒ 取出的事件
+ *      必须还读得到文本，否则宿主从公共面取走的提交事件是空的；派发之后侧表照旧
+ *      失效（既有生命周期不变）。
  *------------------------------------------------------------------------------
  *  依赖:   xgui/input/dispatcher（公共头）、input/internal/inputcore（白盒）
  *  导出:   无（测试用例注册）
@@ -27,6 +31,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-22  rev2  增公共出口 XgEventQueue_Take 的用例：取出即移除（队列
+ *                       长度真的减少）、FIFO 序、两段式查询、空队列、非法参数不
+ *                       动队列，以及取出事件的侧表文本在派发前仍有效
  *============================================================================*/
 #include "InputFixtures.h"
 
@@ -34,6 +41,7 @@
 
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Input/Dispatcher.h"
+#include "XGUI/Input/IME.h"
 
 using namespace xgui_input_test;
 
@@ -414,4 +422,144 @@ XG_TEST(InputDispatcher, LimitSweepReleasesEveryNode) {
     CHECK_EQ(swept.liveEvents, 0);
     CHECK_EQ(swept.allocCount - before.allocCount, swept.freeCount - before.freeCount);
     CHECK_EQ(XgEventQueue_AskCount(), 0);
+}
+
+XG_TEST(InputDispatcher, TakeRemovesEventsAndKeepsFifoOrder) {
+    resetInput();
+    Recorder rec;
+    const XgHandle target = makeTarget(30);
+    CHECK_EQ(registerRecorder(target, &rec), XG_OK);
+
+    /* 两段式查询：空队列 ⇒ 长度 0，且**不动队列** */
+    int32_t taken = -1;
+    CHECK_EQ(XgEventQueue_Take(nullptr, 0, &taken), XG_OK);
+    CHECK_EQ(taken, 0);
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+
+    XgEvent a = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_A);
+    XgEvent b = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_B);
+    XgEvent c = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_C);
+    CHECK_EQ(XgEventQueue_Post(target, &a, XG_POST_NO_MERGE), XG_OK);
+    CHECK_EQ(XgEventQueue_Post(target, &b, XG_POST_NO_MERGE), XG_OK);
+    CHECK_EQ(XgEventQueue_Post(target, &c, XG_POST_NO_MERGE), XG_OK);
+    CHECK_EQ(XgEventQueue_AskCount(), 3);
+
+    /* 两段式查询：报当前队列长度（与 AskCount 逐位一致），且不消费 */
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(nullptr, 0, &taken), XG_OK);
+    CHECK_EQ(taken, 3);
+    CHECK_EQ(XgEventQueue_AskCount(), 3);
+
+    /* 取出至多 max 个：FIFO 序（先投先取） */
+    XgEvent got[2];
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(got, 2, &taken), XG_OK);
+    CHECK_EQ(taken, 2);
+    /* 队列长度**真的减少**了（3 → 1） */
+    CHECK_EQ(XgEventQueue_AskCount(), 1);
+    CHECK_EQ(got[0].u.key.key, XG_KEY_A);
+    CHECK_EQ(got[1].u.key.key, XG_KEY_B);
+    /* 序号即"身份证"：取出的事件与投进去的那一条同序号 */
+    CHECK_EQ(XgEvent_AskSerial(&got[0]), XgEvent_AskSerial(&a));
+    CHECK_EQ(XgEvent_AskSerial(&got[1]), XgEvent_AskSerial(&b));
+    CHECK_EQ(XgEvent_AskTarget(&got[0]), target);
+
+    /* 剩下的 1 个 */
+    XgEvent rest;
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(&rest, 1, &taken), XG_OK);
+    CHECK_EQ(taken, 1);
+    CHECK_EQ(rest.u.key.key, XG_KEY_C);
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+
+    /* 空队列 ⇒ XG_OK 且 taken = 0（不是错误） */
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(&rest, 1, &taken), XG_OK);
+    CHECK_EQ(taken, 0);
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+
+    /* taken 可空（公共头允许） */
+    CHECK_EQ(XgEventQueue_Take(&rest, 1, nullptr), XG_OK);
+}
+
+XG_TEST(InputDispatcher, TakeRejectsBadParametersWithoutTouchingQueue) {
+    resetInput();
+    Recorder rec;
+    const XgHandle target = makeTarget(31);
+    CHECK_EQ(registerRecorder(target, &rec), XG_OK);
+    XgEvent ev = makeKeyEvent(XG_EVENT_KEY_DOWN, target, XG_KEY_A);
+    CHECK_EQ(XgEventQueue_Post(target, &ev, XG_POST_NO_MERGE), XG_OK);
+    CHECK_EQ(XgEventQueue_AskCount(), 1);
+
+    XgEvent buf[4];
+    int32_t taken = -1;
+
+    /* 负例 1：out 为空而 max > 0 */
+    CHECK_EQ(XgEventQueue_Take(nullptr, 4, &taken), XG_BAD_PARAM);
+    /* 负例 2：out 非空而 max == 0（两段式查询要求 out 与 max **同时**为空/零） */
+    CHECK_EQ(XgEventQueue_Take(buf, 0, &taken), XG_BAD_PARAM);
+    /* 负例 3：max < 0 */
+    CHECK_EQ(XgEventQueue_Take(buf, -1, &taken), XG_BAD_PARAM);
+    /* 三条负例都没有动队列（队列仍是 1） */
+    CHECK_EQ(XgEventQueue_AskCount(), 1);
+
+    /* 正例 1：同一入口、同一形状（out 非空 / max > 0）⇒ 成功，且队列真的变短 */
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(buf, 1, &taken), XG_OK);
+    CHECK_EQ(taken, 1);
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+
+    /* 正例 2：同一入口、同一形状（out 为空 / max == 0）⇒ 两段式查询，答长度 */
+    CHECK_EQ(XgEventQueue_Post(target, &ev, XG_POST_NO_MERGE), XG_OK);
+    taken = -1;
+    CHECK_EQ(XgEventQueue_Take(nullptr, 0, &taken), XG_OK);
+    CHECK_EQ(taken, 1);
+    CHECK_EQ(taken, static_cast<int32_t>(XgEventQueue_AskCount()));
+}
+
+XG_TEST(InputDispatcher, TakenEventKeepsSidecarTextUntilDispatched) {
+    resetInput();
+    Recorder rec;
+    const XgHandle target = makeTarget(32);
+    CHECK_EQ(registerRecorder(target, &rec), XG_OK);
+
+    /* 提交串走**侧表**（变长数据不进载荷）⇒ 取出的事件必须还带着文本，
+     * 否则宿主从公共面取走的提交事件是空的（中文输入直接坏掉）。 */
+    const XgImeContext ctx = makeTarget(33);
+    CHECK_EQ(XgIme_SetFocus(ctx, target), XG_OK);
+    CHECK_EQ(XgIme_Commit(ctx, "nihao", 5), XG_OK);
+    /* 队列里有两条：焦点变更（IME_CONTEXT_CHANGED）+ 提交（IME_COMMIT） */
+    CHECK_EQ(XgEventQueue_AskCount(), 2);
+
+    XgEvent got[2];
+    int32_t taken = 0;
+    CHECK_EQ(XgEventQueue_Take(got, 2, &taken), XG_OK);
+    CHECK_EQ(taken, 2);
+    /* 取出即移除：队列真的空了 */
+    CHECK_EQ(XgEventQueue_AskCount(), 0);
+    CHECK_EQ(XgEvent_AskType(&got[0]), XG_EVENT_IME_CONTEXT_CHANGED);
+    CHECK_EQ(XgEvent_AskType(&got[1]), XG_EVENT_IME_COMMIT);
+
+    /* 取出后侧表**仍然有效** ⇒ 提交文本逐字读得到 */
+    const char* text = nullptr;
+    int32_t len = 0;
+    const bool hasText = (XgEvent_AskText(&got[1], &text, &len) == XG_OK) && (text != nullptr);
+    CHECK(hasText);
+    CHECK_EQ(len, 5);
+    if (hasText) {
+        CHECK_EQ(memcmp(text, "nihao", 5), 0);
+    }
+
+    /* 消费方派发该事件 ⇒ 侧表随之回收（"派发后侧表失效"的既有生命周期不变） */
+    XgEventPoolStats before;
+    CHECK_EQ(XgEventPool_AskStats(&before), XG_OK);
+    CHECK_EQ(before.sidecarLive, 1);
+    CHECK_EQ(XgEventQueue_Dispatch(target, &got[1]), XG_OK);
+    const char* gone = nullptr;
+    int32_t goneLen = 0;
+    CHECK_EQ(XgEvent_AskText(&got[1], &gone, &goneLen), XG_NOT_FOUND);
+    XgEventPoolStats after;
+    CHECK_EQ(XgEventPool_AskStats(&after), XG_OK);
+    CHECK_EQ(after.sidecarLive, 0);
+    CHECK_EQ(after.sidecarBytes, before.sidecarBytes);
 }

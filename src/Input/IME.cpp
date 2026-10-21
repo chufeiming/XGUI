@@ -15,6 +15,10 @@
  *      仍处于 COMPOSING、`XgIme_AskPreedit` 返回 `XG_OK` 且 len=0；而"根本没有
  *      组合"（会话不在 COMPOSING）才返回 `XG_NOT_FOUND`。这两种语义必须区分。
  *
+ *      **公共注入口不另写状态机**：`XgIme_SetPreedit`（平台 IME 后端 → 内核的
+ *      唯一注入口）只是层内 `imeSetPreedit` 的**公共封装**——预编辑状态机仍然
+ *      只有一份（两处状态机必然分叉 ⇒ 预编辑与提交不再分离）。
+ *
  *      **能力位如实反映实际能力**：本层**没有**候选列表 API（冻结面无候选口），
  *      也**没有**屏内候选窗 ⇒ 默认能力位不含 `XG_IME_CAP_CANDIDATE` 与
  *      `XG_IME_CAP_ON_SCREEN`。上层据此隐藏对应入口，而不是等一个永远不会来的
@@ -36,7 +40,8 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、core/diag、input/ime、
  *          input/event、input/internal/inputcore（同层与向下）
- *  导出:   XgIme_AskState/AskPreedit/AskCaps/Commit/Cancel/SetFocus/SynthesizeText
+ *  导出:   XgIme_AskState/AskPreedit/AskCaps/Commit/Cancel/SetFocus/SynthesizeText/
+ *          SetPreedit
  *  不变量: 同一 IME 上下文至多一个会话；状态迁移只允许
  *          IDLE↔COMPOSING→COMMITTING→IDLE 与 →SUSPENDED→IDLE；
  *          预编辑串与已提交文本互不覆盖
@@ -47,6 +52,9 @@
  *      2026-10-21  rev2  死键合成：前缀挂起 + 下一个字符键查表合成（´+e ⇒ é）；
  *                       查不到则原样补发前缀（不丢字符）——修 tools/ime 的
  *                       DEAD_KEY_COMPOSITION 缺口（降级路径曾输出 "´e"）
+ *      2026-10-22  rev3  新增公共导出 XgIme_SetPreedit（平台 IME 后端 → 内核的
+ *                       注入口）：层内 imeSetPreedit 的公共封装（**不另写状态机**），
+ *                       含空串 = 取消组合与焦点对象线程归属两条裁决
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -223,6 +231,30 @@ ImeSession* findSession(InputState& st, XgImeContext ctx) {
         }
     }
     return nullptr;
+}
+
+/// 校验 IME 调用方所在线程（**调用方须未持锁**）。
+///
+/// **为什么以"焦点对象的亲和线程"为准**：IME 会话本身没有归属线程字段，而预编辑
+/// 事件最终要投递给**焦点对象**——调用方若不在焦点对象的线程上，事件会被挂到
+/// 错误的线程桶（`pumpQueue` 按归属线程过滤 ⇒ UI 线程永远收不到）⇒ 必须**响亮
+/// 拒绝**（XG_WRONG_THREAD），而不是"投递成功但没人收"的静默丢失。
+///
+/// @param[in] ctx IME 上下文句柄。
+/// @return XG_OK 线程合法（无焦点 / 焦点未登记处理器 ⇒ 无线程约束）；
+///         XG_WRONG_THREAD 调用方不在焦点对象的线程上。
+XgStatus checkImeThread(XgImeContext ctx) {
+    InputState& st = xgui::input::inputState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    ImeSession* session = findSession(st, ctx);
+    if (session == nullptr || session->focus == XG_HANDLE_NULL) {
+        return XG_OK;
+    }
+    auto it = st.handlers.find(session->focus);
+    if (it == st.handlers.end()) {
+        return XG_OK;  /* 焦点未登记处理器 ⇒ 无亲和信息 */
+    }
+    return (it->second.affinity == XgThread_Current()) ? XG_OK : XG_WRONG_THREAD;
 }
 
 /// 产出文本：若有挂起的死键前缀 ⇒ 先尝试合成。
@@ -510,6 +542,36 @@ XgStatus XgIme_SynthesizeText(const XgKeyEvent* keyEv, const char** out, int32_t
         *len = 0;
     }
     return synthesize(keyEv, out, len);
+}
+
+/* ── 公共注入口：预编辑串 ────────────────────────────────────────────────── */
+
+XgStatus XgIme_SetPreedit(XgImeContext ctx, const char* text, int32_t len) {
+    /* ① 参数校验：len 是**字节数**（不含结尾 NUL）⇒ < 0 非法（层内口那套
+     *    "按 NUL 结尾推算长度"的语义**不在公共面暴露**——公共面要显式长度）。 */
+    if (ctx == XG_HANDLE_NULL) {
+        return XG_BAD_PARAM;
+    }
+    if (len < 0) {
+        return XG_BAD_PARAM;
+    }
+    if (text == nullptr && len != 0) {
+        return XG_BAD_PARAM;
+    }
+
+    /* ② 线程裁决：预编辑事件要投递给焦点对象 ⇒ 调用方必须在它的线程上。 */
+    XG_PROPAGATE(checkImeThread(ctx));
+
+    /* ③ 空串 / 空指针 ⇒ **取消组合**（IME.h 顶部的平台契约："传空串表示取消
+     *    预编辑"，不是"预编辑为空文本"——两种语义必须区分）。 */
+    if (text == nullptr || len == 0) {
+        return XgIme_Cancel(ctx);
+    }
+
+    /* ④ 注入：复用**层内唯一的状态机入口**（本导出只是它的公共封装，**不另写
+     *    一份状态机**）。公共面没有光标参数 ⇒ 光标落在预编辑串末尾（字节偏移
+     *    = len）、选区为空——这是平台不报光标时的通行默认值。 */
+    return xgui::input::imeSetPreedit(ctx, text, len, len, 0);
 }
 
 /* ── 层内扩展点 ──────────────────────────────────────────────────────────── */
