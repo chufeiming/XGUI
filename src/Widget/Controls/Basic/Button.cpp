@@ -10,7 +10,7 @@
  *      **文本"复制"持有、图标"借用"持有**（冻结头说明）：文本进控件自己的
  *      缓冲区 ⇒ 调用方可在 `XgButton_SetText()` 返回后立刻复用其内存；图标是
  *      `XgImage` **句柄**（L0 的类型化句柄，可跨 Arena 存活、可被多处共享）
- *      ⇒ 控件**只存句柄值、不解引用、不取得所有权**，宿主须在按钮可见期间
+ *      ⇒ 控件**只存句柄值、不解引用像素、不取得所有权**，宿主须在按钮可见期间
  *      保持图像有效。
  *
  *      **图标源由 `const XgImageData*` 改回 `XgImage` 句柄**（公共头 rev4，
@@ -18,6 +18,14 @@
  *      控件若只持有裸像素指针就**发不出可被渲染层解析的 DRAW_IMAGE 命令**；
  *      且 L2 的 `XgImageData` 是 **arena-scoped** 的解码产物，把它交给控件
  *      等于让控件的寿命被某个 Arena 绑架。
+ *
+ *      **图标句柄必须"活体校验"才收**（与图像控件 `XgImageWidget_SetImage()`
+ *      同口径，负责人裁定）：写入前经 L2 的 `XgImage_AskData()` 确认句柄确实
+ *      指向一张活着的图像 ⇒ 悬垂/非法句柄**当场被拒**（错误码原样上抛：
+ *      悬垂 ⇒ `XG_STALE_HANDLE`、分区不符 ⇒ `XG_WRONG_PARTITION`），且**图标
+ *      状态不变**。理由：收下悬垂句柄却报成功，等于把爆炸推迟到**绘制期**（UAF
+ *      最坏的时机）；当场拒绝是唯一安全的选择。**空句柄 = 清空图标**（合法）。
+ *      ⚠ 校验必须走 L2 的公开导出（**唯一真源**），本文件**不自造**句柄校验。
  *
  *      **点击回调的持有方是控件，`user` 的持有方是宿主**（冻结头说明）：控件
  *      持有函数指针与 `user` 的**借用**副本；控件销毁时**不调用**回调、也
@@ -35,20 +43,23 @@
  *      文字的宿主请经 `XgWidget_SetHooks()` 覆盖本实现。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、draw/brush、draw/color、
- *          draw/rect、render/paintcmd、render/paintsink、widget/a11y、
- *          widget/interaction、widget/style、widget/widget、
+ *          draw/image、draw/rect、render/paintcmd、render/paintsink、
+ *          widget/a11y、widget/interaction、widget/style、widget/widget、
  *          widget/internal/buttonimpl
  *  导出:   XgButton_SetText、XgButton_AskText、XgButton_SetIcon、
  *          XgButton_AskIcon、XgButton_SetClickedHandler、
  *          XgIButton_DefaultPaint、XgIButton_Activate、XgIButton_ResetRegistry
- *  不变量: 按钮文本恒为 NUL 结尾的 UTF-8；图标是借用的句柄值（不拥有图像）；
- *          点击回调至多一个；XG_STATE_DISABLED 置位时不触发点击回调
+ *  不变量: 按钮文本恒为 NUL 结尾的 UTF-8；图标是借用的**活体**句柄（写入前经
+ *          L2 校验，不拥有图像）；点击回调至多一个；XG_STATE_DISABLED 置位时
+ *          不触发点击回调
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：按钮真实实现）
  *      2026-10-21  rev2  图标源随公共头 rev4 由 `const XgImageData*` 改为
  *                      `XgImage` 句柄（控件只存句柄值，不解引用）
+ *      2026-10-21  rev3  图标句柄与图像控件统一为**活体校验**（经 L2 的
+ *                      `XgImage_AskData()`，悬垂句柄当场被拒且状态不变）
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ButtonImpl.h"
 
@@ -65,6 +76,7 @@
 #include "XGUI/Core/Status.h"
 #include "XGUI/Draw/Brush.h"
 #include "XGUI/Draw/Color.h"
+#include "XGUI/Draw/Image.h"
 #include "XGUI/Draw/Rect.h"
 #include "XGUI/Render/PaintCmd.h"
 #include "XGUI/Render/PaintSink.h"
@@ -392,6 +404,22 @@ XgStatus XgButton_AskText(XgButton button, const char** out, int32_t* len) {
 XgStatus XgButton_SetIcon(XgButton button, XgImage icon) {
     ButtonState* state = nullptr;
     XgStatus st = acquireWithSemantics(button, &state);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (XgHandle_IsNull(icon)) {
+        /* 无图标：清空图标源（合法，不是错误）。 */
+        state->icon = XG_HANDLE_NULL;
+        (void)XgWidget_QueueRepaint(button);
+        return XG_OK;
+    }
+    /* 借用：只存句柄值，不取得所有权、不复制像素。但**必须确认句柄是活的**——
+     * 否则控件会拿着一枚解析不了的句柄去发绘制命令（渲染层解析失败，命令被跳
+     * 过），而悬空要到**绘制期**才爆（UAF 最坏的时机）。生产者的错误码原样上抛
+     * （悬空 ⇒ XG_STALE_HANDLE、分区不符 ⇒ XG_WRONG_PARTITION、跨线程 ⇒
+     * XG_WRONG_THREAD），且**状态不变**（原来的图标源仍在）。 */
+    const XgImageData* data = nullptr;
+    st = XgImage_AskData(icon, &data, nullptr);
     if (st != XG_OK) {
         return st;
     }
