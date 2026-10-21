@@ -22,7 +22,8 @@ foreach(_lvl Core Platform Draw Text Render Input Layout Widget)
 endforeach()
 
 # ctest 条目：**只跑自检**（检查器自身必须能判红 ⇒ 负例非空转）。
-# ⚠ 合规巡检（默认模式）的结论随引擎状态变化（当前有 UNVERIFIED 判据），
+# ⚠ 合规巡检（默认模式）的结论随引擎状态变化（2026-10-22 起已无 UNVERIFIED
+#   判据：FOCUS_EQ_TAB 改为实测，且能力缺失时判红 ⇒ 巡检 rc 0/1 随引擎变），
 #   是否把它单列为门禁条目由负责人决定（见交付报告）。
 if(XGUI_BUILD_TESTS)
     add_test(NAME xgui_a11y_check COMMAND xgui_a11y_check --selftest)
