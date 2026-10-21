@@ -43,6 +43,8 @@
 #include <string.h>
 
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "XGUI/Core/Status.h"
@@ -56,6 +58,106 @@ constexpr size_t kMeasureCacheLimit = 64u;
 /// 把格式化的一行追加到转储文本。
 void appendLine(std::string& out, const char* text) {
     out.append(text);
+}
+
+/// 约束是否参与求解（与求解器同一口径：只有带 SOLVE 标志的约束进图）。
+bool constraintInGraph(const XgConstraint& c) {
+    return (c.flags & XG_CONSTRAINT_FLAG_SOLVE) != 0u;
+}
+
+/// 在约束图里找一条环（**显式栈，禁递归**；确定性：按登记顺序遍历）。
+///
+/// **为什么要有它**：`Layout.h` 的契约写明"约束图存在环（**诊断中给出环上的控件
+/// 路径**）"——只回一个 `XG_LAYOUT_CYCLE` 状态码而不指出**哪几个控件**成环，
+/// 宿主无法定位（约束图可能有上千条边）。转储是本层唯一的诊断文本出口 ⇒ 环的
+/// 路径必须在这里可见。
+///
+/// **方向约定**：约束 `from ← to` 意为"from 的位置依赖 to" ⇒ 依赖边取 `from → to`。
+///
+/// @param[in]  cons 约束表（登记顺序）。
+/// @param[out] path 环路径（首尾同一点；控件句柄序列）。
+/// @return true = 找到环；false = 无环。
+bool findCyclePath(const std::vector<XgConstraint>& cons, std::vector<XgHandle>* path) {
+    /* ① 节点表：按**登记顺序**出现 ⇒ 遍历顺序确定（转储必须逐字节可复现） */
+    std::vector<XgHandle> nodes;
+    std::unordered_map<XgHandle, int32_t> index;
+    auto nodeIndexOf = [&nodes, &index](XgHandle h) -> int32_t {
+        const auto it = index.find(h);
+        if (it != index.end()) {
+            return it->second;
+        }
+        const int32_t idx = static_cast<int32_t>(nodes.size());
+        nodes.push_back(h);
+        index.emplace(h, idx);
+        return idx;
+    };
+    std::vector<std::pair<int32_t, int32_t>> links;
+    for (const XgConstraint& c : cons) {
+        if (!constraintInGraph(c)) {
+            continue;
+        }
+        const int32_t fromIdx = nodeIndexOf(c.from);
+        int32_t toIdx = -1;
+        if (!XgHandle_IsNull(c.to)) {
+            toIdx = nodeIndexOf(c.to);
+        }
+        links.emplace_back(fromIdx, toIdx);
+    }
+    if (nodes.empty()) {
+        return false;
+    }
+    /* ② 邻接表：from 依赖 to */
+    std::vector<std::vector<int32_t>> adj(nodes.size());
+    for (const auto& link : links) {
+        if (link.second >= 0) {
+            adj[static_cast<size_t>(link.first)].push_back(link.second);
+        }
+    }
+    /* ③ 迭代 DFS（三色法）：回边（指向灰点）即环 */
+    std::vector<uint8_t> color(nodes.size(), 0u);  /* 0=白 1=灰 2=黑 */
+    std::vector<size_t> nextEdge(nodes.size(), 0u);
+    std::vector<int32_t> stack;
+    for (size_t start = 0u; start < nodes.size(); ++start) {
+        if (color[start] != 0u) {
+            continue;
+        }
+        color[start] = 1u;
+        stack.push_back(static_cast<int32_t>(start));
+        nextEdge[start] = 0u;
+        while (!stack.empty()) {
+            const int32_t cur = stack.back();
+            const size_t curIdx = static_cast<size_t>(cur);
+            if (nextEdge[curIdx] >= adj[curIdx].size()) {
+                color[curIdx] = 2u;
+                stack.pop_back();
+                continue;
+            }
+            const int32_t nxt = adj[curIdx][nextEdge[curIdx]];
+            ++nextEdge[curIdx];
+            if (color[static_cast<size_t>(nxt)] == 1u) {
+                /* 回边：环 = 栈上 nxt → … → cur，再回到 nxt */
+                size_t begin = 0u;
+                for (size_t i = 0u; i < stack.size(); ++i) {
+                    if (stack[i] == nxt) {
+                        begin = i;
+                        break;
+                    }
+                }
+                path->clear();
+                for (size_t i = begin; i < stack.size(); ++i) {
+                    path->push_back(nodes[static_cast<size_t>(stack[i])]);
+                }
+                path->push_back(nodes[static_cast<size_t>(nxt)]);
+                return true;
+            }
+            if (color[static_cast<size_t>(nxt)] == 0u) {
+                color[static_cast<size_t>(nxt)] = 1u;
+                nextEdge[static_cast<size_t>(nxt)] = 0u;
+                stack.push_back(nxt);
+            }
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -367,6 +469,28 @@ XgStatus XgLayout_Dump(XgLayout layout, XgHandle container, char* buf, int32_t c
             if (written > 0) {
                 appendLine(text, line);
             }
+        }
+
+        /* ── 环的诊断（Layout.h 契约："诊断中给出环上的控件路径"） ─────────────
+         * ⚠ **只在真的有环时输出**：无环时转储文本与此前逐字节一致（快照基线不变）。 */
+        std::vector<XgHandle> cycle;
+        if (findCyclePath(node->constraints, &cycle) && !cycle.empty()) {
+            std::string cycleText = "  cycle nodes=" +
+                                    std::to_string(static_cast<size_t>(cycle.size() - 1u)) + " path=";
+            for (size_t i = 0u; i < cycle.size(); ++i) {
+                char handleText[32];
+                const int hw = snprintf(handleText, sizeof(handleText), "0x%llx",
+                                        static_cast<unsigned long long>(cycle[i]));
+                if (hw <= 0) {
+                    continue;
+                }
+                cycleText.append(handleText);
+                if (i + 1u < cycle.size()) {
+                    cycleText.append(" -> ");
+                }
+            }
+            cycleText.append("\n");
+            appendLine(text, cycleText.c_str());
         }
 
         const int32_t needed = static_cast<int32_t>(text.size());
