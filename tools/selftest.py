@@ -293,6 +293,59 @@ def mut_partcheck_new_layer(root: str) -> str:
     return "新增一个定义 XG_SELFTEST_PARTITION = 6 的头（权威表里没有这个分区号）"
 
 
+# ── G-码登记：错误码 ⇄ 实现侧登记表双向对账 ────────────────────────────────
+# ⚠ 这三条造的都是**合法状态**（能编译、能链接，只是违反了"公共头加了码、
+#   实现侧必须跟上登记"的契约）⇒ 被测路径真走得到（门禁只读源码，不构建）。
+#   · 少登记一条：公共头有 `XG_APP_IO_OPEN_FAILED`、登记表里没有
+#     ⇒ 查表落哨兵 "XG_UNKNOWN" ⇒ 宿主打印不出任何有意义的信息。
+#   · 多登记一条：登记表里有公共头不存在的码 ⇒ 死登记。
+#   · 登记文本写错：文本与宏名对不上（口径 = 宏名去 `XG_` 前缀）。
+
+def mut_coderegcheck_missing(root: str) -> str:
+    """G-码登记：**公共头有码、实现侧登记表没有** ⇒ 必须判红并点名该码。"""
+    p = os.path.join(root, "src", "Core", "Status.cpp")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    lines = text.split("\n")
+    hit = [i for i, ln in enumerate(lines)
+           if "APP_IO_OPEN_FAILED" in ln and "XG_SEG_APP" in ln]
+    if not hit:
+        return ""
+    del lines[hit[0]]
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines))
+    return ("把 XG_APP_IO_OPEN_FAILED 从实现侧登记表里删掉"
+            "（公共头仍定义该码 ⇒ 查表落哨兵 XG_UNKNOWN）")
+
+
+def mut_coderegcheck_orphan(root: str) -> str:
+    """G-码登记：**登记表有、公共头没有** ⇒ 死登记 ⇒ 必须判红。"""
+    p = os.path.join(root, "src", "Core", "Status.cpp")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = '    { XG_SEG_APP, 1, XG_SEV_SERIOUS, "APP_IO_OPEN_FAILED" },'
+    if anchor not in text:
+        return ""
+    ghost = ('\n    /* 自检用：公共头里没有这个码 */\n'
+             '    { XG_SEG_APP, 2, XG_SEV_SERIOUS, "APP_SELFTEST_GHOST" },')
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(anchor, anchor + ghost, 1))
+    return "在实现侧登记表里加一条公共头不存在的码 APP_SELFTEST_GHOST（死登记）"
+
+
+def mut_coderegcheck_text(root: str) -> str:
+    """G-码登记：**登记文本与宏名对不上** ⇒ 必须判红（名称一致性）。"""
+    p = os.path.join(root, "src", "Core", "Status.cpp")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = '"APP_IO_OPEN_FAILED"'
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, '"APP_IO_OPEN_FAILED_MUTATED"', 1))
+    return "把实现侧登记表里 APP_IO_OPEN_FAILED 的文本改错"
+
+
 # ── G6：性能门禁（多轮 + 稳健统计 + A/B）──────────────────────────────────
 # ⚠ 造的东西**必须是门禁真的会去读的**：
 #   · build-release/xgui_bench —— 门禁默认发现路径下的"基准程序"（可执行脚本；
@@ -462,6 +515,12 @@ CASES = [
     ("G-分区/跨层撞号", "partcheck.py", (), mut_partcheck_collision, "XG_DRAW_PARTITION"),
     ("G-分区/跨层撞号-点名受害方", "partcheck.py", (), mut_partcheck_collision, "XG_PARTITION_CURSOR"),
     ("G-分区/新层忘了登记", "partcheck.py", (), mut_partcheck_new_layer, "分区号未登记"),
+    ("G-码登记/公共头有码表里没有", "coderegcheck.py", (), mut_coderegcheck_missing,
+     "XG_APP_IO_OPEN_FAILED"),
+    ("G-码登记/表里有码公共头没有", "coderegcheck.py", (), mut_coderegcheck_orphan,
+     "APP_SELFTEST_GHOST"),
+    ("G-码登记/登记文本与宏名不一致", "coderegcheck.py", (), mut_coderegcheck_text,
+     "名称不一致"),
 ]
 
 # G6 负例（需要 POSIX 可执行脚本 ⇒ Windows 侧不挂载，见上面的显式提示）

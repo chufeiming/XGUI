@@ -378,7 +378,10 @@ if(Python3_FOUND)
                          # 否则它们只被 tools/gates.py 编排 ⇒ 不受 ctest 覆盖
                          # （"门禁在跑"与"门禁每次提交都被跑"是两件事）。
                          sigcheck.py errcodecheck.py dupcheck.py crosscheck.py
-                         implcheck.py partcheck.py)
+                         implcheck.py partcheck.py
+                         # G-码登记：公共头错误码 ⇄ 实现侧登记表双向对账（只读脚本，
+                         # 抓的是「公共头加了码、实现侧查表没登记」这一类偏差）
+                         coderegcheck.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"
