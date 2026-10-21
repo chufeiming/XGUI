@@ -150,6 +150,91 @@ def mut_golden(root: str) -> str:
     return "造一对像素不同的 PNG（快照必须判红）"
 
 
+# ── G-1..G-5 的违规施加器 ────────────────────────────────────────────────
+# ⚠ **造违规必须造出"被测系统真会遇到"的状态**：
+#   造一个编译器本来就会拒绝的语法错误 ⇒ 被测路径压根走不到
+#   ⇒ 门禁就成了一条空承诺（"能报红"是假的）。
+#   所以下面每一条都是**合法状态**，只是**违反契约**。
+
+def mut_sigcheck(root: str) -> str:
+    """G-1：**头里改一个形参类型，实现不动**。
+
+    这正是本门禁要抓的**真实缺陷形态**：C 链接下 `float*` 与 `double*`
+    版本是两个不同的重载，但按 C 链接调用时**照样链接过** ⇒
+    调用方传 4 字节、实现读 8 字节 ⇒ 静默读到栈上垃圾。
+    编译器**不会**报错 ⇒ 只有逐签名对账能抓。
+    """
+    p = os.path.join(root, "include", "XGUI", "Input", "Pointer.h")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = "XgStatus XgPointer_AskPosition(float* outX, float* outY);"
+    new = "XgStatus XgPointer_AskPosition(double* outX, float* outY);"
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "头里把 XgPointer_AskPosition 的第 1 个形参类型改成 double*（实现不动）"
+
+
+def mut_errcodecheck(root: str) -> str:
+    """G-2：造一张**错误码表**，把段内序号写错。
+
+    写进一篇**新的**设计篇（不动既有设计篇——那是文档组员的地盘），
+    形态与 03 篇的表完全一致 ⇒ 走的正是被测路径（找表 → 取序号列 → 对账）。
+    """
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n## 0. 自检\n\n"
+                "| 宏 | 段内序号 | 语义 | 严重级 |\n|---|---|---|---|\n"
+                "| `XG_INPUT_KEY_UNMAPPED` | 99 | 自检用：故意写错的段内序号 | MILD |\n")
+    return "新增一篇错误码表，把 XG_INPUT_KEY_UNMAPPED 的段内序号写成 99"
+
+
+def mut_dupcheck(root: str) -> str:
+    """G-3：公共头里同一个宏被定义两次。"""
+    p = os.path.join(root, "include", "XGUI", "Core", "__Selftest.h")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+                "#define XG_SELFTEST_DUP_MACRO  1  ///< 自检用：重复定义\n"
+                "#define XG_SELFTEST_DUP_MACRO  1  ///< 自检用：重复定义\n"
+                "#endif\n")
+    return "新增一个公共头，同一个宏被 #define 了两次"
+
+
+def mut_crosscheck(root: str) -> str:
+    """G-4：两个**不同层**的公共头里出现同名同形的类型名。"""
+    a = os.path.join(root, "include", "XGUI", "Core", "__Selftest.h")
+    b = os.path.join(root, "include", "XGUI", "Text", "__Selftest.h")
+    for path, guard in ((a, "XGUI_CORE__SELFTEST_H"), (b, "XGUI_TEXT__SELFTEST_H")):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#ifndef %s\n#define %s\n"
+                    "typedef uint32_t XgSelftestCrossName;\n"
+                    "#endif\n" % (guard, guard))
+    return "L0 Core 与 L3 Text 各定义一次同名类型 XgSelftestCrossName"
+
+
+def mut_implcheck(root: str) -> str:
+    """G-5：把一个**真实实现**换成桩（函数体变成 `return XG_NOT_IMPLEMENTED;`）。
+
+    桩写在**非** src/Stubs/ 的实现文件里 ⇒ 该文件"看起来已实现"，
+    实则一行没干 —— 这正是 A-051 F-06 要抓的形态。
+    该状态**完全合法**（能编译、能链接）⇒ 被测路径真走得到。
+    """
+    p = os.path.join(root, "src", "Core", "Status.cpp")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"int32_t\s+XgStatus_Segment\s*\([^)]*\)\s*\{[^}]*\}", text)
+    if not m:
+        return ""
+    new = ("int32_t XgStatus_Segment(XgStatus st) {\n"
+           "    (void)st;\n"
+           "    return XG_NOT_IMPLEMENTED;\n"
+           "}")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text[:m.start()] + new + text[m.end():])
+    return "把 XgStatus_Segment 的真实实现换成桩（src/Core/Status.cpp，非 Stubs 目录）"
+
+
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词) ───────────────
 CASES = [
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
@@ -161,6 +246,11 @@ CASES = [
     ("G-接口/类型名层-规范头", "ifacecheck.py", (), mut_ifacecheck_typeowner, "指向不同头"),
     ("G-文档", "doc/indexcheck.py", (), mut_indexcheck, "章节号"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
+    ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
+    ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
+    ("G-重复定义", "dupcheck.py", (), mut_dupcheck, "XG_SELFTEST_DUP_MACRO"),
+    ("G-跨层同名", "crosscheck.py", (), mut_crosscheck, "XgSelftestCrossName"),
+    ("G-真实实现", "implcheck.py", (), mut_implcheck, "XgStatus_Segment"),
 ]
 
 
