@@ -18,6 +18,11 @@
  *      重挂。这样既不要求控件内核知道 a11y 的存在（兄弟模块各持旁表，
  *      见 `Internal/WidgetCore.h` 的约定），又保证树与控件树同构。
  *
+ *      **朗读序由树结构决定，不由注册时刻决定**：兄弟节点的先后按它们在
+ *      **控件树里的位置**（相对文档序键）排 ⇒ ①注册逆序不会让朗读序逆序，
+ *      ②父控件后注册时兄弟顺序仍可预测（09 篇 §7.1：朗读序与 Tab 序同构）。
+ *      链接的**时刻**只决定"谁挂在谁下面"，不决定"谁先念"。
+ *
  *      **纯视觉态不映射**（09 篇 §7.3 的末行）：hover/active/pressed/
  *      dragging/drop_target **不**映射到可访问状态——它们不该被 AT 播报，
  *      否则屏幕阅读器会在鼠标移动时朗读按钮状态。收敛到"语义状态"是
@@ -41,6 +46,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 a11y 真实实现：清偿 A-011 门禁空洞）
+ *      2026-10-21  rev2  朗读序改按**控件树文档序**（相对路径子下标）排：
+ *                       不再跟随注册时刻 / 哈希迭代序 ⇒ 修 tools/a11y 的
+ *                       SIBLING_ORDER_INDEPENDENCE 与 LATE_PARENT_REGISTRATION
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/InteractionState.h"
@@ -304,7 +312,113 @@ void refreshTree() {
     }
 }
 
-/// 朗读顺序：先按覆盖顺序，再按原顺序追加其余子节点。
+/// 父控件 → 其子表（缓存：同一父的子表只取一次 ⇒ 兄弟排序不退化成 O(n²)）。
+struct ChildTable {
+    XgHandle             parent = XG_HANDLE_NULL;
+    std::vector<XgHandle> kids;
+};
+
+/// 取 cur 在 parent 的子表里的下标（-1 = 取不到：不是它的子节点或句柄失效）。
+///
+/// @param[in,out] cache 子表缓存（按父去重）。
+/// @param[in]     parent 父控件句柄。
+/// @param[in]     cur    待定位的子控件句柄。
+/// @return 子下标；取不到返回 -1。
+int32_t childIndexOf(std::vector<ChildTable>* cache, XgHandle parent, XgHandle cur) {
+    size_t slot = 0u;
+    bool found = false;
+    for (size_t i = 0u; i < cache->size(); ++i) {
+        if ((*cache)[i].parent == parent) {
+            slot = i;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        ChildTable fresh;
+        fresh.parent = parent;
+        int32_t count = 0;
+        if (XgWidget_AskChildren(parent, nullptr, 0, &count) == XG_OK && count > 0) {
+            fresh.kids.assign(static_cast<size_t>(count), XG_HANDLE_NULL);
+            int32_t got = 0;
+            if (XgWidget_AskChildren(parent, fresh.kids.data(), count, &got) == XG_OK && got > 0) {
+                fresh.kids.resize(static_cast<size_t>(got));
+            } else {
+                fresh.kids.clear();
+            }
+        }
+        cache->push_back(std::move(fresh));
+        slot = cache->size() - 1u;
+    }
+    const std::vector<XgHandle>& kids = (*cache)[slot].kids;
+    for (size_t i = 0u; i < kids.size(); ++i) {
+        if (kids[i] == cur) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+/// 取控件相对 root 的**文档序键**（root → 该控件路径上每一层的子下标序列）。
+///
+/// **为什么是"路径"而不是"创建序号"**：创建序号与文档序不等价（父先建、子后建
+/// 仍可能插到更早建的兄弟之前）⇒ 兄弟顺序必须按**树里的位置**排。
+///
+/// @param[in]  root  参照控件（a11y 父节点的控件；子节点是它的后代）。
+/// @param[in]  w     待取键的控件。
+/// @param[in,out] cache 子表缓存。
+/// @param[out] key   文档序键。
+/// @return true = 取到键（w 是 root 的后代）；false = 取不到（保持原序）。
+bool relativeDocKey(XgWidget root, XgHandle w, std::vector<ChildTable>* cache,
+                     std::vector<int32_t>* key) {
+    key->clear();
+    XgHandle cur = w;
+    int32_t guard = 0;
+    while (guard < XG_WIDGET_TREE_DEPTH_MAX) {
+        ++guard;
+        if (cur == root) {
+            std::reverse(key->begin(), key->end());
+            return true;
+        }
+        XgHandle parent = XG_HANDLE_NULL;
+        if (XgWidget_AskParent(cur, &parent) != XG_OK || XgHandle_IsNull(parent)) {
+            return false;
+        }
+        const int32_t index = childIndexOf(cache, parent, cur);
+        if (index < 0) {
+            return false;
+        }
+        key->push_back(index);
+        cur = parent;
+    }
+    return false;
+}
+
+/// 比较两个文档序键（字典序；一条是另一条的前缀 ⇒ 短者在前 = 祖先在前）。
+///
+/// @param[in] a 键甲。
+/// @param[in] b 键乙。
+/// @return a < b 返回负数；相等返回 0；a > b 返回正数。
+int32_t compareDocKeys(const std::vector<int32_t>& a, const std::vector<int32_t>& b) {
+    const size_t n = (a.size() < b.size()) ? a.size() : b.size();
+    for (size_t i = 0u; i < n; ++i) {
+        if (a[i] != b[i]) {
+            return (a[i] < b[i]) ? -1 : 1;
+        }
+    }
+    if (a.size() == b.size()) {
+        return 0;
+    }
+    return (a.size() < b.size()) ? -1 : 1;
+}
+
+/// 朗读顺序：先按覆盖顺序，再按**控件树文档序**追加其余子节点。
+///
+/// ⚠ **为什么按文档序而不是链接时刻**：朗读序必须与 **Tab 序同构**且**不依赖
+///   注册顺序**（09 篇 §7.1）⇒ 兄弟节点的先后由"它们在控件树里的位置"决定。
+///   若按链接时刻（= 注册时刻）排，注册逆序 ⇒ 朗读序逆序 ⇒ 朗读序与 Tab 序
+///   可分叉（屏幕阅读器与键盘走位不一致）；若按哈希表迭代序排 ⇒ 顺序不可预测。
+///   ⇒ 这里按**相对文档序键**（root → 该节点的路径上每一层的子下标）排。
 ///
 /// @param[in] node 节点。
 /// @return 排序后的子节点句柄数组。
@@ -318,10 +432,38 @@ std::vector<XgHandle> orderedChildren(const A11yNode& node) {
             out.push_back(handle);
         }
     }
+    /* 其余子节点：按控件树文档序排（取不到键的保持原序，排在有键的之后）。 */
+    struct Pending {
+        XgHandle             handle = XG_HANDLE_NULL;
+        std::vector<int32_t> key;
+        bool                 keyed = false;
+    };
+    std::vector<Pending> pending;
     for (XgHandle handle : node.children) {
-        if (std::find(out.begin(), out.end(), handle) == out.end()) {
-            out.push_back(handle);
+        if (std::find(out.begin(), out.end(), handle) != out.end()) {
+            continue;  /* 已在覆盖顺序里 */
         }
+        Pending item;
+        item.handle = handle;
+        pending.push_back(std::move(item));
+    }
+    if (pending.size() > 1u) {
+        std::vector<ChildTable> cache;
+        for (Pending& item : pending) {
+            item.keyed = relativeDocKey(node.widget, item.handle, &cache, &item.key);
+        }
+        std::stable_sort(pending.begin(), pending.end(), [](const Pending& a, const Pending& b) {
+            if (a.keyed != b.keyed) {
+                return a.keyed;  /* 取到键的排前面 */
+            }
+            if (!a.keyed) {
+                return false;    /* 都没有键 ⇒ 保持原序（稳定排序） */
+            }
+            return compareDocKeys(a.key, b.key) < 0;
+        });
+    }
+    for (const Pending& item : pending) {
+        out.push_back(item.handle);
     }
     return out;
 }
