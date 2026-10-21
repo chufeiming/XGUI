@@ -126,6 +126,22 @@ class PngError(Exception):
     """PNG 读回失败（结构非法 / 格式不支持 / 超限）。"""
 
 
+class LfsPointerError(PngError):
+    """文件是 **Git LFS 指针**（不是真 PNG）—— 环境问题，**不是数据损坏**。
+
+    真实事故（2026-10-22）：`tests/Golden/drawbench.png` 由 LFS 追踪（`.gitattributes`
+    的 `*.png filter=lfs`），而**没装 git-lfs 的机器** checkout 出来的是 **132 字节指针**
+    ⇒ 旧实现把它当成"不是 PNG" ⇒ **门禁判红，而失败信息指向了错误的方向**
+    （像是渲染坏了，其实是**存储格式 + 环境**问题）。
+    ⇒ 现在：**指针 ⇒ 报 77（SKIPPED）**并给出可执行的处置（`git lfs install && git lfs pull`），
+    **既不是绿、也不是红** —— 这就是"门禁的失败信息必须指向真实原因"。
+    """
+
+
+# Git LFS 指针文件的特征前缀（见 git-lfs 规范）
+LFS_POINTER_SIG = b"version https://git-lfs.github.com/spec/v1"
+
+
 @dataclass
 class Image:
     """解码后的图像：8 位 RGBA，行优先。"""
@@ -276,6 +292,11 @@ def read_png(path: str) -> Image:
             data = f.read()
     except OSError as exc:
         raise PngError(f"读文件失败：{exc}") from exc
+    if data.startswith(LFS_POINTER_SIG):
+        raise LfsPointerError(
+            f"{path} 是 Git LFS 指针（{len(data)} 字节），不是真 PNG ⇒ "
+            "本机缺 git-lfs 或未拉取内容；处置：git lfs install && git lfs pull"
+        )
     return decode_png(data)
 
 
@@ -574,12 +595,22 @@ def run_case(case: Case, mode: str, max_samples: int) -> DiffReport:
         return rep
     try:
         base = read_png(case.baseline)
+    except LfsPointerError as exc:
+        # ⚠ **环境问题，不是数据损坏**：基线以 LFS 指针存在（本机缺 git-lfs）。
+        #    ⇒ 报 **SKIPPED**（既不是绿、也不是红），并给出可执行的处置。
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
+        rep.message = f"基线以 Git LFS 指针存在，本环境无法比对：{exc}"
+        return rep
     except PngError as exc:
         rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
         rep.message = f"基线 PNG 读回失败：{exc}"
         return rep
     try:
         cur = read_png(case.current)
+    except LfsPointerError as exc:
+        rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
+        rep.message = f"当前渲染以 Git LFS 指针存在，本环境无法比对：{exc}"
+        return rep
     except PngError as exc:
         rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
         rep.message = f"当前 PNG 读回失败：{exc}"
