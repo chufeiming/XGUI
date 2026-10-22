@@ -107,9 +107,7 @@ bash tools/xsnapshot/verify_gate.sh build/<dir>
 ```diff
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@
- foreach(_b2tool a11y ime layoutlab theme stress)
-     if(EXISTS "${XGUI_TOOLS_DIR}/${_b2tool}/CMakeLists.txt")
+@@ -357,6 +357,15 @@
          add_subdirectory("${XGUI_TOOLS_DIR}/${_b2tool}")
      endif()
  endforeach()
@@ -117,17 +115,21 @@ bash tools/xsnapshot/verify_gate.sh build/<dir>
 +# 示例层像素黄金快照台（xsnapshot）：E5 示例的"界面进黄金快照"的产出器。
 +#  ⚠ 它**把六个示例的 Main.cpp include 进自己的翻译单元**⇒ 必须排在
 +#    examples/ 之后（示例的装配代码要先存在）。
++#  ⚠ 本目录已用 RUNTIME_OUTPUT_DIRECTORY 把产物固定到 <构建树>/xsnapshot/
++#    ⇒ 下面的门禁条目按这一路径找产出器。
 +if(EXISTS "${XGUI_TOOLS_DIR}/xsnapshot/CMakeLists.txt")
 +    add_subdirectory("${XGUI_TOOLS_DIR}/xsnapshot")
 +endif()
-@@
-     if(EXISTS "${XGUI_TOOLS_DIR}/golden.py")
-         add_test(NAME xgui_gate_golden
+@@ -418,6 +427,18 @@
                   COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/golden.py" --check
                   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
      endif()
 +
-+# 示例层像素黄金快照门禁：必须显式传 --check（三模式互斥）。
++    # 示例层像素黄金快照门禁：必须显式传 --check（三模式互斥）。
++    # 产出器路径 = <构建树>/xsnapshot/xgui_examplesnap（由 tools/xsnapshot/CMakeLists.txt
++    # 的 RUNTIME_OUTPUT_DIRECTORY 固定）⇒ 无需额外参数。
++    # SKIP_RETURN_CODE 77 由下方"所有门禁测试统一声明 SKIP 语义"的循环自动带上
++    # （本名匹配 ^xgui_(gate|abi|support)）。
 +    if(EXISTS "${XGUI_TOOLS_DIR}/examplesnap_gate.py")
 +        add_test(NAME xgui_gate_examplesnap
 +                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/examplesnap_gate.py"
@@ -136,8 +138,23 @@ bash tools/xsnapshot/verify_gate.sh build/<dir>
 +    endif()
 ```
 
-`tools/xsnapshot/CMakeLists.txt` 已就位（目标名 `xgui_xsnapshot`）⇒ 负责人
-只需把上面的 `add_subdirectory` 并进根 `CMakeLists.txt` 即可。
+**这份 diff 已实测**（**不动真仓库**的前提下）：探针把顶层目录用符号链接指回真
+仓库（include/src/tests/examples/tools/txt/docs），只把根 `CMakeLists.txt`
+**复制一份**并打上上面两处补丁 ⇒ 在独立构建树里跑完整条链：
+
+| 环节 | 实测结果 |
+|---|---|
+| `cmake -S <探针源> -B <探针构建树> -G Ninja` | Configuring done / Generating done |
+| `cmake --build <树> --target xgui_xsnapshot` | 产物落在 `<构建树>/xsnapshot/xgui_examplesnap` |
+| `ctest -R xgui_gate_examplesnap`（干净基线） | **Passed** |
+| 把基线**副本**里一个哈希字符改掉后再跑同一条 ctest | **Failed**（报"画布 hash 03415d…→3415d…"） |
+| 该测试的 `SKIP_RETURN_CODE` | **77**（根 CMakeLists.txt 末尾"所有门禁测试统一声明 SKIP 语义"的循环自动带上：本名匹配 `^xgui_(gate\|abi\|support)`） |
+
+⚠ **产出器落位**：本目录用 `RUNTIME_OUTPUT_DIRECTORY` 把产物**固定**到
+`<构建树>/xsnapshot/`（目标名 `xgui_xsnapshot`，**输出名** `xgui_examplesnap`）
+⇒ 门禁脚本按这一路径找它。即便有人用别的方式接（CMake 对"绝对路径
+add_subdirectory"的默认落位是 `<构建树>/tools/xsnapshot/`），门禁也认
+（两种候选路径都试）⇒ 接线方式与门禁之间不耦合。
 
 ### 已知缺口（实测，非猜测）
 

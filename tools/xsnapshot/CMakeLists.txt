@@ -11,7 +11,14 @@
 #  ⚠ **本文件尚未被根 CMakeLists.txt 引用**（根 `CMakeLists.txt` 是负责人的
 #    路权 ⇒ 只给 diff 提案，见 README 的"接线提案"）。在此之前，门禁脚本用
 #    `tools/xsnapshot/build_local.sh` 现场构建产出器（过渡期手段）。
+#    （该 diff 提案已按 README 的探针办法实测通过：configure / build / ctest
+#      条目注册 / 判绿 / 判红，全绿可复现。）
 # =============================================================================
+# 仓库根：**不依赖 CMAKE_SOURCE_DIR**——本目录可能被以不同方式
+# （相对路径 / 绝对路径 / 显式 binary_dir）add_subdirectory 引入 ⇒
+# 由本目录上溯两级得出仓库根才是稳的。
+get_filename_component(XGUI_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+
 add_executable(xgui_xsnapshot
     "${CMAKE_CURRENT_SOURCE_DIR}/Main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Snapshot.cpp"
@@ -25,13 +32,24 @@ add_executable(xgui_xsnapshot
 
 target_link_libraries(xgui_xsnapshot PRIVATE xgui_flags)
 
+# 产物落位：**固定**到 <构建树>/xsnapshot/ ⇒ 门禁脚本（tools/examplesnap_gate.py）
+# 按这一路径找产出器，与"本目录被 add_subdirectory 引入时"CMake 的默认落位
+# （<构建树>/tools/xsnapshot/）无关 ⇒ 根 CMakeLists.txt 怎么接都能被找到。
+set_target_properties(xgui_xsnapshot PROPERTIES
+    OUTPUT_NAME xgui_examplesnap
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/xsnapshot"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/xsnapshot"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/xsnapshot"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/xsnapshot"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/xsnapshot")
+
 # 白盒例外：渲染桥要读**布局层**的绝对矩形与**控件层**的局部盒
 # （两者都是层内私有）——与 gallery 同例（"从内部观察引擎正是验收器的存在
 # 意义"；公共头与库目标永远不可见）。
 target_include_directories(xgui_xsnapshot PRIVATE
     "${XGUI_SRC_DIR}"
-    "${CMAKE_SOURCE_DIR}"
-    "${CMAKE_SOURCE_DIR}/examples/Support")
+    "${XGUI_REPO_ROOT}"
+    "${XGUI_REPO_ROOT}/examples/Support")
 
 foreach(_lvl Core Platform Draw Text Render Input Layout Widget)
     if(TARGET xgui_${_lvl})

@@ -53,9 +53,27 @@ PRODUCE_TIMEOUT = 600
 BUILD_TIMEOUT = 900
 
 
+# 产出器二进制的**候选落位**（按优先级）：
+#   1) <build>/xsnapshot/xgui_examplesnap
+#      —— build_local.sh 的落位；也是 CMake 目标设了 RUNTIME_OUTPUT_DIRECTORY 后的落位。
+#   2) <build>/tools/xsnapshot/xgui_examplesnap
+#      —— CMake 以 add_subdirectory("<绝对路径>") 引入工具目录时的**默认**落位
+#         （根 CMakeLists.txt 里 a11y/ime/layoutlab/theme/stress 就是这样落的）。
+# 两种落位都认 ⇒ 根 CMakeLists.txt 用哪种接法都能被门禁找到。
+PRODUCER_RELATIVE_PATHS = (
+    ("xsnapshot", "xgui_examplesnap"),
+    ("tools", "xsnapshot", "xgui_examplesnap"),
+)
+
+
+def producer_candidates(build_dir: str) -> list[str]:
+    """产出器二进制的候选路径（按优先级）。"""
+    return [os.path.join(build_dir, *parts) for parts in PRODUCER_RELATIVE_PATHS]
+
+
 def producer_path(build_dir: str) -> str:
-    """产出器二进制路径。"""
-    return os.path.join(build_dir, "xsnapshot", "xgui_examplesnap")
+    """产出器二进制的**规范**路径（构建落位 / 报错时指名的那一个）。"""
+    return producer_candidates(build_dir)[0]
 
 
 def source_paths() -> list[str]:
@@ -104,11 +122,12 @@ def build_producer(build_dir: str) -> tuple[bool, str]:
 
 def ensure_producer(build_dir: str, allow_build: bool) -> tuple[str | None, str]:
     """确保产出器可用。返回 (二进制路径或 None, 说明)。"""
-    binary = producer_path(build_dir)
-    if not needs_rebuild(binary, source_paths()):
-        return (binary, "复用已有产出器：" + binary)
+    candidates = producer_candidates(build_dir)
+    for binary in candidates:
+        if not needs_rebuild(binary, source_paths()):
+            return (binary, "复用已有产出器：" + binary)
     if not allow_build:
-        return (None, "产出器缺失或过期，且已指定 --no-build：" + binary)
+        return (None, "产出器缺失或过期，且已指定 --no-build：" + candidates[0])
     ok, message = build_producer(build_dir)
     if not ok:
         return (None, message)
