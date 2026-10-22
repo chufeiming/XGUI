@@ -21,6 +21,20 @@
  *
  *      **默认绘制只画几何**：边框框 + 框内背景（颜色取自样式属性）。圆角不在
  *      本实现内——绘制命令流没有圆角矩形命令。
+ *
+ *      **样式快照缓存（rev2）**：内容区与外观色都只依赖"面板尺寸"与"控件
+ *      编译后的样式属性表"⇒ 是**同一次样式解析**的两个投影 ⇒ 一起缓存。
+ *      旧实现每帧每面板走 3 次 `XgStyleSheet_Compile()`（内容区 1 次 + 默认
+ *      绘制 2 次）⇒ 开裁剪的面板每帧一次样式编译 + 一次注册表查表；新实现
+ *      走**一次批量查表**（`XgI_StyleAskProps`，一次加锁）⇒ **绘制期样式
+ *      编译次数 = 0**（确定性计数器可核对）。
+ *
+ *      **缓存的失效只有两条，且都不可能漏**：
+ *        ① **样式变更** ⇒ 样式引擎重编译该绑定的属性表 ⇒ 产物代次 +1 ⇒
+ *           代次不匹配 ⇒ 重算。代次**只在产物被替换时** +1（`recompileBinding`
+ *           与 `XgI_StyleBindWidget` 是唯二替换点）⇒ 漏不掉。
+ *        ② **几何变更** ⇒ 面板尺寸变了 ⇒ 内容区跟着变 ⇒ 宽高不匹配 ⇒ 重算。
+ *           （面板**移动**不改内容区——内容区是局部坐标 ⇒ 不必看原点。）
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、draw/brush、draw/color、
  *          draw/rect、render/paintcmd、render/paintsink、widget/a11y,
@@ -28,13 +42,20 @@
  *          widget/internal/styleengine、widget/internal/controls/basic/panelimpl
  *  导出:   XgPanel_AskContentRect、XgPanel_SetClipChildren、
  *          XgPanel_AskClipChildren、XgIPanel_DefaultPaint、
- *          XgIPanel_ResetRegistry、XgIPanel_HitTest
+ *          XgIPanel_ResetRegistry、XgIPanel_HitTest、XgIPanel_AskCacheStats
  *  不变量: 内容区恒包含于面板矩形内（内边距为正时宽高非负）；裁剪开关只影响
  *          绘制；面板**不接收指针事件**；默认角色恒为 GROUP
  *  线程:   thread-affine（控件绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：面板控件真实实现）
+ *      2026-10-22  rev2  **面板样式快照缓存**（内容区 + 外观色一次解析）：
+ *                      绘制期样式编译次数 3 次/面板/帧 ⇒ **0**（确定性计数器
+ *                      可核对）。失效只有两条：样式变更（产物代次 +1）与几何
+ *                      变更（面板宽高）⇒ 两者都不可能漏。
+ *                      附带修正：可访问角色的登记点原先挂在"状态是不是刚建的"
+ *                      上 ⇒ 角色登记变成了**状态创建顺序**的函数 ⇒ 改为
+ *                      幂等地每次都登记（`XgA11y_Register` 对已占用角色不覆盖）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/PanelImpl.h"
 
@@ -42,6 +63,7 @@
 
 #include <string.h>
 
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -82,8 +104,56 @@ constexpr size_t kPurgeThreshold = 64u;
 /// 边框厚度（逻辑像素）。样式属性 BORDER 只给颜色，未给厚度 ⇒ 取 1 像素。
 constexpr float kBorderThickness = 1.0f;
 
-/// 生效链的层数（应用 / 用户 / 主题）。
-constexpr int32_t kStyleChainLevels = 3;
+/* ── 面板样式快照缓存 ─────────────────────────────────────────────────── */
+
+/**
+ * 面板的**样式快照**（内容区 + 外观色，一次解析）。
+ *
+ * ⚠ **为什么内容区与外观色要一起缓存**：两者都只依赖"面板尺寸"与"控件编译后
+ *   的样式属性表"，是**同一次样式解析**的两个投影 ⇒ 一起缓存 ⇒ 一次解析同时
+ *   服务两处消费点（子项裁剪的落点 = 核心的裁剪计算；外观色 = 默认绘制）
+ *   ⇒ **绘制期样式编译次数 = 0**（旧路径：每帧每面板 3 次样式编译入口调用）。
+ *
+ * ⚠ **内容区只依赖"尺寸"不依赖"原点"**：内容区是**控件局部坐标**下的矩形
+ *   （原点恒为 (padding, padding)）⇒ 面板**移动**不改内容区 ⇒ 失效判据只看
+ *   宽高，不看原点（否则会白失效；反之漏看原点也不会错）。
+ */
+struct PanelStyleCache {
+    XgRectF     contentRect;   ///< 内容区（控件局部坐标）
+    float       padding;       ///< 生效的内边距（内容区 = 面板矩形 − 2×padding）
+    float       width;         ///< 快照所依据的面板宽
+    float       height;        ///< 快照所依据的面板高
+    uint64_t    generation;    ///< 快照所依据的样式产物代次
+    XgStyleColor background;   ///< 生效的背景色
+    bool        hasBackground; ///< 背景色是否有效
+    XgStyleColor border;       ///< 生效的边框色
+    bool        hasBorder;     ///< 边框色是否有效
+    bool        valid;         ///< 快照是否有效
+};
+
+/// 面板关心的样式属性下标（与 `kPanelStyleProps` 同序）。
+enum PanelStyleProp {
+    kPanelPropPadding = 0,    ///< 内边距
+    kPanelPropBackground = 1, ///< 背景色
+    kPanelPropBorder = 2,     ///< 边框色
+    kPanelPropCount = 3       ///< 属性个数
+};
+
+/// 面板关心的样式属性标识序列（一次批量取回 ⇒ 一次加锁）。
+const XgStylePropId kPanelStyleProps[kPanelPropCount] = {
+    XG_STYLE_PROP_PADDING, XG_STYLE_PROP_BACKGROUND_COLOR, XG_STYLE_PROP_BORDER};
+
+/// 样式快照缓存的命中计数（诊断；函数内静态 ⇒ 无文件作用域可变状态）。
+std::atomic<int64_t>& cacheHitCounter() {
+    static std::atomic<int64_t> counter{0};
+    return counter;
+}
+
+/// 样式快照缓存的未命中计数（诊断；函数内静态 ⇒ 无文件作用域可变状态）。
+std::atomic<int64_t>& cacheMissCounter() {
+    static std::atomic<int64_t> counter{0};
+    return counter;
+}
 
 /* ── 控件状态 ─────────────────────────────────────────────────────────── */
 
@@ -100,6 +170,7 @@ struct PanelState {
     XgWidget widget = XG_HANDLE_NULL;  ///< 控件句柄
     bool    clipChildren = false;      ///< 是否裁剪超出的子项（只影响绘制）
     BrushSet brushes;                  ///< 绘制用画刷
+    PanelStyleCache style;             ///< 样式快照缓存（内容区 + 外观色）
 };
 
 /// 面板状态注册表（进程级；互斥量保护表结构，状态本身由亲和线程独占）。
@@ -115,6 +186,116 @@ PanelRegistry& registry() {
 }
 
 /* ── 样式与画刷辅助 ───────────────────────────────────────────────────── */
+
+/**
+ * @brief 取面板某个样式属性的**生效值**。
+ *
+ * **语义与旧的逐属性 `resolveStyle` 逐条一致**：
+ *   ① 属性在生效属性表里有 ⇒ 用表里的值（**即使类型不符也不回落**）；
+ *   ② 表里没有 ⇒ 回落 kind 默认值；kind 默认也没有 ⇒ 该属性**无生效值**。
+ *
+ * @param[in]  prop    属性标识。
+ * @param[in]  present 该属性是否在生效属性表里有值。
+ * @param[in]  value   表里的值（`present` 为 true 时有效）。
+ * @param[out] out     生效值。
+ * @return XG_OK 有生效值；XG_NOT_FOUND 该属性无生效值。
+ */
+XgStatus effectiveStyleValue(XgStylePropId prop, bool present, const XgStyleValue& value,
+                             XgStyleValue* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (present) {
+        *out = value;
+        return XG_OK;
+    }
+    return XgStyle_AskDefault(XG_WIDGET_KIND_PANEL, prop, out);
+}
+
+/**
+ * @brief 取面板的样式快照（内容区 + 外观色）。
+ *
+ * **失效条件（两条，缺一即错——漏了就会渲染出过期内容区）**：
+ *   ① **样式变更**：样式引擎重编译该绑定的属性表 ⇒ 产物代次 +1 ⇒ 代次不匹配
+ *      ⇒ 重算。代次**只在产物被替换时 +1**（`recompileBinding` 与
+ *      `XgI_StyleBindWidget` 是唯二替换点）⇒ **不可能漏**。
+ *   ② **几何变更**：面板尺寸变了 ⇒ 内容区跟着变 ⇒ 宽高不匹配 ⇒ 重算。
+ *      （面板**移动**不改内容区——内容区是局部坐标 ⇒ 不必看原点。）
+ *
+ * @param[in]  w      面板控件句柄。
+ * @param[in]  state  面板状态（**调用方必须已持有**）。
+ * @param[in]  bounds 面板自身的分配矩形（父坐标系）。
+ * @return 样式快照指针（**指向状态内的缓存**；调用方**不得**长期持有）。
+ *
+ * ⚠ **命中路径不拷贝任何属性值**：只问一次"产物代次变没变"（一个 uint64）
+ *   ⇒ 命中路径的代价 = 一次加锁 + 一次绑定表查找 + 一次交互状态版本校准。
+ */
+const PanelStyleCache* panelStyleSnapshot(XgWidget w, PanelState* state,
+                                           const XgRectF& bounds) {
+    if (state == nullptr) {
+        return nullptr;
+    }
+    /* ① 问"样式产物变没变"（**不取属性值** ⇒ 命中路径零拷贝）。 */
+    uint64_t generation = 0u;
+    (void)xgui_style::XgI_StyleAskGeneration(w, &generation);
+    /* ② 快路径：代次（样式变没变）+ 面板宽高（几何变没变）都没变 ⇒ 命中。 */
+    if (state->style.valid && state->style.generation == generation &&
+        state->style.width == bounds.size.width &&
+        state->style.height == bounds.size.height) {
+        cacheHitCounter().fetch_add(1, std::memory_order_relaxed);
+        return &state->style;
+    }
+    cacheMissCounter().fetch_add(1, std::memory_order_relaxed);
+    /* ③ 慢路径：取回属性值（一次加锁）⇒ 重算内容区与外观色 ⇒ 回填缓存。 */
+    XgStyleValue values[kPanelPropCount];
+    bool present[kPanelPropCount];
+    uint64_t freshGeneration = 0u;
+    (void)xgui_style::XgI_StyleAskProps(w, kPanelStyleProps, kPanelPropCount, values, present,
+                                        &freshGeneration);
+    PanelStyleCache fresh;
+    fresh.valid = true;
+    fresh.generation = freshGeneration;
+    fresh.width = bounds.size.width;
+    fresh.height = bounds.size.height;
+
+    XgStyleValue value;
+    /* 内边距：类型不符 ⇒ 视作 0（与旧的 resolveLength 同口径）。 */
+    fresh.padding = 0.0f;
+    if (effectiveStyleValue(XG_STYLE_PROP_PADDING, present[kPanelPropPadding],
+                            values[kPanelPropPadding], &value) == XG_OK &&
+        value.type == XG_STYLE_VALUE_LENGTH) {
+        fresh.padding = value.length;
+    }
+    /* 背景色 / 边框色：类型不符 ⇒ 该外观不存在（与旧的 resolveColor 同口径）。 */
+    fresh.hasBackground = false;
+    fresh.background = XgStyleColor{};
+    if (effectiveStyleValue(XG_STYLE_PROP_BACKGROUND_COLOR, present[kPanelPropBackground],
+                            values[kPanelPropBackground], &value) == XG_OK &&
+        value.type == XG_STYLE_VALUE_COLOR) {
+        fresh.background = value.color;
+        fresh.hasBackground = true;
+    }
+    fresh.hasBorder = false;
+    fresh.border = XgStyleColor{};
+    if (effectiveStyleValue(XG_STYLE_PROP_BORDER, present[kPanelPropBorder],
+                            values[kPanelPropBorder], &value) == XG_OK &&
+        value.type == XG_STYLE_VALUE_COLOR) {
+        fresh.border = value.color;
+        fresh.hasBorder = true;
+    }
+    /* 内容区 = 面板矩形 − 四边内边距（控件局部坐标；宽高非负）。 */
+    if (fresh.padding > 0.0f) {
+        const float width = bounds.size.width - fresh.padding * 2.0f;
+        const float height = bounds.size.height - fresh.padding * 2.0f;
+        fresh.contentRect = XgRectF_Make(fresh.padding, fresh.padding,
+                                        (width > 0.0f) ? width : 0.0f,
+                                        (height > 0.0f) ? height : 0.0f);
+    } else {
+        fresh.contentRect = XgRectF_Make(0.0f, 0.0f, bounds.size.width, bounds.size.height);
+    }
+    state->style = fresh;
+    return &state->style;
+}
 
 /// 两个样式色是否相同。
 bool sameColor(const XgStyleColor& a, const XgStyleColor& b) {
@@ -164,58 +345,6 @@ XgStatus brushFor(BrushSet* set, int32_t slot, const XgStyleColor& color, const 
     set->hasColor[slot] = true;
     *out = brush;
     return XG_OK;
-}
-
-/**
- * @brief 取控件的样式属性值。
- *
- * **为什么读"编译后的属性表"而不是只看 kind 默认值**：面板的内容区与外观走
- * 样式属性，宿主在应用样式表里写的值必须真的生效。属性表由样式引擎在绑定期
- * 编译（09 篇 §5.4），经内部入口取生效链上的表 + 公共 `XgStyleSheet_Compile()`
- * 拿到该控件的扁平属性表；控件未绑定样式引擎时（游离控件）回落 kind 默认值。
- */
-bool resolveStyle(XgWidget w, XgStylePropId prop, XgStyleValue* out) {
-    if (out == nullptr) {
-        return false;
-    }
-    XgStyleSheet sheet = XG_HANDLE_NULL;
-    for (int32_t level = 0; level < kStyleChainLevels; ++level) {
-        XgStyleSheet candidate = XG_HANDLE_NULL;
-        if (xgui_style::XgI_StyleChainSheet(level, &candidate) == XG_OK &&
-            candidate != XG_HANDLE_NULL) {
-            sheet = candidate;
-            break;
-        }
-    }
-    if (sheet != XG_HANDLE_NULL) {
-        XgStyleTable table;
-        if (XgStyleSheet_Compile(sheet, w, &table) == XG_OK) {
-            if (XgStyleTable_Get(&table, prop, out) == XG_OK) {
-                return true;
-            }
-        }
-    }
-    return XgStyle_AskDefault(XG_WIDGET_KIND_PANEL, prop, out) == XG_OK;
-}
-
-/// 取样式属性里的颜色（属性不存在或类型不符时返回 false）。
-bool resolveColor(XgWidget w, XgStylePropId prop, XgStyleColor* out) {
-    XgStyleValue value;
-    if (!resolveStyle(w, prop, &value) || value.type != XG_STYLE_VALUE_COLOR) {
-        return false;
-    }
-    *out = value.color;
-    return true;
-}
-
-/// 取样式属性里的长度（属性不存在或类型不符时返回 false）。
-bool resolveLength(XgWidget w, XgStylePropId prop, float* out) {
-    XgStyleValue value;
-    if (!resolveStyle(w, prop, &value) || value.type != XG_STYLE_VALUE_LENGTH) {
-        return false;
-    }
-    *out = value.length;
-    return true;
 }
 
 /* ── 句柄解析与状态维护 ───────────────────────────────────────────────── */
@@ -313,11 +442,17 @@ XgStatus acquirePanel(XgWidget w, PanelState** out, bool* created) {
     return XG_OK;
 }
 
-/// 取状态并（新建时）注册可访问影子。
+/// 取状态并登记可访问影子。
+///
+/// ⚠ **为什么"每次都登记"而不是"只在新建时登记"**（rev3 修正）：登记点原先挂在
+///   "状态是不是刚建的"上 ⇒ 角色登记变成了**状态创建顺序**的函数：面板状态若
+///   先被别的路径创建（默认绘制 / 内容区查询），随后的交互就**不再**登记角色
+///   ⇒ 面板永远拿不到默认角色（实测：`Panel.DefaultsMatchFrozenContract`
+///   判红）。⇒ 登记改为**幂等地每次都做**（`XgA11y_Register` 对已占用角色
+///   返回 `XG_A11Y_ROLE_LOCKED` 且不覆盖 ⇒ 重复登记无副作用）。
 XgStatus acquireWithSemantics(XgWidget w, PanelState** out) {
-    bool created = false;
-    XgStatus st = acquirePanel(w, out, &created);
-    if (st == XG_OK && created) {
+    XgStatus st = acquirePanel(w, out, nullptr);
+    if (st == XG_OK) {
         ensureSemantics(w);
     }
     return st;
@@ -360,8 +495,10 @@ XgStatus XgPanel_AskContentRect(XgPanel panel, XgRectF* out) {
         return XG_BAD_PARAM;
     }
     *out = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
-    XgWidgetKind kind = XG_WIDGET_KIND_NONE;
-    XgStatus st = checkPanel(panel, &kind);
+    /* ⚠ **只校验一次**：`acquirePanel` 内部已经做了"句柄 + 线程亲和 + 种类"
+     *   校验（`checkPanel`）⇒ 这里再单独调一次就是**重复的控件表加锁**。 */
+    PanelState* state = nullptr;
+    XgStatus st = acquirePanel(panel, &state, nullptr);
     if (st != XG_OK) {
         return st;
     }
@@ -370,16 +507,12 @@ XgStatus XgPanel_AskContentRect(XgPanel panel, XgRectF* out) {
     if (st != XG_OK) {
         return st;
     }
-    /* 内容区 = 面板矩形 − 四边内边距（控件局部坐标；宽高非负）。 */
-    float padding = 0.0f;
-    if (resolveLength(panel, XG_STYLE_PROP_PADDING, &padding) && padding > 0.0f) {
-        const float width = bounds.size.width - padding * 2.0f;
-        const float height = bounds.size.height - padding * 2.0f;
-        *out = XgRectF_Make(padding, padding, (width > 0.0f) ? width : 0.0f,
-                            (height > 0.0f) ? height : 0.0f);
-        return XG_OK;
+    /* 样式快照（内容区 + 外观色）：命中缓存 ⇒ **零样式编译**。 */
+    const PanelStyleCache* snapshot = panelStyleSnapshot(panel, state, bounds);
+    if (snapshot == nullptr) {
+        return XG_BAD_PARAM;
     }
-    *out = XgRectF_Make(0.0f, 0.0f, bounds.size.width, bounds.size.height);
+    *out = snapshot->contentRect;
     return XG_OK;
 }
 
@@ -437,8 +570,15 @@ XgStatus XgIPanel_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
 
     XgStyleColor background = {0.0f, 0.0f, 0.0f, 0.0f};
     XgStyleColor border = {0.0f, 0.0f, 0.0f, 0.0f};
-    const bool hasBackground = resolveColor(w, XG_STYLE_PROP_BACKGROUND_COLOR, &background);
-    const bool hasBorder = resolveColor(w, XG_STYLE_PROP_BORDER, &border);
+    /* 样式快照（背景色 + 边框色 + 内容区一次解析）：命中缓存 ⇒ **零样式编译**。 */
+    const PanelStyleCache* snapshot = panelStyleSnapshot(w, state, bounds);
+    if (snapshot == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    const bool hasBackground = snapshot->hasBackground;
+    const bool hasBorder = snapshot->hasBorder;
+    background = snapshot->background;
+    border = snapshot->border;
     const bool drawBackground = hasBackground && background.a > 0.0f;
     const bool drawBorder = hasBorder && border.a > 0.0f;
     if (!drawBackground && !drawBorder) {
@@ -494,6 +634,16 @@ bool XgIPanel_HitTest(XgWidget w, float x, float y) {
     (void)y;
     /* 面板**不接收指针事件**（不进命中链）：鼠标穿透到下层控件。 */
     return false;
+}
+
+XgStatus XgIPanel_AskCacheStats(int64_t* hits, int64_t* misses) {
+    if (hits != nullptr) {
+        *hits = cacheHitCounter().load(std::memory_order_relaxed);
+    }
+    if (misses != nullptr) {
+        *misses = cacheMissCounter().load(std::memory_order_relaxed);
+    }
+    return XG_OK;
 }
 
 }  // extern "C"

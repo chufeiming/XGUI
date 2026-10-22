@@ -35,9 +35,16 @@
  *      又无钩子表时**什么都不画**——kind 默认绘制需要核心在派发处补一次按
  *      kind 的分派。本头提供 `XgIPanel_DefaultPaint()`，形状与
  *      `XgWidgetPaintFn` 一致，可直接挂在该分派上。**接线由主智能体完成**。
+ *
+ *      **样式快照缓存（rev3）**：内容区与外观色是**同一次样式解析**的两个
+ *      投影 ⇒ 面板内部把两者一起缓存（见 `Panel.cpp` 的 `PanelStyleCache`）
+ *      ⇒ 绘制期样式编译次数 = 0。失效只有两条：**样式变更**（样式引擎重编译
+ *      绑定 ⇒ 产物代次 +1）与**几何变更**（面板宽高）⇒ 都不可能漏。
+ *      本头追加 `XgIPanel_AskCacheStats()`：白盒测试用它核对"确实命中了缓存"。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、widget/panel、widget/widget（仅允许向下或同层依赖）
- *  导出:   XgIPanel_DefaultPaint、XgIPanel_ResetRegistry、XgIPanel_HitTest
+ *  导出:   XgIPanel_DefaultPaint、XgIPanel_ResetRegistry、XgIPanel_HitTest、
+ *          XgIPanel_AskCacheStats
  *  不变量: 内容区恒包含于面板矩形内（内边距为正时宽高非负）；裁剪开关只影响
  *          绘制、不改布局几何；面板**不接收指针事件**
  *  线程:   thread-affine（入口绑定控件所属线程；跨线程访问返回 XG_WRONG_THREAD）
@@ -46,6 +53,8 @@
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：面板控件真实实现）
  *      2026-10-22  rev2  裁剪落点接线完成（核心读本控件的两个公共导出 ⇒
  *                      子项裁剪真的生效；本头的职责不变）
+ *      2026-10-22  rev3  追加 `XgIPanel_AskCacheStats()`（白盒：样式快照缓存
+ *                      的命中/未命中计数；诊断用，非 ABI）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_PANELIMPL_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_PANELIMPL_H
@@ -94,6 +103,17 @@ XgStatus XgIPanel_ResetRegistry(void);
  *       请经 `XgWidget_SetHooks()` 的 hitTest 扩展点自行接管。
  */
 bool XgIPanel_HitTest(XgWidget w, float x, float y);
+
+/**
+ * @brief 取面板样式快照缓存的命中/未命中计数。[INTERNAL]
+ * @param[out] hits   命中次数（可空）。
+ * @param[out] misses 未命中次数（可空）。
+ * @return XG_OK 成功。
+ * @note **诊断用**（非 ABI）：命中 = 样式产物代次与面板宽高都没变 ⇒ 直接复用
+ *       缓存（**零样式编译**）；未命中 = 重算并回填。
+ * @note 纯读（原子读；不取引擎/注册表锁 ⇒ 不扰动被测路径）。
+ */
+XgStatus XgIPanel_AskCacheStats(int64_t* hits, int64_t* misses);
 
 #ifdef __cplusplus
 } /* extern "C" */

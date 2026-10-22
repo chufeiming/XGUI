@@ -34,6 +34,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 样式系统与主题真实实现）
+ *      2026-10-22  rev2  追加 `XgI_StyleAskCompileCalls()`（样式编译入口的
+ *                      确定性计数）与 `XgI_StyleAskProps()`（**一次加锁**的
+ *                      批量属性查询 + 编译产物代次）⇒ 控件层可缓存样式解析
+ *                      结果而不必每帧重编译；`StyleBinding::tableGeneration`
+ *                      给出"产物有没有变过"的权威判据。
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_STYLEENGINE_H
 #define XGUI_WIDGET_INTERNAL_STYLEENGINE_H
@@ -268,6 +273,14 @@ struct StyleBinding {
     bool            dirtyGeom = false;       ///< 几何类失效标记
     bool            dirtyVisual = false;     ///< 外观类失效标记
     uint32_t        stateVersion = 0;        ///< 编译时看到的交互状态版本号（A-048）
+    /// 编译产物代次（**该绑定的编译产物每次被替换 ⇒ +1**）。
+    ///
+    /// ⚠ **它是"编译产物有没有变过"的权威判据**：只有两处会替换产物
+    ///   （`XgI_StyleBindWidget` 的首次编译、`recompileBinding` 的重编译），
+    ///   两处都 +1 ⇒ **"代次没变" ⇒ 产物逐字段没变** ⇒ 缓存住的值必然仍然有效。
+    ///   控件层（面板内容区缓存）据此判定"缓存要不要失效" ⇒ 失效**不可能漏**
+    ///   （漏一条路径 = 渲染出过期内容区）。
+    uint64_t        tableGeneration = 0;      ///< 编译产物代次
 };
 
 /// 主题变量绑定。
@@ -418,6 +431,43 @@ XgStatus XgI_StyleAskDirty(XgHandle widget, uint32_t* flags);
  * @note 纯读（原子读；不取引擎锁 ⇒ 不扰动被测路径）。
  */
 int64_t XgI_StyleAskCompileCalls(void);
+
+/**
+ * @brief 取控件样式产物的**代次**（"产物有没有变过"的权威判据）。[INTERNAL]
+ * @param[in]  widget     控件句柄。
+ * @param[out] generation 产物代次（未绑定 ⇒ 0）。
+ * @return XG_OK 成功；XG_BAD_PARAM 参数非法。
+ * @note **这是缓存命中路径的专用入口**：它**不拷贝任何属性值**（只回一个
+ *       uint64）⇒ 命中路径的代价 = 一次加锁 + 一次绑定表查找 + 一次交互状态
+ *       版本校准。旧路径每查一个属性都要走一遍"生效链查询 + 编译 + 取值"
+ *       （5 次引擎锁 + 1 次交互锁）⇒ 本入口是"每帧查表"成本的主体。
+ * @note 先校交互状态版本再读代次（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译
+ *       ⇒ 本次返回的代次就是**新鲜**的。
+ */
+XgStatus XgI_StyleAskGeneration(XgHandle widget, uint64_t* generation);
+
+/**
+ * @brief 批量取控件的**生效样式属性值** + 编译产物代次（一次加锁）。[INTERNAL]
+ * @param[in]  widget     控件句柄。
+ * @param[in]  props      属性标识序列（长度 = count）。
+ * @param[in]  count      属性个数（>= 0）。
+ * @param[out] values     属性值序列（未命中的位置写零值）。
+ * @param[out] present    命中标记序列（true = 该属性在生效属性表里有值）。
+ * @param[out] generation 该绑定的编译产物代次（未绑定 ⇒ 0）。
+ * @return XG_OK 成功；XG_BAD_PARAM 参数非法。
+ * @note **语义与逐个 `XgStyleSheet_Compile` + `XgStyleTable_Get` 完全一致**：
+ *       ① 生效链上**没有任何**样式表装载 ⇒ 一律 `present=false`（调用方回落
+ *       kind 默认值）；② 控件未在样式引擎登记 ⇒ 同上；③ 否则取该绑定**编译后**
+ *       的扁平属性表里的值。
+ * @note **一次加锁**（旧路径要走"生效链查询 + 编译 + 取值"共 3~5 次引擎锁）：
+ *       这是"绘制期样式查表"成本的主体，去掉它就等于去掉每帧的样式编译。
+ * @note **先校交互状态版本再读产物**（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译
+ *       ⇒ 本次返回的就是**新鲜**的值与代次。
+ * @note `generation` 是"产物有没有变过"的权威判据（见 `StyleBinding::
+ *       tableGeneration`）⇒ 控件层可据此缓存解析结果而不必每帧重编译。
+ */
+XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t count,
+                            XgStyleValue* values, bool* present, uint64_t* generation);
 
 /**
  * @brief 清除控件的样式失效标记（宿主消费后调用）。

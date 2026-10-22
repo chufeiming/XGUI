@@ -40,6 +40,14 @@
  *                      校验之后、任何加锁之前 ⇒ 与锁竞争无关、可重复。
  *                      单独计数而不复用 `stats.lookupCount`：后者把"编译入口
  *                      调用"与"属性表命中"混在一起，回答不了绘制期成本问题。
+ *      2026-10-22  rev3  **批量属性查询 + 编译产物代次**：新增
+ *                      `XgI_StyleAskProps()`（一次加锁取回 N 个属性的生效值
+ *                      与该绑定的产物代次）⇒ 控件层可把样式解析结果缓存起来，
+ *                      绘制期**不再调用** `XgStyleSheet_Compile()`。
+ *                      产物代次（`StyleBinding::tableGeneration`）**只在产物
+ *                      被替换时 +1**（`recompileBinding` 与 `XgI_StyleBindWidget`
+ *                      是唯二替换点）⇒ "代次没变"必然意味着"产物逐字段没变"
+ *                      ⇒ 控件层的缓存**不可能漏失效**。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
@@ -1681,6 +1689,11 @@ bool recompileBinding(StyleEngine& eng, int32_t index, bool force = false,
     bool inherit = false;
     diffTables(binding.compiled, fresh, &geom, &visual, &inherit);
     binding.compiled = std::move(fresh);
+    /* ⚠ **产物被替换 ⇒ 代次 +1**（缓存失效的权威判据）：控件层（面板内容区
+     *   缓存）拿"代次"判断缓存要不要失效 ⇒ 凡是产物变过的地方都必须 +1，
+     *   否则控件层会拿着过期的属性值画图（渲染出过期内容区）。
+     *   本函数与 `XgI_StyleBindWidget` 是**唯二**替换产物的地方。 */
+    binding.tableGeneration++;
     binding.ruleFingerprint = ruleFingerprint;
     binding.valueFingerprint = hashTable(binding.compiled);
     if (geom) {
@@ -1997,6 +2010,10 @@ XgStatus XgI_StyleBindWidget(XgHandle widget, const StyleWidgetInfo* info) {
     CascadeSource sources[kLevelCount];
     const int32_t sourceCount = chainSources(eng, sources, kLevelCount);
     compileNode(eng, sources, sourceCount, index, &binding.compiled);
+    /* ⚠ **产物被替换 ⇒ 代次 +1**（与 `recompileBinding` 同口径）：本函数与
+     *   `recompileBinding` 是唯二替换产物的地方 ⇒ 两处都 +1 ⇒ "代次没变"必然
+     *   意味着"产物逐字段没变" ⇒ 控件层的缓存不会漏失效。 */
+    binding.tableGeneration++;
     binding.ruleFingerprint = hashInputs(eng, binding.compiled.matched, binding.compiled.varUsed);
     binding.valueFingerprint = hashTable(binding.compiled);
     /* 记下"编译时看到的交互状态版本号"（A-048）：此后版本变了 ⇒ 产物过期 */
@@ -2034,6 +2051,93 @@ XgStatus XgI_StyleUnbindWidget(XgHandle widget) {
     /* **回收**：空槽位回池（下次绑定直接复用）⇒ 绑定表不再单调增长。
      * ⚠ 槽位下标保持稳定（父子/兄弟链按下标寻址）⇒ 不能从 deque 里 erase。 */
     eng.bindingFree.push_back(index);
+    return XG_OK;
+}
+
+/// 在编译产物里二分查找属性值（**调用方必须已持引擎锁** ⇒ 不能走公共的
+/// `XgStyleTable_Get`：它自己会取引擎锁 ⇒ 重入非递归互斥量 ⇒ 死锁）。
+///
+/// @param[in]  table 编译产物。
+/// @param[in]  prop  属性标识。
+/// @param[out] out   属性值（命中时写）。
+/// @return true = 命中。
+bool findCompiledValue(const CompiledTable& table, XgStylePropId prop, XgStyleValue* out) {
+    int32_t low = 0;
+    int32_t high = table.count - 1;
+    while (low <= high) {
+        const int32_t mid = low + (high - low) / 2;
+        const XgStylePropId current = table.entries[mid].prop;
+        if (current == prop) {
+            *out = table.entries[mid].value;
+            return true;
+        }
+        if (current < prop) {
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return false;
+}
+
+XgStatus XgI_StyleAskGeneration(XgHandle widget, uint64_t* generation) {
+    if (generation == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *generation = 0u;
+    StyleEngine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.mutex);
+    const int32_t index = findBinding(eng, widget);
+    if (index < 0) {
+        return XG_OK;  /* 未登记 ⇒ 控件层回落 kind 默认值（代次恒为 0） */
+    }
+    /* 校交互状态版本（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译 ⇒ 代次随之 +1。 */
+    (void)refreshStateLocked(eng, index);
+    *generation = bindingAt(eng, index).tableGeneration;
+    return XG_OK;
+}
+
+XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t count,
+                            XgStyleValue* values, bool* present, uint64_t* generation) {
+    if (props == nullptr || values == nullptr || present == nullptr || generation == nullptr ||
+        count < 0) {
+        return XG_BAD_PARAM;
+    }
+    *generation = 0u;
+    StyleEngine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.mutex);
+    /* ① 生效链上第一张已装载的表（与控件层 `resolveStyle` 同口径）：
+     *    **一张都没装载 ⇒ 一律回落 kind 默认值**（不看绑定产物）。 */
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    for (int32_t level = 0; level < kLevelCount; ++level) {
+        if (eng.installed[level] != XG_HANDLE_NULL) {
+            sheet = eng.installed[level];
+            break;
+        }
+    }
+    /* ② 控件未登记 ⇒ 无从匹配选择器 ⇒ 一律回落 kind 默认值。 */
+    const int32_t index = findBinding(eng, widget);
+    if (index < 0) {
+        return XG_OK;
+    }
+    /* ③ 读产物前先校交互状态版本（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译
+     *    ⇒ 本次返回的**就是**新鲜的值与代次。 */
+    (void)refreshStateLocked(eng, index);
+    const StyleBinding& binding = bindingAt(eng, index);
+    *generation = binding.tableGeneration;
+    if (sheet == XG_HANDLE_NULL) {
+        return XG_OK;
+    }
+    /* ④ 逐属性二分查找（属性表按 prop 升序）。
+     *    ⚠ **每个位置都必须写**（命中写值、未命中写零值）⇒ 调用方的缓冲
+     *    不需要自己清零（少一次 3×64 字节的栈清零）。 */
+    for (int32_t i = 0; i < count; ++i) {
+        present[i] = findCompiledValue(binding.compiled, props[i], &values[i]);
+        if (!present[i]) {
+            values[i] = XgStyleValue{};
+        }
+    }
+    eng.stats.lookupCount++;
     return XG_OK;
 }
 
