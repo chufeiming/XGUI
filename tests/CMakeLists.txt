@@ -96,13 +96,45 @@ if(xgui_unit_srcs)
         RUN_SERIAL TRUE)
 endif()
 
-# ── 集成测试 ─────────────────────────────────────────────────────────────
-file(GLOB_RECURSE xgui_integration_srcs "${CMAKE_CURRENT_SOURCE_DIR}/Integration/*.cpp")
+# ── 集成测试（L4：跨层链路） ─────────────────────────────────────────────
+#
+# ⚠ **集成测试只走公共面**：它与单元测试的根本差别就在这里——单元测试允许
+#   白盒（引用 Internal 私有头，见上面的 `xgui_add_test_executable`），而集成
+#   测试**必须**只从 `include/XGUI/` 下的公共头装配端到端场景；否则它测的就是
+#   "层内实现"，而不是"引擎对外的契约"。
+#   ⇒ 这里**不复用** `xgui_add_test_executable`（它加了 `src/` 的 include 根），
+#     而是单开一个**不暴露 Internal 私有头**的入口：白盒能力在编译期就被拿走，
+#     不靠"约定不引用"。
+#
+# ⚠ **不链 `xgui_component`**：Component 的公共头在 `src/Component/` 下（不进
+#   `include/`）⇒ 集成测试按定义就用不到它；链上只会把"可选用例"混进"端到端
+#   场景"，让"库里到底有没有被测到"这件事变得不可判。
+file(GLOB_RECURSE xgui_integration_srcs CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/Integration/*.cpp")
 if(xgui_integration_srcs)
-    xgui_add_test_executable(xgui_integration_tests ${xgui_integration_srcs})
+    list(LENGTH xgui_integration_srcs _xgui_n_integration)
+    message(STATUS "XGUI 测试分组：集成源 ${_xgui_n_integration} 个")
+
+    add_executable(xgui_integration_tests ${xgui_integration_srcs} Framework/Main.cpp)
+    target_link_libraries(xgui_integration_tests PRIVATE xgui_testframework)
+    if(TARGET xgui_core)
+        target_link_libraries(xgui_integration_tests PRIVATE xgui_core)
+    endif()
+    # ⚠ **默认分组取 "unit"（行为组）而不是 "all"**：这样"分组误置"检查在集成
+    #   二进制里**是活的**——误登记成契约组的用例会被判红，而不是被"all"静默
+    #   跑掉（框架的分组误置检查见 Framework/Runner.cpp）。
     target_compile_definitions(xgui_integration_tests PRIVATE
-        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_ALL)
+        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_UNIT)
+
+    # ⚠ **独立工作目录**：与 unit / contract 两条目互不干扰（各自的固定名
+    #   临时文件不会互相覆盖）。
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_integration")
+
+    # ── 集成测试条目（L4：跨层链路） ───────────────────────────────────
     add_test(NAME xgui_integration COMMAND xgui_integration_tests)
+    set_tests_properties(xgui_integration PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_integration"
+        RUN_SERIAL TRUE)
 endif()
 
 # ── 黄金快照门禁自测（tests/Golden/GoldenTest.cpp） ───────────────────────
