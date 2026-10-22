@@ -172,3 +172,17 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Golden/GoldenTest.cpp")
     add_test(NAME xgui_golden COMMAND xgui_golden_tests)
     set_tests_properties(xgui_golden PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# ── 模糊测试层（L5 模糊测试：tests/Fuzz） ──────────────────────────────────
+#
+# ⚠ **为什么放在最后**：Fuzz 子目录**自包含**（自己定义目标、自己注册 ctest
+#   条目），接线只有一行 ⇒ 放在本文件末尾，避免它的内部逻辑与上面的
+#   Unit / Integration 分组逻辑交织。
+#
+# ⚠ **它注册两条条目**（语料模式 + 判据自证模式）⇒ 这是**两条独立证据**：
+#   前者证明"没红"，后者证明"判据会红" ⇒ 只跑其中一条都不足以验收。
+#
+# ⚠ **libFuzzer 路径默认关闭**：`-DXGUI_FUZZ_LIBFUZZER=ON` 或
+#   `-DXGUI_SANITIZE=fuzz` 才会切过去（需要 clang）⇒ 本机默认走 gcc 的
+#   确定性驱动路径。
+add_subdirectory(Fuzz)

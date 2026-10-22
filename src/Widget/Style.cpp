@@ -48,6 +48,15 @@
  *                      被替换时 +1**（`recompileBinding` 与 `XgI_StyleBindWidget`
  *                      是唯二替换点）⇒ "代次没变"必然意味着"产物逐字段没变"
  *                      ⇒ 控件层的缓存**不可能漏失效**。
+ *      2026-10-22  rev4  **补齐像素行高属性**：`kProps[]` 追加
+ *                      `{"row-height", XG_STYLE_PROP_ROW_HEIGHT_PX, kValueLength,
+ *                      可继承, 几何类}` ⇒ 公共头声明的 id 19 与
+ *                      `XG_STYLE_PROP_COUNT = 20` **首次有实现兑现**（此前属性表
+ *                      只有 18 条 ⇒ id 19 落在表外 ⇒ 宿主写 `row-height` 被判
+ *                      `XG_WIDGET_STYLE_INVALID`、`XgStyleTable_Get` 恒
+ *                      `XG_NOT_FOUND`）。语义按 09 篇 §1721 裁定：**像素**行高，
+ *                      与 `LINE_HEIGHT` 的**倍数**语义**并存**（不改既有语义——
+ *                      改语义即 ABI 破坏）。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
@@ -90,6 +99,20 @@ const PropDef kProps[] = {
     {"opacity", XG_STYLE_PROP_OPACITY, kValueNumber, false, false},
     {"transform", XG_STYLE_PROP_TRANSFORM, kValueEnum, false, false},
     {"caret-color", XG_STYLE_PROP_CARET_COLOR, kValueColor, true, false},
+    /* ⚠ **像素行高**（公共头 `XG_STYLE_PROP_ROW_HEIGHT_PX = 19`，09 篇 §1721 裁定
+     *   "追加独立属性、与 LINE_HEIGHT 的**倍数**语义并存"）：本条是**实现侧**的
+     *   落地——此前公共头已声明该 id 与 `XG_STYLE_PROP_COUNT = 20`，而属性表只有
+     *   18 条 ⇒ **id 19 落在表外** ⇒ 宿主写 `row-height` 会被解析阶段判
+     *   `XG_WIDGET_STYLE_INVALID`，且 `XgStyleTable_Get(ROW_HEIGHT_PX)` 恒
+     *   `XG_NOT_FOUND` ⇒ **公共面承诺与实现不符**（公共头的 `COUNT` 是宿主遍历
+     *   属性表的依据 ⇒ 宿主按 20 遍历会拿到引擎从未支持的属性）。
+     *   ⇒ 写入侧早已按 `XG_STYLE_PROP_COUNT` 定容（`Cascade` 数组、级联遍历
+     *   `p < COUNT`、属性表容量 `COUNT - 1`）⇒ **只缺这条名字 → id 的映射**。
+     *   · 类型 `kValueLength`（**像素**；与 `line-height` 的**倍数**语义并存，
+     *     消费方按各自语义解释，不得改 `LINE_HEIGHT` 的既有语义——改语义即 ABI 破坏）。
+     *   · **可继承**（同 `line-height`）：容器上的行高应传到行。
+     *   · **几何类**：行高影响行盒 ⇒ 变化须触发**布局失效**（只重绘会留下脏布局）。 */
+    {"row-height", XG_STYLE_PROP_ROW_HEIGHT_PX, kValueLength, true, true},
 };
 constexpr int32_t kPropCount = static_cast<int32_t>(sizeof(kProps) / sizeof(kProps[0]));
 

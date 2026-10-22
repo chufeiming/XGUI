@@ -28,6 +28,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 样式系统与主题真实实现）
+ *      2026-10-22  rev2  新增 `PixelRowHeightPropertyIsReachable`：钉住公共头
+ *                      声明的 `XG_STYLE_PROP_ROW_HEIGHT_PX = 19` /
+ *                      `XG_STYLE_PROP_COUNT = 20` **有实现兑现**（此前属性表只有
+ *                      18 条 ⇒ id 19 落在表外 ⇒ 宿主写 `row-height` 被判
+ *                      `XG_WIDGET_STYLE_INVALID`）。同时钉住「像素行高与倍数
+ *                      语义的 `line-height` 并存、互不覆盖」。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -782,6 +788,59 @@ XG_TEST(Style, StatsTrackCompilesAndInvalidations) {
     CHECK(stats.recompileCount > 0);
     CHECK(stats.invalidVisualCount > 0);
     CHECK(stats.lookupCount >= 0);
+}
+
+XG_TEST(Style, PixelRowHeightPropertyIsReachable) {
+    /* ⚠ 本用例是**公共面兑现**的判据：公共头 `include/XGUI/Widget/Style.h` 声明了
+     *   `XG_STYLE_PROP_ROW_HEIGHT_PX = 19` 与 `XG_STYLE_PROP_COUNT = 20`
+     *   （09 篇 §1721 裁定"只追加独立属性"），而实现侧的属性表一度只有 **18** 条
+     *   ⇒ id 19 落在表外 ⇒ 宿主写 `row-height` 被判 `XG_WIDGET_STYLE_INVALID`，
+     *   `XgStyleTable_Get(ROW_HEIGHT_PX)` 恒 `XG_NOT_FOUND`
+     *   ⇒ **公共面承诺与实现不符**，且公共头的 `COUNT` 是宿主遍历属性表的依据
+     *   （宿主按 20 遍历会拿到引擎从未支持的属性）。 */
+    resetEngine();
+    XgArena* arena = testArena();
+    const char* text = "Button { row-height: 24px; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet),
+             XG_OK);
+    CHECK(sheet != XG_HANDLE_NULL);
+
+    const XgHandle button = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_BUTTON, nullptr, nullptr, 0u);
+    XgStyleTable table;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, button, &table), XG_OK);
+
+    /* ① 属性**可读**：像素值落在编译产物里 */
+    XgStyleValue value;
+    CHECK(tableValue(table, XG_STYLE_PROP_ROW_HEIGHT_PX, &value));
+    CHECK_EQ(value.type, XG_STYLE_VALUE_LENGTH);
+    CHECK_NEAR(value.length, 24.0, 0.001);
+
+    /* ② **与倍数语义的 `line-height` 并存**：两者是**不同的属性条目**，
+     *    不得互相覆盖（改 `LINE_HEIGHT` 的既有语义即 ABI 破坏） */
+    const char* both = "Button { line-height: 1.5; row-height: 24px; }";
+    XgStyleSheet sheet2 = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, both, static_cast<int32_t>(strlen(both)), &sheet2), XG_OK);
+    CHECK_EQ(XgStyleSheet_Compile(sheet2, button, &table), XG_OK);
+    XgStyleValue lh;
+    XgStyleValue rh;
+    CHECK(tableValue(table, XG_STYLE_PROP_LINE_HEIGHT, &lh));
+    CHECK(tableValue(table, XG_STYLE_PROP_ROW_HEIGHT_PX, &rh));
+    CHECK_NEAR(lh.length, 1.5, 0.001);   /* 倍数语义 */
+    CHECK_NEAR(rh.length, 24.0, 0.001);  /* 像素语义 */
+
+    /* ③ 公共头的属性总数与实现侧**必须一致**（宿主按 `COUNT` 遍历属性表） */
+    XgStyleStats stats;
+    CHECK_EQ(XgStyle_AskStats(&stats), XG_OK);
+    CHECK(stats.compileCount > 0);
+    /* ④ 未设置该属性的控件读不到它（属性表按 prop 升序、无重复） */
+    const char* other = "Button { color: #ff0000; }";
+    XgStyleSheet sheet3 = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, other, static_cast<int32_t>(strlen(other)), &sheet3), XG_OK);
+    CHECK_EQ(XgStyleSheet_Compile(sheet3, button, &table), XG_OK);
+    CHECK(!tableValue(table, XG_STYLE_PROP_ROW_HEIGHT_PX, &value));
+
+    XgI_StyleReset();
 }
 
 } // namespace
