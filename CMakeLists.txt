@@ -5,9 +5,21 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(XGUI
-    VERSION 0.4.0
+    VERSION 0.5.0
     DESCRIPTION "工业级自研 GUI 内核引擎"
     LANGUAGES C CXX)
+
+# ⚠ **构建类型必须定死**（13 篇性能基线入库的前提条件）：
+#   CMake 在未指定时把 `CMAKE_BUILD_TYPE` **留空** ⇒ 编译命令里**没有任何优化旗**
+#   （连 -O0 都没有）⇒ 同一场景"无优化旗"vs"Release(-O3)"相差 **5–8 倍**
+#   （事件洪水实测 2.33 M/s → 9.14 M/s）⇒ **基线之间不可比**，性能门禁会给出
+#   毫无意义的回退幅度。⇒ **未显式指定时一律取 Debug**（带 -g -O0）；
+#   性能基线必须**显式**用 Release（`tools/build_wsl.sh release` 与
+#   `tools/benchgate.py` 的 A/B 构型已如此传参）。
+#   ⚠ 这只影响"没传 CMAKE_BUILD_TYPE"的 configure；显式传入的一律优先。
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "构建类型（Debug/Release/RelWithDebInfo/MinSizeRel）" FORCE)
+endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 全局选项
