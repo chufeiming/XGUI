@@ -29,7 +29,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：后端发现与回退链）
  *============================================================================*/
-#include "Platform/Internal/SurfaceImpl.h"
+#include "Platform/Internal/Backend.h"
+#include "Platform/Internal/Text.h"
 
 namespace {
 
@@ -39,13 +40,12 @@ namespace {
  * "我试过 xcb，但它不在这个构建里"而不是"没试过"。
  * ---------------------------------------------------------------------- */
 const XgBackendEntry kBackends[] = {
-    { "win32", 0u, false, "not built in this batch", nullptr },
-    { "wayland", 0u, false, "not built in this batch", nullptr },
-    { "xcb", 0u, false, "not built in this batch", nullptr },
-    { "cocoa", 0u, false, "not built in this batch", nullptr },
-    { "headless", 0u, false, "not built in this batch", nullptr },
-    { "offscreen", static_cast<uint64_t>(XG_PLATFORM_CAP_SURFACE_OFFSCREEN), true, nullptr,
-      XgI_OffscreenOps() },
+    { "win32", false, "not built in this batch", nullptr },
+    { "wayland", false, "not built in this batch", nullptr },
+    { "xcb", false, "not built in this batch", nullptr },
+    { "cocoa", false, "not built in this batch", nullptr },
+    { "headless", false, "not built in this batch", nullptr },
+    { "offscreen", true, nullptr, XgI_OffscreenOps() },
 };
 
 constexpr int32_t kBackendCount = static_cast<int32_t>(sizeof(kBackends) / sizeof(kBackends[0]));
@@ -129,7 +129,7 @@ bool tryCandidate(const char* name, uint64_t requiredCaps, const XgBackendEntry*
         appendReject(reason, cap, len, name, "not available");
         return false;
     }
-    if (!capsMatch(entry->caps, requiredCaps)) {
+    if (!capsMatch(XgI_EntryCaps(entry), requiredCaps)) {
         appendReject(reason, cap, len, name, "lacks required capability");
         return false;
     }
@@ -170,7 +170,7 @@ XgStatus XgI_BackendSelect(const char* requestedName, uint64_t requiredCaps,
             XgI_AppendText(reason, reasonCap, &reasonLen, entry->note);
             return XG_PLATFORM_NO_BACKEND;
         }
-        if (!capsMatch(entry->caps, requiredCaps)) {
+        if (!capsMatch(XgI_EntryCaps(entry), requiredCaps)) {
             XgI_AppendText(reason, reasonCap, &reasonLen, "backend '");
             XgI_AppendText(reason, reasonCap, &reasonLen, entry->name);
             XgI_AppendText(reason, reasonCap, &reasonLen, "' lacks required capability");

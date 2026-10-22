@@ -20,6 +20,11 @@
  *      Core/Store 的对象表同性质：进程级唯一、加锁只在"改变状态"的操作上，
  *      查询路径只读已发布的事实。
  *
+ *      **事件注入口也是受控的全局可变状态**（登记例外，同上）：`gEventSink` 由
+ *      L5 注册（L1 → L5 的**反向接线**，因为平台层不得依赖上层）；没有注入口时
+ *      平台层**不会**自行构造事件——否则就成了"平台层造事件"，违反 04 篇 §4.2
+ *      的边界。
+ *
  *      **能力位查询的 32 位缺口**：`XgPlatform_AskCaps`/`HasCap` 的参数是
  *      32 位，而域 4（缩放与显示）的位值是 64 位（0x0000010000000000）——
  *      公共头表达不了，故本实现内部按 64 位保存、对外只交付低 32 位。
@@ -27,7 +32,8 @@
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/thread、core/mem
  *  导出:   XgPlatform_Initialize/Shutdown/AskBackendName/AskCaps/HasCap/
- *          AskDisplayCount/AskDisplay/DumpDiagnostics
+ *          AskDisplayCount/AskDisplay/DumpDiagnostics；
+ *          内部：XgI_PlatformSetEventSink/PostRawEvent/PumpEvents
  *  不变量: 初始化成功后 AskCaps 恒非零；后端名恒非空；能力位各域不重叠
  *  线程:   ctx-confined（平台实例属调用 Initialize 的线程；查询为只读）
  *------------------------------------------------------------------------------
@@ -60,6 +66,14 @@ struct PlatformInstance {
 };
 
 PlatformInstance gPlatform = {};
+
+/* ── 事件注入口（L5 注册；L1 → L5 的唯一通道） ─────────────────────────────
+ * 受控的全局可变状态（登记例外，理由见文件头）：进程级唯一的注入口指针。
+ * 未注册时平台层**不造事件**——`XgI_PlatformPostRawEvent` 如实报
+ * `XG_UNSUPPORTED`（无人接收），绝不静默丢弃成"已处理"。
+ * ---------------------------------------------------------------------- */
+XgI_RawEventFn gEventSink = nullptr;
+void* gEventSinkUser = nullptr;
 
 /* ── 宿主对后端的硬需求 ───────────────────────────────────────────────────
  * 引擎的最低要求是"能拿到一个绘制目标"——没有绘制目标，整条渲染管线无从
@@ -185,7 +199,7 @@ XgStatus XgPlatform_Initialize(const XgPlatformOptions* opts) {
     gPlatform.owner = XgThread_Current();
     gPlatform.entry = entry;
     gPlatform.backend = backend;
-    gPlatform.caps = entry->caps;
+    gPlatform.caps = XgI_EntryCaps(entry);  /* 能力位唯一权威 = 后端操作表自述 */
     gPlatform.hostContext = opts->user;
     XgI_CopyText(gPlatform.appName, static_cast<int32_t>(sizeof(gPlatform.appName)),
                  opts->appName != nullptr ? opts->appName : "");
@@ -391,6 +405,46 @@ XgStatus XgPlatform_DumpDiagnostics(char* buf, int32_t cap, int32_t* len) {
               static_cast<uint64_t>(formats));
 
     return XgI_CopyTwoStage(buf, cap, len, text);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 原始事件通道（L1 与 L5 的唯一接口；04 篇 §4.2）
+ *
+ * 平台层**只**投递平台原始事件（`XgRawEvent`），**绝不**自己构造 `XgEvent`——
+ * 翻译与入队（`XgEventQueue_Post`）是 L5 的职责。这样"平台差异只在一处"
+ * （00 篇 §3 判据 2），且 L1 **不依赖** L5（分层只向下）。
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgI_PlatformSetEventSink(XgI_RawEventFn sink, void* user) {
+    gEventSink = sink;
+    gEventSinkUser = user;
+    return XG_OK;
+}
+
+XgStatus XgI_PlatformPostRawEvent(const XgRawEvent* raw) {
+    if (raw == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (gEventSink == nullptr) {
+        /* 无人注册注入口 ⇒ 事件无处可去：如实报"能力缺失"，
+           **不**静默丢弃成"已处理"（04 篇 §4.2 的诚实性要求）。 */
+        return XG_UNSUPPORTED;
+    }
+    return gEventSink(raw, gEventSinkUser);
+}
+
+XgStatus XgI_PlatformPumpEvents(int32_t timeoutMs, int32_t* handled) {
+    if (handled == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *handled = 0;
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_BACKEND;
+    }
+    const XgBackendOps* ops = gPlatform.entry->ops;
+    if (ops->pumpEvents == nullptr) {
+        return XG_OK;  /* 本后端无事件源 ⇒ 0 个（不是错误） */
+    }
+    return ops->pumpEvents(gPlatform.backend, timeoutMs, handled);
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

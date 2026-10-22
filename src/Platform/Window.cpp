@@ -21,7 +21,21 @@
  *      不创建真实平台窗口 ⇒ L1 仍能创建窗口对象（状态机完整可用），但
  *      XgWindow_AskNativeHandle **如实**返回 XG_UNSUPPORTED（当前平台不暴露
  *      原生窗口句柄）——**绝不返回伪指针**。宿主可据能力位（离屏后端不发布
- *      任何域 0 窗口能力位）事先知道"这个平台没有真实窗口"。
+ *      `XG_PLATFORM_CAP_WINDOW_NATIVE`）事先知道"这个平台没有真实窗口"。
+ *
+ *      **窗口状态机归内核，平台事实归后端**：几何、标题、状态位、逻辑父子
+ *      都是**内核语义**（内核是公共面的唯一权威）；后端持有**平台侧窗口对象**
+ *      （离屏后端 = 离屏绘制目标 + 平台侧标题 + 平台侧映射状态），内核把
+ *      "请求"下发给它，再把它的"实际结果"读回来——这正是公共头说的
+ *      "AskBounds 返回的是平台**实际**几何，与 SetBounds 的请求可能不同"。
+ *
+ *      **后端优先、内核兜底**：窗口 op 缺席或后端明确报 `XG_UNSUPPORTED`
+ *      （本平台做不到）⇒ 由内核的内置实现兜底；后端报其它错误码 ⇒ **如实上报**
+ *      且**内核状态不变**（状态真的没变，不留半成功的窗口）。
+ *
+ *      **标题的权威是内核副本**：公共面的 `AskTitle` 读内核副本，不读后端副本
+ *      ——两份副本一旦分叉（分配失败路径），公共 API 不该给出两个不同的标题。
+ *      后端的 `windowAskTitle` 是平台侧查询口（白盒可用）。
  *
  *      **逻辑父子 ≠ 平台父子**：父窗口是**逻辑**关系（模态/关联），三平台语义
  *      完全不同（公共头已声明"不支持平台父子窗口"）。父窗口销毁 ⇒ 其逻辑子
@@ -43,7 +57,7 @@
  *      对象表同性质）——句柄的世代号、线程亲和、槽位回收都在这里裁决，是
  *      "静态全局可变状态"规则的登记例外（17 篇 §编码规范 / 23 篇台账）。
  *------------------------------------------------------------------------------
- *  依赖:   platform/internal/surfaceimpl、core/status、core/handle、core/thread、core/mem
+ *  依赖:   platform/internal/{surfaceimpl,backend}、core/status、core/handle、core/thread、core/mem
  *  导出:   XgWindow_Create/Destroy/Show/Hide/SetTitle/AskTitle/SetBounds/
  *          AskBounds/AskState/AskNativeHandle/AskCount/AskInfo
  *  不变量: LOST 与 VISIBLE 互斥；宽高非负；子窗口不 outlive 父窗口；
@@ -54,6 +68,9 @@
  *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
  *      2026-10-21  rev2  对齐负责人冻结：parent 改真句柄、窗口表单开分区 6、
  *                      窗口枚举提到公共面（AskCount/AskInfo）
+ *      2026-10-22  rev3  接入后端 vtable：窗口 op 下发/回收（离屏后端 = 离屏
+ *                      绘制目标 + 平台侧标题 + 平台侧映射状态），状态位按
+ *                      "内核持 LOST/FOCUSED、后端持映射位"合并
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -100,6 +117,7 @@ struct WindowSlot {
     char*       title;         ///< 标题（owned：内核拷贝，调用方不得释放）
     int32_t     titleBytes;    ///< 标题字节数（不含结尾 NUL）
     const void* native;        ///< 平台原生句柄（borrowed；无窗口后端时为空）
+    void*       backendObj;    ///< 平台侧窗口对象（owned：后端创建/销毁；可为空）
     uint8_t     gen;           ///< 世代号（防 ABA）
     bool        used;          ///< 槽位是否在用
     bool        doomed;        ///< 是否待销毁（销毁工作表标记）
@@ -114,6 +132,103 @@ struct WindowTable {
 };
 
 WindowTable gWindows = {nullptr, 0u, 0u};
+
+/* ── 后端派发（04 篇 §4.2 的 vtable；op 缺席 = 本平台不提供该能力） ────────
+ * 统一规则：**后端优先，内核兜底**——后端报 `XG_UNSUPPORTED`（本平台做不到）
+ * 或该 op 缺席 ⇒ 交由内核的内置实现；后端报其它错误码 ⇒ 如实上报，内核状态
+ * 不变（不留半成功的窗口）。
+ * ---------------------------------------------------------------------- */
+
+/* 当前后端的操作表（平台未初始化时为空指针） */
+const XgBackendOps* backendOps(void) {
+    return XgI_PlatformOps();
+}
+
+/* 平台实例指针（平台未初始化时为空指针） */
+void* backendInstance(void) {
+    return XgI_PlatformBackend();
+}
+
+/* 该窗口是否持有平台侧对象（没有 ⇒ 后端 op 无从谈起） */
+bool hasBackendObj(const WindowSlot* slot) {
+    return slot->backendObj != nullptr;
+}
+
+/* 释放平台侧窗口对象（销毁路径用；幂等） */
+void destroyBackendWindow(WindowSlot* slot) {
+    if (slot == nullptr || slot->backendObj == nullptr) {
+        return;
+    }
+    const XgBackendOps* ops = backendOps();
+    if (ops != nullptr && ops->windowDestroy != nullptr) {
+        ops->windowDestroy(backendInstance(), slot->backendObj);
+    }
+    slot->backendObj = nullptr;
+}
+
+/* 下发"显示"（平台侧映射） */
+XgStatus dispatchShow(WindowSlot* slot, uint32_t flags) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowShow == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowShow(backendInstance(), slot->backendObj, flags);
+}
+
+/* 下发"隐藏"（平台侧解除映射） */
+XgStatus dispatchHide(WindowSlot* slot) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowHide == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowHide(backendInstance(), slot->backendObj);
+}
+
+/* 下发"设置标题"（平台侧标题栏文本；离屏后端无标题栏 ⇒ 空操作） */
+XgStatus dispatchSetTitle(WindowSlot* slot, const char* utf8) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowSetTitle == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowSetTitle(backendInstance(), slot->backendObj, utf8);
+}
+
+/* 下发"设置几何"（平台侧落到自己的窗口系统） */
+XgStatus dispatchSetBounds(WindowSlot* slot, int32_t x, int32_t y, int32_t width, int32_t height) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowSetBounds == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowSetBounds(backendInstance(), slot->backendObj, x, y, width, height);
+}
+
+/* 读平台侧的**实际**几何（公共头：AskBounds 返回平台实际几何） */
+XgStatus dispatchAskBounds(const WindowSlot* slot, int32_t* x, int32_t* y, int32_t* width,
+                           int32_t* height) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowAskBounds == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowAskBounds(backendInstance(), slot->backendObj, x, y, width, height);
+}
+
+/* 读平台侧的映射状态位 */
+XgStatus dispatchAskState(const WindowSlot* slot, uint32_t* state) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowAskState == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowAskState(backendInstance(), slot->backendObj, state);
+}
+
+/* 读平台原生窗口句柄（离屏后端恒报 XG_UNSUPPORTED ⇒ 绝不写伪指针） */
+XgStatus dispatchAskNative(const WindowSlot* slot, const void** out) {
+    const XgBackendOps* ops = backendOps();
+    if (ops == nullptr || ops->windowAskNative == nullptr || !hasBackendObj(slot)) {
+        return XG_UNSUPPORTED;
+    }
+    return ops->windowAskNative(backendInstance(), slot->backendObj, out);
+}
 
 /* 扩容（失败时旧表保持有效） */
 XgStatus ensureCapacity(uint32_t need) {
@@ -209,6 +324,7 @@ void releaseSlot(WindowSlot* slot) {
     slot->title = nullptr;
     slot->titleBytes = 0;
     slot->native = nullptr;
+    slot->backendObj = nullptr;
     slot->used = false;
     slot->doomed = false;
     slot->parent = XG_HANDLE_NULL;
@@ -308,6 +424,7 @@ XgStatus destroyTree(XgHandle root) {
             }
             unlinkFromParent(s);
             XgI_HiDpiUnbind(s->handle);
+            destroyBackendWindow(s);  /* 释放平台侧窗口对象（后端创建 ⇒ 后端销毁） */
             releaseSlot(s);
             progress = true;
         }
@@ -366,6 +483,21 @@ bool validUtf8(const char* text, int32_t bytes) {
         i += extra + 1;
     }
     return true;
+}
+
+/* 标题校验（UTF-8 合法性 ＋ 长度上限）：与写入分离，便于"先校验、后下发" */
+XgStatus validateTitle(const char* utf8) {
+    if (utf8 == nullptr) {
+        return XG_OK;  /* 置空：合法 */
+    }
+    const int32_t bytes = static_cast<int32_t>(strlen(utf8));
+    if (bytes > kMaxTitleBytes) {
+        return XG_RANGE;  /* 超长标题：内核内部上限（防炸弹输入） */
+    }
+    if (!validUtf8(utf8, bytes)) {
+        return XG_BAD_PARAM;  /* 非法 UTF-8 */
+    }
+    return XG_OK;
 }
 
 /* 写入标题（内核拷贝；传空 = 置空） */
@@ -467,6 +599,7 @@ XgStatus XgWindow_Create(const XgWindowDesc* desc, XgHandle* out) {
     slot->title = nullptr;
     slot->titleBytes = 0;
     slot->native = nullptr;
+    slot->backendObj = nullptr;
     slot->parent = XG_HANDLE_NULL;
     slot->firstChild = XG_HANDLE_NULL;
     slot->nextSibling = XG_HANDLE_NULL;
@@ -477,6 +610,20 @@ XgStatus XgWindow_Create(const XgWindowDesc* desc, XgHandle* out) {
             releaseSlot(slot);  /* 回滚：不留半初始化窗口 */
             return titleSt;
         }
+    }
+
+    /* 平台侧窗口对象（离屏后端 = 离屏绘制目标 + 平台侧标题 + 平台侧几何）。
+       后端拒绝 ⇒ 如实上报并回滚（不留"内核有窗口、平台没有"的半成品）。 */
+    const XgBackendOps* ops = backendOps();
+    if (ops != nullptr && ops->windowCreate != nullptr) {
+        void* backendObj = nullptr;
+        const XgStatus backendSt =
+            ops->windowCreate(backendInstance(), handle, desc, &backendObj);
+        if (backendSt != XG_OK) {
+            releaseSlot(slot);
+            return backendSt;
+        }
+        slot->backendObj = backendObj;
     }
 
     if (parentSlot != nullptr) {
@@ -515,6 +662,11 @@ XgStatus XgWindow_Show(XgHandle window, uint32_t flags) {
     if (isLost(slot)) {
         return XG_PLATFORM_WINDOW_LOST;
     }
+    /* 先下发平台侧映射：后端拒绝 ⇒ 内核状态**不变**（状态真的没变） */
+    const XgStatus backendSt = dispatchShow(slot, flags);
+    if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
+        return backendSt;
+    }
     slot->state |= XG_WINDOW_STATE_VISIBLE;
     slot->state &= ~XG_WINDOW_STATE_MINIMIZED;  /* 映射即还原 */
     return XG_OK;
@@ -532,6 +684,11 @@ XgStatus XgWindow_Hide(XgHandle window) {
     if (isLost(slot)) {
         return XG_PLATFORM_WINDOW_LOST;
     }
+    /* 先下发平台侧解除映射：后端拒绝 ⇒ 内核状态**不变** */
+    const XgStatus backendSt = dispatchHide(slot);
+    if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
+        return backendSt;
+    }
     slot->state &= ~XG_WINDOW_STATE_VISIBLE;
     slot->state &= ~XG_WINDOW_STATE_FOCUSED;  /* 隐藏的窗口不能持有焦点 */
     return XG_OK;
@@ -546,6 +703,16 @@ XgStatus XgWindow_SetTitle(XgHandle window, const char* utf8) {
     if (isLost(slot)) {
         return XG_PLATFORM_WINDOW_LOST;
     }
+    /* 先校验（UTF-8 ＋ 长度上限）⇒ 再下发平台侧 ⇒ 最后写内核副本。
+       顺序不能颠倒：非法标题绝不能落到平台侧去。 */
+    const XgStatus validateSt = validateTitle(utf8);
+    if (validateSt != XG_OK) {
+        return validateSt;
+    }
+    const XgStatus backendSt = dispatchSetTitle(slot, utf8);
+    if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
+        return backendSt;  /* 平台拒绝 ⇒ 内核标题不变 */
+    }
     return setTitleText(slot, utf8);
 }
 
@@ -555,6 +722,8 @@ XgStatus XgWindow_AskTitle(XgHandle window, char* buf, int32_t cap, int32_t* len
     if (st != XG_OK) {
         return st;
     }
+    /* 公共面的标题**权威是内核副本**（后端副本是平台侧记录；两者一旦分叉，
+       公共 API 不该给出两个不同的标题）。 */
     const int32_t bytes = slot->titleBytes;
     const int32_t need = bytes + 1;  /* 需求长度含结尾 NUL */
     if (buf == nullptr) {
@@ -594,6 +763,11 @@ XgStatus XgWindow_SetBounds(XgHandle window, int32_t x, int32_t y, int32_t width
     if (isLost(slot)) {
         return XG_PLATFORM_WINDOW_LOST;
     }
+    /* 先下发平台侧（平台可能拒绝或调整）⇒ 再写内核副本 */
+    const XgStatus backendSt = dispatchSetBounds(slot, x, y, width, height);
+    if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
+        return backendSt;  /* 平台拒绝 ⇒ 内核几何不变 */
+    }
     slot->x = x;
     slot->y = y;
     slot->width = width;
@@ -611,6 +785,22 @@ XgStatus XgWindow_AskBounds(XgHandle window, int32_t* x, int32_t* y,
     if (st != XG_OK) {
         return st;
     }
+    /* 公共头：AskBounds 返回的是平台**实际**几何 ⇒ 平台侧优先，内核兜底 */
+    int32_t bx = 0;
+    int32_t by = 0;
+    int32_t bw = 0;
+    int32_t bh = 0;
+    const XgStatus backendSt = dispatchAskBounds(slot, &bx, &by, &bw, &bh);
+    if (backendSt == XG_OK) {
+        *x = bx;
+        *y = by;
+        *width = bw;
+        *height = bh;
+        return XG_OK;
+    }
+    if (backendSt != XG_UNSUPPORTED) {
+        return backendSt;
+    }
     *x = slot->x;
     *y = slot->y;
     *width = slot->width;
@@ -627,6 +817,26 @@ XgStatus XgWindow_AskState(XgHandle window, uint32_t* state) {
     if (st != XG_OK) {
         return st;
     }
+    /* 状态位**分域持有**：LOST/FOCUSED 是内核语义（内核权威），映射类位
+       （VISIBLE/MINIMIZED/…）是平台事实（后端权威）⇒ 合并后才是完整状态。
+       窗口已丢失时映射位无意义（公共头：LOST 与 VISIBLE 互斥）⇒ 只报内核位。 */
+    const uint32_t kernelBits = slot->state & (XG_WINDOW_STATE_LOST | XG_WINDOW_STATE_FOCUSED);
+    if (isLost(slot)) {
+        *state = kernelBits;
+        return XG_OK;
+    }
+    uint32_t platformBits = 0u;
+    const XgStatus backendSt = dispatchAskState(slot, &platformBits);
+    if (backendSt == XG_OK) {
+        *state = kernelBits |
+                 (platformBits & (XG_WINDOW_STATE_VISIBLE | XG_WINDOW_STATE_MINIMIZED |
+                                  XG_WINDOW_STATE_MAXIMIZED | XG_WINDOW_STATE_FULLSCREEN |
+                                  XG_WINDOW_STATE_OBSCURED));
+        return XG_OK;
+    }
+    if (backendSt != XG_UNSUPPORTED) {
+        return backendSt;
+    }
     *state = slot->state;
     return XG_OK;
 }
@@ -642,6 +852,16 @@ XgStatus XgWindow_AskNativeHandle(XgHandle window, const void** out) {
     }
     if (isLost(slot)) {
         return XG_PLATFORM_WINDOW_LOST;
+    }
+    /* 平台原生句柄由后端给出（离屏后端**没有**真实窗口 ⇒ 恒报 XG_UNSUPPORTED）。
+       报"能力缺失"时**绝不写出参**——伪指针会被上层当真实 HWND/XID 解引用。 */
+    const XgStatus backendSt = dispatchAskNative(slot, out);
+    if (backendSt == XG_OK) {
+        slot->native = (out != nullptr) ? *out : nullptr;
+        return XG_OK;
+    }
+    if (backendSt != XG_UNSUPPORTED) {
+        return backendSt;
     }
     if (slot->native == nullptr) {
         /* 无窗口后端（离屏）：当前平台不暴露原生窗口句柄 ⇒ 如实报"能力缺失"，
@@ -760,6 +980,19 @@ XgStatus XgI_WindowMarkLost(XgHandle window) {
     return XG_OK;
 }
 
+XgStatus XgI_WindowBackendObj(XgHandle window, void** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    WindowSlot* slot = nullptr;
+    const XgStatus st = resolve(window, &slot);
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = slot->backendObj;  /* 平台侧对象（无后端对象时为空） */
+    return XG_OK;
+}
+
 void XgI_WindowShutdown(void) {
     for (uint32_t i = 0; i < gWindows.highWater; ++i) {
         WindowSlot* slot = &gWindows.slots[i];
@@ -767,6 +1000,7 @@ void XgI_WindowShutdown(void) {
             continue;
         }
         XgI_HiDpiUnbind(slot->handle);
+        destroyBackendWindow(slot);  /* 平台侧窗口对象由后端释放 */
         releaseSlot(slot);
     }
     if (gWindows.slots != nullptr) {

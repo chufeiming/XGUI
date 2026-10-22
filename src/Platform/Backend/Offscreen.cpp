@@ -27,16 +27,28 @@
  *
  *      **VSync 一律立即返回**：离屏后端没有垂直同步，但**绝不**因此阻塞——
  *      阻塞等待会直接卡死 UI 线程（04 篇 §8.2）。降级不是错误。
+ *
+ *      **能力位只报真有的**：离屏后端**没有真实窗口** ⇒ **不发布**
+ *      `XG_PLATFORM_CAP_WINDOW_NATIVE`（宿主据此知道"这里没有窗口系统"）；
+ *      它**能**做的（多窗口、程序化 resize、离屏表面）**如实发布**——少报与
+ *      虚报同样是错的（04 篇 §3.1：能力位是"能不能"，不是"有没有用"）。
+ *
+ *      **做不到的事一律报 `XG_UNSUPPORTED`**：无系统主题、无光标系统、无系统
+ *      剪贴板、无输入设备 ⇒ 对应 op 恒返回 `XG_UNSUPPORTED`／计数 0，
+ *      **绝不伪成功**。内核内置实现据此兜底（04 篇 §5 第 7 行）。
  *------------------------------------------------------------------------------
- *  依赖:   platform/internal/surfaceimpl、core/mem、core/status
+ *  依赖:   platform/internal/{backend,offscreen}、core/mem、core/status
  *  导出:   XgI_OffscreenOps
  *  不变量: 缓冲字节数 = 步长 × 高；像素序与格式位一致；重建计数单调不减
  *  线程:   ctx-confined（后端实例属创建它的线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：离屏后端）
+ *      2026-10-22  rev2  补齐 04 篇 §4.2 的 vtable 形态（窗口/主题/光标/剪贴板/
+ *                      设备/事件源）＋ 能力位按"真有的才报"订正
  *============================================================================*/
-#include "Platform/Internal/SurfaceImpl.h"
+#include "Platform/Internal/Offscreen.h"
+#include "Platform/Internal/Text.h"
 
 #include <string.h>
 
@@ -44,11 +56,6 @@
 #include "XGUI/Core/Thread.h"
 
 namespace {
-
-/* ── 离屏后端实例 ───────────────────────────────────────────────────────── */
-struct OffscreenBackend {
-    XgThreadId owner;
-};
 
 /* ── 离屏表面（后端侧记录：像素缓冲归它） ──────────────────────────────── */
 struct OffscreenSurface {
@@ -64,54 +71,9 @@ struct OffscreenSurface {
     bool     lost;
 };
 
-/* ── 限额（12 篇 §3 的"四类限额"之一：防炸弹输入） ────────────────────── */
-constexpr uint32_t kMaxDimension = 16384u;              ///< 单边最大像素数
-constexpr size_t   kMaxBufferBytes = 268435456u;        ///< 单缓冲上限 256 MiB
-
 /* ── 虚拟显示器（离屏后端提供一块"概念屏"，供上层取缩放与几何） ───────── */
 constexpr int32_t kDisplayWidth = 1920;
 constexpr int32_t kDisplayHeight = 1080;
-
-/* ── 格式解析：像素序由格式位决定，不猜测 ──────────────────────────────── */
-bool resolveFormat(uint32_t requested, uint32_t* outFormat, uint32_t* outOrder) {
-    const uint32_t depthMask = XG_SURFACE_FORMAT_DEPTH24 | XG_SURFACE_FORMAT_STENCIL8 |
-                               XG_SURFACE_FORMAT_MSAA4;
-    if ((requested & depthMask) != 0u) {
-        return false;  /* 离屏后端只有颜色缓冲：无深度/模板/多采样 */
-    }
-    const uint32_t colorMask = XG_SURFACE_FORMAT_R8G8B8A8 | XG_SURFACE_FORMAT_B8G8R8A8 |
-                               XG_SURFACE_FORMAT_R16G16B16A16;
-    const uint32_t color = requested & colorMask;
-    uint32_t resolved = color;
-    if (color == 0u) {
-        resolved = XG_SURFACE_FORMAT_R8G8B8A8;  /* 未指定 ⇒ 默认 RGBA8 */
-    } else if (color != XG_SURFACE_FORMAT_R8G8B8A8 && color != XG_SURFACE_FORMAT_B8G8R8A8) {
-        return false;  /* 16 位色或多个色格式并存 ⇒ 无法判定像素序 */
-    }
-    *outOrder = (resolved == XG_SURFACE_FORMAT_B8G8R8A8) ? XG_PIXEL_ORDER_BGRA
-                                                          : XG_PIXEL_ORDER_RGBA;
-    *outFormat = resolved | (requested & XG_SURFACE_FORMAT_SRGB);
-    return true;
-}
-
-/* ── 分配并清零像素缓冲 ─────────────────────────────────────────────────── */
-XgStatus allocPixels(uint32_t width, uint32_t height, uint32_t bytesPerPixel,
-                      void** outPixels, size_t* outBytes) {
-    const size_t stride = static_cast<size_t>(width) * static_cast<size_t>(bytesPerPixel);
-    const size_t bytes = stride * static_cast<size_t>(height);
-    if (bytes > kMaxBufferBytes) {
-        return XG_RANGE;
-    }
-    void* mem = nullptr;
-    const XgStatus st = XgMem_Alloc(bytes, &mem);
-    if (st != XG_OK) {
-        return st;
-    }
-    memset(mem, 0, bytes);
-    *outPixels = mem;
-    *outBytes = bytes;
-    return XG_OK;
-}
 
 /* ── 后端生命周期 ───────────────────────────────────────────────────────── */
 XgStatus offscreenCreate(void** backendOut) {
@@ -119,12 +81,12 @@ XgStatus offscreenCreate(void** backendOut) {
         return XG_BAD_PARAM;
     }
     void* mem = nullptr;
-    const XgStatus st = XgMem_Alloc(sizeof(OffscreenBackend), &mem);
+    const XgStatus st = XgMem_Alloc(sizeof(XgOffscreenBackend), &mem);
     if (st != XG_OK) {
         return st;
     }
-    memset(mem, 0, sizeof(OffscreenBackend));
-    static_cast<OffscreenBackend*>(mem)->owner = XgThread_Current();
+    memset(mem, 0, sizeof(XgOffscreenBackend));
+    static_cast<XgOffscreenBackend*>(mem)->owner = XgThread_Current();
     *backendOut = mem;
     return XG_OK;
 }
@@ -182,12 +144,12 @@ XgStatus offscreenSurfaceCreate(void* backend, const XgSurfaceDesc* desc,
     if (desc->width == 0u || desc->height == 0u) {
         return XG_RANGE;
     }
-    if (desc->width > kMaxDimension || desc->height > kMaxDimension) {
+    if (desc->width > XG_OFFSCREEN_MAX_DIMENSION || desc->height > XG_OFFSCREEN_MAX_DIMENSION) {
         return XG_RANGE;
     }
     uint32_t format = 0u;
     uint32_t order = 0u;
-    if (!resolveFormat(desc->format, &format, &order)) {
+    if (!XgI_OffscreenResolveFormat(desc->format, &format, &order)) {
         return XG_UNSUPPORTED;
     }
 
@@ -201,7 +163,7 @@ XgStatus offscreenSurfaceCreate(void* backend, const XgSurfaceDesc* desc,
 
     void* pixels = nullptr;
     size_t bytes = 0u;
-    const XgStatus allocSt = allocPixels(desc->width, desc->height, 4u, &pixels, &bytes);
+    const XgStatus allocSt = XgI_OffscreenAllocPixels(desc->width, desc->height, 4u, &pixels, &bytes);
     if (allocSt != XG_OK) {
         XgMem_Free(mem);
         return allocSt;
@@ -251,13 +213,13 @@ XgStatus offscreenSurfaceResize(void* backend, void* native, uint32_t width, uin
     if (width == 0u || height == 0u) {
         return XG_RANGE;
     }
-    if (width > kMaxDimension || height > kMaxDimension) {
+    if (width > XG_OFFSCREEN_MAX_DIMENSION || height > XG_OFFSCREEN_MAX_DIMENSION) {
         return XG_RANGE;
     }
     /* 先建新缓冲再建旧的：分配失败时旧缓冲保持有效（回滚语义） */
     void* pixels = nullptr;
     size_t bytes = 0u;
-    const XgStatus st = allocPixels(width, height, surface->bytesPerPixel, &pixels, &bytes);
+    const XgStatus st = XgI_OffscreenAllocPixels(width, height, surface->bytesPerPixel, &pixels, &bytes);
     if (st != XG_OK) {
         return st;
     }
@@ -317,19 +279,160 @@ const void* offscreenSurfaceNative(void* backend, void* native) {
     return surface->pixels;
 }
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * 主题：离屏后端**没有系统主题**
+ *
+ * 04 篇 §5 第 7 行：平台无原生主题时"用内核内置主题"。故这里的诚实答案是
+ * `XG_UNSUPPORTED`（本平台做不到），由内核内置实现兜底——**不是**返回一份
+ * 假的"平台主题"。
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus offscreenThemePalette(void* backend, XgPalette* out) {
+    (void)backend;
+    (void)out;
+    return XG_UNSUPPORTED;  /* 无系统主题 ⇒ 内核内置主题兜底 */
+}
+
+XgStatus offscreenThemeFont(void* backend, const XgThemeFont* req, XgThemeFont* out) {
+    (void)backend;
+    (void)req;
+    (void)out;
+    return XG_UNSUPPORTED;
+}
+
+XgStatus offscreenThemeIcon(void* backend, uint32_t iconId, XgThemeIconInfo* out) {
+    (void)backend;
+    (void)iconId;
+    (void)out;
+    return XG_UNSUPPORTED;
+}
+
+XgStatus offscreenThemePixelMetric(void* backend, uint32_t metricId, int32_t* out) {
+    (void)backend;
+    (void)metricId;
+    (void)out;
+    return XG_UNSUPPORTED;
+}
+
+uint64_t offscreenThemeGeneration(void* backend) {
+    (void)backend;
+    return 0u;  /* 无平台主题 ⇒ 无主题代次（不是"第 0 代的主题"） */
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 光标：离屏后端**没有光标系统**（无 DISPLAY ⇒ 无指针形状）
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus offscreenCursorCreate(void* backend, const XgCursorDesc* desc, void** nativeOut) {
+    (void)backend;
+    (void)desc;
+    (void)nativeOut;
+    return XG_UNSUPPORTED;  /* 无光标系统 ⇒ 内置形状表兜底 */
+}
+
+XgStatus offscreenCursorSet(void* backend, void* native) {
+    (void)backend;
+    (void)native;
+    return XG_UNSUPPORTED;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 剪贴板：离屏后端**没有系统剪贴板**
+ *
+ * 内核的进程内剪贴板仍然可用（那是内核语义）；但"系统剪贴板"（跨进程）在这
+ * 个后端里**不存在** ⇒ 如实报能力缺失，**不**假装写入成功。
+ * ──────────────────────────────────────────────────────────────────────── */
+XgStatus offscreenClipboardSet(void* backend, uint32_t fmt, const void* data, int32_t bytes) {
+    (void)backend;
+    (void)fmt;
+    (void)data;
+    (void)bytes;
+    return XG_UNSUPPORTED;
+}
+
+XgStatus offscreenClipboardGet(void* backend, uint32_t fmt, void* buf, int32_t cap, int32_t* len) {
+    (void)backend;
+    (void)fmt;
+    (void)buf;
+    (void)cap;
+    (void)len;
+    return XG_UNSUPPORTED;
+}
+
+XgStatus offscreenClipboardFormats(void* backend, uint32_t* mask) {
+    (void)backend;
+    (void)mask;
+    return XG_UNSUPPORTED;
+}
+
+XgStatus offscreenClipboardClear(void* backend) {
+    (void)backend;
+    return XG_UNSUPPORTED;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 原始设备：离屏/无显示环境**没有输入设备**
+ * ──────────────────────────────────────────────────────────────────────── */
+int32_t offscreenDeviceCount(void* backend) {
+    (void)backend;
+    return 0;  /* 无 DISPLAY ⇒ 无键盘/指针/触摸设备 */
+}
+
+XgStatus offscreenDeviceInfo(void* backend, int32_t index, XgInputDeviceInfo* out) {
+    (void)backend;
+    (void)index;
+    (void)out;
+    return XG_RANGE;  /* 无设备：任何下标都越界 */
+}
+
+/* ── 操作表（04 篇 §4.2 的形态；op 可空 = 该后端不提供该能力） ─────────── */
 const XgBackendOps kOffscreenOps = {
     "offscreen",
-    static_cast<uint64_t>(XG_PLATFORM_CAP_SURFACE_OFFSCREEN),
+    /* 能力位：**只报真有的**。离屏后端没有真实窗口 ⇒ 不发布
+       XG_PLATFORM_CAP_WINDOW_NATIVE；没有系统主题/光标/剪贴板 ⇒ 对应位也不发。
+       能做的（多窗口、程序化 resize、离屏表面）如实发布。 */
+    static_cast<uint64_t>(XG_PLATFORM_CAP_SURFACE_OFFSCREEN) |
+        static_cast<uint64_t>(XG_PLATFORM_CAP_WINDOW_MULTI) |
+        static_cast<uint64_t>(XG_PLATFORM_CAP_WINDOW_RESIZE),
     offscreenCreate,
     offscreenDestroy,
     offscreenDisplayCount,
     offscreenDisplayInfo,
+    /* 窗口（十个） */
+    XgI_OffscreenWindowCreate,
+    XgI_OffscreenWindowDestroy,
+    XgI_OffscreenWindowShow,
+    XgI_OffscreenWindowHide,
+    XgI_OffscreenWindowSetTitle,
+    XgI_OffscreenWindowAskTitle,
+    XgI_OffscreenWindowSetBounds,
+    XgI_OffscreenWindowAskBounds,
+    XgI_OffscreenWindowAskState,
+    XgI_OffscreenWindowAskNative,
+    /* 表面 */
     offscreenSurfaceCreate,
     offscreenSurfaceDestroy,
     offscreenSurfaceResize,
     offscreenSurfacePresent,
     offscreenSurfaceAskLost,
     offscreenSurfaceNative,
+    /* 主题（五个） */
+    offscreenThemePalette,
+    offscreenThemeFont,
+    offscreenThemeIcon,
+    offscreenThemePixelMetric,
+    offscreenThemeGeneration,
+    /* 光标（两个） */
+    offscreenCursorCreate,
+    offscreenCursorSet,
+    /* 剪贴板（四个） */
+    offscreenClipboardSet,
+    offscreenClipboardGet,
+    offscreenClipboardFormats,
+    offscreenClipboardClear,
+    /* 原始设备（两个） */
+    offscreenDeviceCount,
+    offscreenDeviceInfo,
+    /* 事件源 */
+    XgI_OffscreenPumpEvents,
 };
 
 } // namespace
