@@ -176,6 +176,33 @@ void RestoreSubtree(const std::vector<Node>& nodes, int32_t index) {
     }
 }
 
+/// 把控件树的 bounds 置成**父坐标系**下的矩形（由布局层的绝对矩形反推）。
+///
+/// ⚠ **为什么**：引擎的"树的空间合成"（09 篇 §3.1.1）按"父累计偏移 + 子
+///   bounds 原点"定位控件 ⇒ 要让**引擎自己**把整棵树摆到正确的绝对位置，
+///   控件层的 bounds 必须是**父坐标系**下的矩形（布局层给的是绝对矩形 ⇒
+///   减去父的绝对原点）。根没有父 ⇒ 它的 bounds 就是绝对矩形。
+///
+/// ⚠ **根的原点**：根的 bounds 原点即根在树空间里的位置 ⇒ 根的内容画在
+///   它的绝对位置上（与逐格合成到绝对位置的口径一致）。
+void SetTreeBoxes(const std::vector<Node>& nodes) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const Node& node = nodes[i];
+        if (!node.hasRect) {
+            continue;  /* 无几何 ⇒ 保持原样（控件层自己的 bounds，多半是空盒） */
+        }
+        float originX = node.rect.origin.x;
+        float originY = node.rect.origin.y;
+        if (node.parent >= 0) {
+            const Node& parent = nodes[static_cast<size_t>(node.parent)];
+            originX -= parent.rect.origin.x;
+            originY -= parent.rect.origin.y;
+        }
+        SetWidgetBox(node.widget, originX, originY, node.rect.size.width,
+                     node.rect.size.height);
+    }
+}
+
 /// 渲染一个控件"自己那一块"（后代已被置成空盒 ⇒ 不画）。
 ///
 /// @param[in]  widget 控件。
@@ -221,47 +248,6 @@ XgStatus RenderCell(XgWidget widget, int32_t width, int32_t height,
     return st;
 }
 
-/// 把一格合成到画布（**预乘 source-over**；裁剪 = 祖先交集）。
-void Composite(Canvas* canvas, const std::vector<uint8_t>& src, int32_t srcWidth, int32_t srcHeight,
-               int32_t dx, int32_t dy, const XgRectI& clip) {
-    for (int32_t sy = 0; sy < srcHeight; ++sy) {
-        const int32_t cy = dy + sy;
-        if (cy < 0 || cy >= canvas->height) {
-            continue;
-        }
-        for (int32_t sx = 0; sx < srcWidth; ++sx) {
-            const int32_t cx = dx + sx;
-            if (cx < 0 || cx >= canvas->width) {
-                continue;
-            }
-            if (cx < clip.origin.x || cy < clip.origin.y ||
-                cx >= clip.origin.x + clip.size.width ||
-                cy >= clip.origin.y + clip.size.height) {
-                continue;
-            }
-            const size_t si =
-                (static_cast<size_t>(sy) * static_cast<size_t>(srcWidth) + static_cast<size_t>(sx)) * 4u;
-            uint8_t* dst = canvas->At(cx, cy);
-            const uint32_t sa = src[si + 3];
-            if (sa == 0u) {
-                continue;
-            }
-            if (sa == 255u) {
-                memcpy(dst, &src[si], 4u);
-                continue;
-            }
-            const uint32_t inv = 255u - sa;
-            for (uint32_t c = 0u; c < 3u; ++c) {
-                const uint32_t s = src[si + c];
-                const uint32_t d = dst[c];
-                dst[c] = static_cast<uint8_t>(s + ((d * inv + 127u) / 255u));
-            }
-            const uint32_t da = dst[3];
-            dst[3] = static_cast<uint8_t>(sa + ((da * inv + 127u) / 255u));
-        }
-    }
-}
-
 /// 数非透明像素（alpha > 0）。
 int64_t CountContent(const std::vector<uint8_t>& pixels) {
     int64_t count = 0;
@@ -271,45 +257,6 @@ int64_t CountContent(const std::vector<uint8_t>& pixels) {
         }
     }
     return count;
-}
-
-/// 节点的祖先裁剪交集（根 = 画布矩形）。
-XgRectI AncestorClip(const std::vector<Node>& nodes, int32_t index, int32_t canvasWidth,
-                      int32_t canvasHeight) {
-    int32_t x0 = 0;
-    int32_t y0 = 0;
-    int32_t x1 = canvasWidth;
-    int32_t y1 = canvasHeight;
-    int32_t cursor = index;
-    while (cursor >= 0) {
-        const Node& node = nodes[static_cast<size_t>(cursor)];
-        if (node.hasRect) {
-            const int32_t nx0 = static_cast<int32_t>(std::lround(node.rect.origin.x));
-            const int32_t ny0 = static_cast<int32_t>(std::lround(node.rect.origin.y));
-            const int32_t nx1 = nx0 + static_cast<int32_t>(std::lround(node.rect.size.width));
-            const int32_t ny1 = ny0 + static_cast<int32_t>(std::lround(node.rect.size.height));
-            if (nx0 > x0) {
-                x0 = nx0;
-            }
-            if (ny0 > y0) {
-                y0 = ny0;
-            }
-            if (nx1 < x1) {
-                x1 = nx1;
-            }
-            if (ny1 < y1) {
-                y1 = ny1;
-            }
-        }
-        cursor = node.parent;
-    }
-    if (x1 < x0) {
-        x1 = x0;
-    }
-    if (y1 < y0) {
-        y1 = y0;
-    }
-    return XgRectI_Make(x0, y0, x1 - x0, y1 - y0);
 }
 
 /// 节点的路径（根到自身的 kind 链；便于人工定位"谁没几何"）。
@@ -388,6 +335,32 @@ XgStatus RenderTree(XgWidget root, const std::string& app, Snapshot* out, int32_
     Canvas canvas;
     canvas.Init(width, height);
 
+    /* ── 画布：**由引擎自己合成** ──────────────────────────────────────────
+     *
+     * 此前本台是"逐格手工合成"（每个控件单独渲染一格，再按布局层的绝对矩形
+     * 贴到画布上）——那是因为引擎的"树的空间合成"**尚未接入绘制**（09 篇
+     * §3.1.1 登记的缺口）。引擎侧补上之后，手工合成就成了**替引擎干活**：
+     * 像素门禁因此对"树的空间合成"**失明**（引擎把子控件画歪了，门禁也
+     * 看不见）。
+     *
+     * ⇒ 现在把控件树的 bounds 置成**父坐标系**下的矩形，让引擎按"父累计偏移
+     *   + 子 bounds 原点"把整棵树摆到正确的绝对位置 ⇒ 画布 = 引擎的真实
+     *   输出 ⇒ 门禁守得住新能力。
+     */
+    SetTreeBoxes(nodes);
+    {
+        uint32_t commandCount = 0u;
+        const XgStatus st = RenderCell(rootNode.widget, width, height, &canvas.pixels,
+                                       &commandCount);
+        if (st != XG_OK) {
+            RestoreSubtree(nodes, 0);  /* 不留痕迹 */
+            return st;
+        }
+    }
+
+    /* ── 逐控件记录：仍按"一格一块"渲染 ───────────────────────────────────
+     * 后代被置成空盒 ⇒ 这一格只含该控件自己的内容 ⇒ 门禁能把差异**定位到
+     * 具体控件**（这一层是本台的定位能力，与画布怎么合成无关）。 */
     for (size_t i = 0; i < nodes.size(); ++i) {
         const Node& node = nodes[i];
         if (!node.hasRect) {
@@ -423,12 +396,6 @@ XgStatus RenderTree(XgWidget root, const std::string& app, Snapshot* out, int32_
             RestoreSubtree(nodes, static_cast<int32_t>(i));
             continue;
         }
-
-        /* ③ 合成到绝对位置（裁剪 = 祖先交集）。 */
-        const XgRectI clip = AncestorClip(nodes, static_cast<int32_t>(i), width, height);
-        Composite(&canvas, cell, cellWidth, cellHeight,
-                  static_cast<int32_t>(std::lround(node.rect.origin.x)),
-                  static_cast<int32_t>(std::lround(node.rect.origin.y)), clip);
 
         WidgetRecord record;
         record.index = static_cast<int32_t>(i);

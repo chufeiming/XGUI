@@ -40,6 +40,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 弹出层控件真实实现）
+ *      2026-10-22  rev2  **背景改用本地盒**（(0,0,w,h)）：控件按**自己的局部
+ *                      原点**作画是 L7 的绘制契约（bounds 的原点属于**父坐标系**
+ *                      ）⇒ 此前把整块 bounds 当背景矩形，在引擎把控件平移到树
+ *                      空间后会被**再叠一次**父偏移（双偏移，09 篇 §3.1.1）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Overlay/PopupImpl.h"
 
@@ -631,7 +635,11 @@ XgStatus XgIPopup_DefaultPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     if (st != XG_OK) {
         return st;
     }
-    st = emitFillRect(ctx, bounds, bgBrush);
+    /* ⚠ **本地盒**：控件在**自己的局部原点**作画（bounds 的原点是**父坐标系**
+     * 下的位置，不属于本地几何）⇒ 背景必须用 (0,0,w,h)，否则引擎的"树的空间
+     * 合成"把它平移到树空间时会**再叠一次**父偏移（双偏移）。 */
+    const XgRectF local = XgRectF_Make(0.0f, 0.0f, bounds.size.width, bounds.size.height);
+    st = emitFillRect(ctx, local, bgBrush);
     if (st != XG_OK) {
         return st;
     }

@@ -133,10 +133,17 @@ void XgWidgetCore_Detach(XgWNode* node);
  * @param[out] ctx  绘制上下文（cmdSink/scale 透传；clip 为入口裁剪）。
  * @return XG_OK 成功；XG_BAD_PARAM ctx 为空；XG_STALE_HANDLE 根句柄悬空；
  *         XG_WRONG_THREAD 根节点不属于当前线程。
- * @note 每个节点的 ctx->clip = 父裁剪 ∩ 本节点 bounds；**面板开启子项裁剪时**，
- *       其子项的 ctx->clip 进一步收窄为"父裁剪 ∩ 面板内容区"
+ * @note 每个节点的 ctx->clip = 父裁剪 ∩ 本节点 bounds，**树空间**（树空间 =
+ *       控件树所在的窗口空间；控件提交的几何在**录制期**已被平移到树空间 ⇒
+ *       裁剪与几何**同空间**）；**面板开启子项裁剪时**，其子项的 ctx->clip
+ *       进一步收窄为"父裁剪 ∩ 面板内容区"（内容区先换算到树空间）
  *       （`XgPanel_AskClipChildren()` / `XgPanel_AskContentRect()`；只影响绘制，
  *       分配矩形不变）。
+ * @note **树的空间合成（rev5）**：节点在树空间中的原点 = 父累计偏移 + 自身
+ *       bounds 原点；控件提交的命令在**录制期**按该原点平移（见
+ *       `Widget/Internal/PaintSpace.h`）⇒ 子控件不再画在画布原点。
+ * @note **绘制期禁止重入**：同一线程上嵌套的第二次遍历返回 `XG_WIDGET_BUSY`
+ *       （遍历栈与平移暂存资源都是**线程局部**的复用缓冲 ⇒ 嵌套会互相踩）。
  */
 XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx);
 
