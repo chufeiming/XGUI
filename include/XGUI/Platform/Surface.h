@@ -21,13 +21,19 @@
  *  依赖:   core/status、core/handle
  *  导出:   XgSurfaceDesc、XgSurfaceFormat、XgSurfaceUsage、XG_SURFACE_FORMAT_*、
  *          XG_SURFACE_USAGE_*、XG_SURFACE_PRESENT_*、XgSurface_Create/Destroy/
- *          AskFormat/AskNativeHandle/Present/AskLost
+ *          AskFormat/AskNativeHandle/AskPixelBuffer/Present/AskLost
  *  不变量: 表面尺寸（物理像素）> 0；Present 失败不改变表面有效状态；
  *          同一表面不得并发 Present
  *  线程:   ctx-confined（表面属其创建线程；呈现为同线程同步操作）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-23  rev2  **追加** `XgSurface_AskPixelBuffer`（批次 3 公共面冻结）：
+ *                      **CPU 可见像素缓冲**的唯一公共通路（离屏渲染/缩略图/
+ *                      黄金快照都要它）⇒ 公共面此前**没有**这条路，宿主无法
+ *                      从离屏表面取像素（P-4 的波及面）。**只追加**，不改既有签名。
+ *                      措辞按**后端能力**表述：`XG_PLATFORM_NO_SURFACE` 只在**该表面
+ *                      确无** CPU 像素时返回（离屏后端的表面是进程内存 ⇒ 有）。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_SURFACE_H
 #define XGUI_PLATFORM_SURFACE_H
@@ -122,6 +128,30 @@ XgStatus XgSurface_AskFormat(XgHandle surface, uint32_t* format);
  * @note 所有权为 **borrowed**：随表面失效，**禁止释放**；仅供后端互操作使用。
  */
 XgStatus XgSurface_AskNativeHandle(XgHandle surface, const void** out);
+
+/**
+ * @brief 取 CPU 可见的像素缓冲（**离屏渲染的唯一公共通路**）。[STABLE]
+ * @param[in]  surface   表面句柄。
+ * @param[out] outPixels 像素缓冲首地址（**borrowed**；失败时不写）。
+ * @param[out] outStride 行跨度（字节；**可空**；失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM            surface 为空句柄，或 outPixels 为空。
+ * @retval XG_STALE_HANDLE         句柄悬空（世代号不匹配）。
+ * @retval XG_PLATFORM_NO_SURFACE  该表面**没有** CPU 可见的像素缓冲（**按后端能力
+ *                                  判定**：GPU 后端等无 CPU 像素者；本仓离屏后端的
+ *                                  表面是进程内存 ⇒ **有** CPU 像素，返 `XG_OK`）。
+ * @note ⚠ **这不是"原生句柄"**：像素缓冲**不是**窗口系统句柄 ⇒ 离屏后端**不**发布
+ *       `XG_PLATFORM_CAP_SURFACE_NATIVE`（能力位少报与虚报同样是错，04 篇 §3.1），
+ *       `XgSurface_AskNativeHandle` 如实报"当前平台不暴露原生句柄"。两者**分工不同**：
+ *       本导出给**像素**，那个给**窗口系统句柄**。
+ * @note 所有权 **borrowed**：**禁止释放**；⚠ **随尺寸变更失效**（表面换尺寸 ⇒ 重建
+ *       缓冲并释放旧缓冲 ⇒ 持有旧指针者会在那一刻悬空）。
+ * @note 公共头 `XgSurfaceDesc` **没有**像素指针字段 ⇒ 调用方**不能自带**缓冲
+ *       （缓冲由表面自持；04 篇 §11 ① 的采纳项）。
+ * @see XgSurface_AskNativeHandle()
+ */
+XgStatus XgSurface_AskPixelBuffer(XgHandle surface, const void** outPixels,
+                                   uint32_t* outStride);
 
 /**
  * @brief 呈现表面内容。[STABLE]

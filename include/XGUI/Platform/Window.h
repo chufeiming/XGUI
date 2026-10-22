@@ -36,6 +36,10 @@
  *                      变成别的窗口）；补窗口枚举 `XgWindow_AskCount/AskInfo`
  *                      （解 L9 的"窗口存活"判据缺口）；补 `XG_UNSUPPORTED`
  *                      （无真实窗口后端）与 `XG_RANGE`（标题超长）两个未列返回码
+ *      2026-10-23  rev3  **批次 3 公共面冻结**：`XgWindow_Show` 增列 `XG_UNSUPPORTED`
+ *                      返回码（后端**无显示能力**时明确拒绝，**不**谎报"已显示"）——纯
+ *                      文档级，零 ABI 破坏；措辞按**后端能力**表述（离屏后端**有** show
+ *                      能力 ⇒ 返 `XG_OK` 并置可见位）。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_WINDOW_H
 #define XGUI_PLATFORM_WINDOW_H
@@ -120,7 +124,14 @@ XgStatus XgWindow_Destroy(XgHandle window);
  * @retval XG_BAD_PARAM              window 为空句柄。
  * @retval XG_STALE_HANDLE           句柄悬空（世代号不匹配）。
  * @retval XG_PLATFORM_WINDOW_LOST   窗口已被平台销毁（**不可复活**）。
+ * @retval XG_UNSUPPORTED            当前后端**没有显示能力**（**按后端能力判定**：
+ *                                   离屏后端**有** show 能力 ⇒ 返 `XG_OK` 并置
+ *                                   可见位；真正无窗口系统的后端才走这一档）⇒
+ *                                   **明确拒绝**，不谎报"已显示"（MILD 级：调用方
+ *                                   的正确反应是跳过该路径）。
  * @note 平台在 X11/Wayland 上的"首次映射"会触发实际的 surface 提交。
+ * @note ⚠ 返回 `XG_OK` **只**表示"后端已接受显示请求"；是否**真的可见**以
+ *       `XgWindow_AskState` 的可见位为准（后端不支持时**不会**置可见位）。
  * @warning 窗口属创建它的线程；跨线程访问返回 XG_WRONG_THREAD。
  * @see XgWindow_Hide()
  */

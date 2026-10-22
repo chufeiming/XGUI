@@ -1248,6 +1248,7 @@ XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	int32_t	structSize
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskFormat	XgHandle surface, uint32_t* format
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskLost	XgHandle surface, bool* lost
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskNativeHandle	XgHandle surface, const void** out
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskPixelBuffer	XgHandle surface, const void** outPixels, uint32_t* outStride
 XGUI/Platform/Surface.h	FUNC	XgSurface_Create	const XgSurfaceDesc* desc, XgHandle* out
 XGUI/Platform/Surface.h	FUNC	XgSurface_Destroy	XgHandle surface
 XGUI/Platform/Surface.h	FUNC	XgSurface_Present	XgHandle surface, uint32_t flags
