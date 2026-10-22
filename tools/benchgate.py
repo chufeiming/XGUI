@@ -52,6 +52,27 @@
 #       · 两侧的**采样方法**必须一致（`xgbench::Sample` 函数体 + 头部
 #         samples/warmup/取值约定）。
 #
+#  ── rev3：补上"套件**完全缺席**"的静默洞（引擎崩溃 ⇒ 盲区） ──────────────
+#
+#  【rev2 留下的洞（实测复现）】
+#  基准进程**中途崩溃**（某个套件把进程弄挂）或输出被截断时，它**已经打印**的
+#  套件行是有效的，但**其后的套件全部缺席**。而 rev2 按"套件名集合求交"判定：
+#      shared = set(base_suites) & set(cur_suites)      ← A/B 口径
+#      for n in {当前各轮出现过的套件名}                 ← 降级口径
+#  ⇒ **基线有、当前缺席**的套件**既无判定也无告警** ⇒ 静默丢弃 ⇒
+#    **引擎崩溃（最该被抓住的回归）恰好落在门禁的盲区里**。
+#
+#  【rev3 的判据】—— 缺席必须**显式**；"缺席"与"作废"严格区分
+#    · **作废**（不变量断言失败）：套件**仍在输出里**，数据行是 ops/s=0
+#      ⇒ 走既有"100% 回退 ⇒ 判红"路径（**不改**：实测它工作正常）；
+#    · **缺席**：输出里**根本没有那一行**
+#      → 基准进程**异常退出**（崩溃/被杀）⇒ **判红**（引擎崩了就是回归；
+#        性能门禁不该对崩了的引擎报绿）；
+#      → 基准进程**正常退出**（套件被重命名/删除）⇒ **显式 skip + 处置提示**
+#        （"基线需重录"），否则该套件的回退永远不会被看见。
+#  ⚠ **关键落点**：`_run_binary` 必须**看见进程退出码**——rev2 只要有输出就当
+#    "没事"，于是"部分测量"被当成"完整测量"，"缺席"因此**无法被区分**。
+#
 #  【为什么 A/B 不是"改判据求绿"】
 #  A/B 只消掉**共模**的机器状态漂移：不改 15% 阈值、不删套件、不改载荷、
 #  不碰被测代码。真回退在 A/B 下照样判红（见 tools/selftest.py 的 G6 负例）。
@@ -73,7 +94,7 @@ import shutil
 import statistics
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(REPO, "docs", "BENCH", "current-bench.txt")
@@ -118,6 +139,23 @@ class Verdict:
     cur: float | None = None         # 当前代表值（ops/s）
     delta: float | None = None       # 相对变化（%）
     detail: str = ""                 # 补充说明（轮次序列等）
+
+
+@dataclass
+class BenchRun:
+    """**一次**基准程序的执行结果。
+
+    ⚠ **退出码必须被看见**（rev3 的关键落点）：基准进程**中途崩溃**（某个套件
+    把进程弄挂）或输出被截断时，它**已经打印**的套件行仍然有效，但**其后的套件
+    全部缺席**。旧实现只要"有输出"就当没事 ⇒ "部分测量"被当成"完整测量" ⇒
+    "缺席"因此**无法被区分**出来 ⇒ 引擎崩溃落在门禁的盲区里。
+    ⇒ `crashed`（rc != 0）是"缺席"可被归因的前提。
+    """
+    suites: dict[str, SuiteStat] = field(default_factory=dict)
+    raw: str = ""                    # 原始输出（解析用）
+    err: str = ""                    # 非空 ⇒ 本次**不是**一次干净的全量测量
+    rc: int = 0                      # 进程退出码
+    crashed: bool = False            # rc != 0 ⇒ 进程异常退出（崩溃/被杀）
 
 
 # ── 解析 ───────────────────────────────────────────────────────────────────
@@ -229,24 +267,47 @@ def find_binary(explicit: str | None = None) -> str | None:
     return None
 
 
-def _run_binary(binary: str, args: list[str] | None = None
-                ) -> tuple[dict[str, SuiteStat], str, str]:
-    """跑一次基准程序。返回 (套件表, 原始输出, 错误说明)。"""
+def _run_binary(binary: str, args: list[str] | None = None) -> BenchRun:
+    """跑一次基准程序。返回 (BenchRun：套件表 / 原始输出 / 错误说明 / 退出码)。
+
+    ⚠ **rev3 的关键落点：退出码必须被看见**。
+    旧实现在"有输出"时**完全忽略** `proc.returncode` ⇒ 基准进程**中途崩溃**
+    （某个套件把进程弄挂）或输出被截断时，"部分测量"被当成"完整测量"⇒
+    崩溃点之后的套件**根本不在** `suites` 里 ⇒ 上层按"套件名集合求交"判定时
+    把它们**静默丢弃**（无判定、无告警）⇒ 引擎崩溃落在门禁的盲区里。
+
+    ⇒ 现在：**非零退出码 = 部分测量**（已打印的行仍有效，其后的套件**缺席**），
+      错误说明里如实写明，交给上层把"缺席"变成**显式判定**。
+    """
     try:
         proc = subprocess.run([binary, *(args or [])], cwd=REPO,
                               capture_output=True, text=True, timeout=900)
     except OSError as exc:
-        return {}, "", "无法执行基准程序：%s" % exc
+        return BenchRun({}, "", "无法执行基准程序：%s" % exc)
     except subprocess.TimeoutExpired:
-        return {}, "", "基准程序执行超时"
+        return BenchRun({}, "", "基准程序执行超时")
     out = proc.stdout or ""
     suites = parse_bench_output(out)
     if not suites:
-        return {}, out, "基准程序无有效输出（rc=%d）" % proc.returncode
-    return suites, out, ""
+        # 一行都没产出 ⇒ 本次**没有**任何测量（整轮作废）。
+        # ⚠ rc != 0 时这仍是"崩溃"的证据（见 `crashed`），不得被当成"跑不了"。
+        if proc.returncode != 0:
+            return BenchRun({}, out,
+                            "基准进程异常退出（rc=%d）⇒ 无任何测量输出" % proc.returncode,
+                            proc.returncode, True)
+        return BenchRun({}, out, "基准程序无有效输出（rc=%d）" % proc.returncode,
+                        proc.returncode, False)
+    if proc.returncode != 0:
+        # **部分测量**：已打印的行仍然有效（照常参与判定），但其后的套件**缺席**
+        # ⇒ 上层必须把"缺席"变成显式判定，绝不静默丢弃。
+        return BenchRun(suites, out,
+                        "基准进程异常退出（rc=%d）⇒ 测量不完整（其后的套件全部缺席）"
+                        % proc.returncode,
+                        proc.returncode, True)
+    return BenchRun(suites, out, "", proc.returncode, False)
 
 
-def run_bench_once(binary: str) -> tuple[dict[str, SuiteStat], str, str]:
+def run_bench_once(binary: str) -> BenchRun:
     """跑**一轮**基准（一次独立进程，跑全部套件）。"""
     return _run_binary(binary)
 
@@ -257,11 +318,14 @@ def run_suite_once(binary: str, suite: str
 
     这是"紧邻配对"的关键：只测一个套件 ⇒ 一次进程 ~0.2~0.4s ⇒ 基线/当前
     两次测量之间只隔 ~0.2s ⇒ 机器状态漂移对两侧**近似共模**。
+
+    ⚠ 进程异常退出（崩溃）时本套件**没有测量** ⇒ err 非空 ⇒ 该配对轮作废
+      （上层如实报告"有效配对轮次不足"，**不静默**）。
     """
-    suites, _out, err = _run_binary(binary, [suite])
-    if err:
-        return None, None, err
-    stat = suites.get(suite)
+    run = _run_binary(binary, [suite])
+    if run.err and not run.suites:
+        return None, None, run.err
+    stat = run.suites.get(suite)
     if stat is None:
         return None, None, "输出中无此套件"
     return stat.ops, stat.spread_pct, ""
@@ -517,21 +581,84 @@ def measure_ab_suite(base_bin: str, cur_bin: str, suite: str, rounds: int
     return base_ops, cur_ops, base_spread, cur_spread, errors
 
 
-def measure_current(binary: str, rounds: int) -> tuple[list[dict | None], list[str]]:
-    """只测当前版本：rounds 轮（每轮一次独立进程，跑全部套件）。"""
+def measure_current(binary: str, rounds: int
+                    ) -> tuple[list[dict | None], list[str], list[str]]:
+    """只测当前版本：rounds 轮（每轮一次独立进程，跑全部套件）。
+
+    返回 (各轮套件表, 整轮作废的错误, 崩溃说明)。
+
+    ⚠ **部分测量**（进程崩溃、但已打印若干套件行）的轮次**照常计入** series
+      —— 已打印的行是**有效**的测量，应当参与判定；而"其后的套件缺席"必须被
+      上层变成**显式判定**（`crashes` 携带崩溃证据）。
+    """
     series: list[dict | None] = []
     errors: list[str] = []
+    crashes: list[str] = []
     for i in range(rounds):
-        suites, _raw, err = run_bench_once(binary)
-        if err:
-            errors.append("第 %d 轮：%s" % (i + 1, err))
+        run = run_bench_once(binary)
+        if run.crashed:
+            crashes.append("第 %d 轮：%s" % (i + 1, run.err))
+        if not run.suites:
+            # 一行都没产出 ⇒ 本轮没有任何测量 ⇒ 整轮作废（如实记为错误）
+            errors.append("第 %d 轮：%s" % (i + 1, run.err))
             series.append(None)
-        else:
-            series.append(suites)
-    return series, errors
+            continue
+        series.append(run.suites)
+    return series, errors, crashes
 
 
 # ── 判定 ───────────────────────────────────────────────────────────────────
+def judge_absent_suite(name: str, crash: str, ref_desc: str) -> Verdict:
+    """基线有、当前测量中**完全缺席**的套件 ⇒ **显式判定**（绝不静默丢弃）。
+
+    ⚠ 与"**作废**"严格区分（两者不是一回事，判定路径也不同）：
+      · **作废**（不变量断言失败）：套件**仍在输出里**，数据行是 ops/s=0
+        ⇒ 走既有"100% 回退 ⇒ 判红"路径（**不动**：实测它工作正常）；
+      · **缺席**：输出里**根本没有那一行** ⇒ 旧实现按"套件名集合求交"把它
+        **静默丢弃** ⇒ 引擎崩溃恰好落在门禁的盲区里 ⇒ 这里显式判定。
+
+    缺席的两种原因也必须可区分：
+      · **基准进程异常退出**（崩溃/被杀）⇒ 引擎坏了 ⇒ **判红**
+        （性能门禁不该对崩了的引擎报绿）；
+      · 基准进程**正常退出**、套件就是不在了（被重命名/删除）⇒ **显式 skip +
+        处置提示**（"基线需重录"）—— 否则该套件的回退永远不会被看见。
+    """
+    if crash:
+        return Verdict(
+            name, "REGRESSION",
+            reason="%s有此套件，但当前测量中**完全缺席**（%s）"
+                   "⇒ 引擎崩溃 ⇒ 性能门禁不对崩了的引擎报绿" % (ref_desc, crash),
+            detail="缺席 ≠ 作废：作废的套件**仍在输出里**（ops/s=0），走既有的"
+                   " 100% 回退判红路径；这里指输出里根本没有该行")
+    return Verdict(
+        name, "skip",
+        reason="%s有此套件，但当前测量中**完全缺席**（基准进程正常退出 ⇒ "
+               "该套件被重命名或删除）⇒ **基线需重录**"
+               "（否则该套件的回退永远不会被看见）" % ref_desc)
+
+
+def judge_crash(crash: str) -> Verdict:
+    """基准进程异常退出（崩溃）⇒ **判红**。
+
+    为什么判红：崩溃不是"测不了"，而是**引擎坏了**——最该被抓住的那类回归。
+    性能门禁对崩了的引擎报绿（"没看见回退"）＝把"测不了"当成"没退步"，
+    与本仓反复禁止的"漏跑完全静默"同源。
+    """
+    return Verdict("(基准进程)", "REGRESSION",
+                   reason="基准进程异常退出：%s ⇒ 引擎崩溃" % crash,
+                   detail="崩溃 ⇒ 测量不完整：崩点之后的套件**全部缺席**"
+                          "（缺席者逐条显式判定，不静默丢弃）")
+
+
+def summarize_crashes(crashes: list[str]) -> str:
+    """把各轮的崩溃说明汇总成一句（供判定理由引用）。"""
+    if not crashes:
+        return ""
+    uniq = sorted({c.split("：", 1)[-1] for c in crashes})
+    head = uniq[0] if len(uniq) == 1 else "；".join(uniq)
+    return "%s（共 %d 轮）" % (head, len(crashes))
+
+
 def judge_ab_suite(name: str, base_ops: list[float], cur_ops: list[float],
                    base_spread: list[float], cur_spread: list[float]
                    ) -> Verdict:
@@ -590,17 +717,24 @@ def judge_ab_suite(name: str, base_ops: list[float], cur_ops: list[float],
                    base=base_rep, cur=cur_rep, detail=detail)
 
 
-def judge_stored(name: str, series: list[dict | None], stored: dict[str, dict]
-                 ) -> Verdict:
+def judge_stored(name: str, series: list[dict | None], stored: dict[str, dict],
+                 crash: str = "") -> Verdict:
     """降级口径判定：与**库内基线**比（无基线版本可比时的唯一选择）。
 
     信任规则（**"全轮达标"**，比 rev1 严）：
       · 库内基线自身的离散度必须 ≤ MAX_SPREAD_PCT（录制时不干净 ⇒ 不可比）；
       · **每一轮**的内部离散度都必须 ≤ MAX_SPREAD_PCT（rev1 只看"这一轮"）；
       · 跨轮离散度 ≤ MAX_CROSS_SPREAD_PCT（机器状态漂移 ⇒ 不可信）。
+
+    ⚠ **rev3**：**基线有、当前测量中完全缺席**的套件必须**显式判定**。
+      旧实现只遍历"当前各轮出现过的套件名" ⇒ 缺席的套件**静默丢弃**（引擎崩溃
+      落在门禁盲区里）。
     """
     if name not in stored:
         return Verdict(name, "skip", "基线无此套件（新增，跳过本轮判定）")
+    if not any(s is not None and name in s for s in series):
+        # 基线有此套件、当前各轮却**完全没有**它 ⇒ 绝不静默丢弃
+        return judge_absent_suite(name, crash, "库内基线")
     base_meta = stored[name]
     base_ops = base_meta["ops"]
     if base_ops <= 0:
@@ -645,11 +779,13 @@ def record_baseline(binary: str, rounds: int) -> int:
     """
     series: list[dict] = []
     for _ in range(rounds):
-        suites, _raw, err = run_bench_once(binary)
-        if err:
-            print("[benchgate] 记录失败：%s" % err, file=sys.stderr)
+        run = run_bench_once(binary)
+        if run.err:
+            # ⚠ 崩溃（部分测量）同样**不许**录进基线：残缺的基线会把"缺席的套件"
+            # 变成永远看不见的洞。
+            print("[benchgate] 记录失败：%s" % run.err, file=sys.stderr)
             return 1
-        series.append(suites)
+        series.append(run.suites)
     names = sorted(series[0].keys())
     lines = ["# XGUI benchmark（rev2 记录：%d 轮稳健聚合，代表值 = 各轮中位数）" % rounds,
              "# suite\tsamples\top_per_sec\tmin_ns\tmedian_ns\tmax_ns\tspread_pct\ttrusted"]
@@ -723,6 +859,7 @@ def main() -> int:
     mode = "降级口径（与库内基线比）"
     ab_note = ""
     valid_rounds = 0
+    crash = ""            # 崩溃说明（非空 ⇒ 基准进程异常退出 ⇒ 引擎崩了）
 
     if args.no_ab:
         ab_note = "已显式禁用 A/B（--no-ab）"
@@ -730,13 +867,20 @@ def main() -> int:
         base_bin, note = ab_binary(args.ab_build)
         ab_note = note
         if base_bin:
-            base_suites, base_raw, base_err = run_bench_once(base_bin)
-            cur_suites, cur_raw, cur_err = run_bench_once(binary)
-            for err in (base_err, cur_err):
+            base_run = run_bench_once(base_bin)
+            cur_run = run_bench_once(binary)
+            base_suites, base_raw = base_run.suites, base_run.raw
+            cur_suites, cur_raw = cur_run.suites, cur_run.raw
+            for err in (base_run.err, cur_run.err):
                 if err:
                     print("[benchgate] ⚠ %s" % err, file=sys.stderr)
             if not base_suites or not cur_suites:
                 ab_note = "%s；A/B 测量失败 ⇒ 降级口径" % note
+            elif base_run.crashed:
+                # 基线版本侧进程异常退出 ⇒ 基线侧的套件集合**不完整**
+                # ⇒ "共有套件"会被低估 ⇒ A/B 不可信 ⇒ 降级口径。
+                ab_note = ("%s；基线版本侧进程异常退出 ⇒ A/B 不可信 ⇒ 降级口径"
+                           % note)
             elif parse_bench_header(base_raw) != parse_bench_header(cur_raw):
                 print("[benchgate] ⚠ A/B 失效：两侧采样口径不同"
                       "（基线 %s / 当前 %s）" % (parse_bench_header(base_raw),
@@ -770,19 +914,36 @@ def main() -> int:
                 for name in sorted(set(cur_suites) - set(base_suites)):
                     verdicts.append(Verdict(
                         name, "skip", "基线版本无此套件（该版本尚未实现），新增套件不参与判定"))
+                # ⚠ **rev3**：**基线版本有、当前完全缺席**的套件 ⇒ 绝不静默丢弃
+                #   （旧实现只判"共有套件"⇒ 缺席的套件无判定、无告警）。
+                crash = cur_run.err if cur_run.crashed else ""
+                absent = sorted(set(base_suites) - set(cur_suites))
+                for name in absent:
+                    verdicts.append(judge_absent_suite(name, crash, "基线版本"))
+                if crash and not absent:
+                    verdicts.append(judge_crash(crash))
         else:
             ab_note = note
 
     if not verdicts:
         mode = "降级口径（与库内基线比）"
-        series, errors = measure_current(binary, rounds)
+        series, errors, crashes = measure_current(binary, rounds)
         for err in errors:
             print("[benchgate] ⚠ %s" % err, file=sys.stderr)
         valid_rounds = sum(1 for s in series if s is not None)
-        for name in sorted({n for s in series if s for n in s}):
-            verdicts.append(judge_stored(name, series, stored))
+        crash = summarize_crashes(crashes)
+        if crash:
+            print("[benchgate] ⚠ 基准进程异常退出：%s" % crash, file=sys.stderr)
+        current_names = {n for s in series if s for n in s}
+        # ⚠ **rev3**：基线里的套件在当前轮**完全缺席**时，必须**显式判定**
+        #   （旧实现只遍历"当前出现过的套件名"⇒ 缺席者静默丢弃）。
+        for name in sorted(current_names | set(stored)):
+            verdicts.append(judge_stored(name, series, stored, crash))
+        absent = sorted(set(stored) - current_names)
+        if crash and not absent:
+            verdicts.append(judge_crash(crash))
 
-    if valid_rounds == 0:
+    if valid_rounds == 0 and not crash:
         # 一轮都没测成 ⇒ **如实登记自己跑不了**，绝不报"OK"（那是假绿）
         print("[benchgate] SKIPPED: 基准程序一轮都没跑成（无法判定）", file=sys.stderr)
         print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
@@ -798,10 +959,17 @@ def main() -> int:
         if v.status == "skip":
             skipped.append("%s: %s" % (v.name, v.reason))
             continue
-        assert v.base is not None and v.cur is not None and v.delta is not None
         flag = "REGRESSION" if v.status == "REGRESSION" else "ok"
-        print("  %s: %.0f → %.0f ops/s  (%+.1f%%)  %s"
-              % (v.name, v.base, v.cur, v.delta, flag))
+        if v.base is not None and v.cur is not None and v.delta is not None:
+            print("  %s: %.0f → %.0f ops/s  (%+.1f%%)  %s"
+                  % (v.name, v.base, v.cur, v.delta, flag))
+        else:
+            # **无有效测量**（套件缺席 / 测量作废）⇒ 给不出比值，只能说"没测成"。
+            # ⚠ 这里原是一条 `assert`（要求必有 base/cur/delta）——rev3 起
+            #   "缺席 / 崩溃"是**合法**的红色判定，故改为显式分支。
+            print("  %s: %s（无有效测量）" % (v.name, flag))
+        if v.reason:
+            print("      %s" % v.reason)
         if v.detail:
             print("      %s" % v.detail)
         if v.name in stored and mode.startswith("同会话"):
@@ -809,8 +977,11 @@ def main() -> int:
                   "不参与本次判定）"
                   % (stored[v.name]["ops"], (baseline_revision() or "?")[:12]))
         if v.status == "REGRESSION":
-            regressions.append("%s: 回退 %.1f%% (> %.0f%%)"
-                               % (v.name, abs(v.delta), REGRESSION_LIMIT * 100))
+            if v.delta is not None:
+                regressions.append("%s: 回退 %.1f%% (> %.0f%%)"
+                                   % (v.name, abs(v.delta), REGRESSION_LIMIT * 100))
+            else:
+                regressions.append("%s: %s" % (v.name, v.reason))
 
     for v in verdicts:
         if v.status != "skip":
@@ -820,8 +991,8 @@ def main() -> int:
             print("      %s" % v.detail)
 
     if regressions:
-        print("[benchgate] FAIL: %d 个套件性能回退超阈" % len(regressions),
-              file=sys.stderr)
+        print("[benchgate] FAIL: %d 个套件未通过（回退超阈 / 测量作废 / 测量缺失）"
+              % len(regressions), file=sys.stderr)
         for r in regressions:
             print("  %s" % r, file=sys.stderr)
         return 1
