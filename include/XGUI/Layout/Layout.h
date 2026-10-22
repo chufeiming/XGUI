@@ -25,7 +25,7 @@
  *      **不静默截断**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、draw/rect（仅允许向下依赖）
- *  导出:   XgMeasureMode、XgMeasureResult、XgLayoutStats、XgLayout_*、
+ *  导出:   XgMeasureMode、XgMeasureResult、XgLayoutStats、XgLayoutTrace、XgLayout_*、
  *          XG_LAYOUT_DEPTH_MAX
  *  不变量: 同一控件的 Measure 缓存键含度量版本号，版本号递增即缓存失效；
  *          XgLayout_Invalidate 只影响该控件到根的路径，不影响兄弟子树
@@ -41,6 +41,9 @@
  *                       （SetItem / Attach），不在约束图里 ⇒ 按该措辞实现会让
  *                       AskGeometry 对 Flex/Grid 永远返回 XG_NOT_FOUND。
  *                       （**零 ABI 改动**的注释订正同样要留版本记录）
+ *      2026-10-22  rev4  追加 XgLayoutTrace 与 XgLayout_AskTrace（**单次求解**的
+ *                       传播轨迹读回口；XgLayoutStats 只是**跨求解的累计量**，回答不了
+ *                       "这一次求解传播了几步"⇒ 08 篇 §3.4 的可解释性缺一个读回口）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUT_H
 #define XGUI_LAYOUT_LAYOUT_H
@@ -80,6 +83,20 @@ typedef struct XgLayoutStats {
     int64_t invalidatedCount;///< 累计失效标记次数
     int64_t unsatisfiedCount;///< 求解后仍未满足的软约束数
 } XgLayoutStats;
+
+/**
+ * 单次求解的传播轨迹统计（可解释性；08 篇 §3.4）。[STABLE]
+ *
+ * @note **语义严格对应实现**：求解器是"拓扑排序 + 传播 + 自由度填充"（08 篇 §3.4），
+ *   传播分**两段**（硬约束传播 / 软约束传播），**各是一趟**（实现里**没有**多轮迭代）
+ *   ⇒ 判据里的"迭代次数"对应 `variableCount`（参与求解的变量数），
+ *   "传播步数"对应 `propagationSteps`（传播中被确定的变量数）。
+ */
+typedef struct XgLayoutTrace {
+    int32_t variableCount;     ///< 参与本次求解的变量数（拓扑序节点数 × 2 轴）
+    int32_t propagationSteps;  ///< 传播中被确定的变量数（硬+软两段合计）
+    int32_t droppedSoftCount;  ///< 被放弃的软约束数（= 未满足数）
+} XgLayoutTrace;
 
 /**
  * @brief 测量控件在给定可用空间下的期望尺寸。[STABLE]
@@ -161,6 +178,19 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
  * @see XgLayoutStats
  */
 XgStatus XgLayout_AskStats(XgLayout layout, XgLayoutStats* out);
+
+/**
+ * @brief 取**最近一次求解**的传播轨迹统计。[STABLE]
+ * @param[in]  layout 布局对象句柄。
+ * @param[out] out    轨迹统计（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   out 为空，或 layout 无效。
+ * @retval XG_STALE_HANDLE 布局对象悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note 从未求解过时**返回全 0**（不是错误）；每次 `XgLayout_Solve()` 开始时**清零重计**。
+ * @see XgLayout_Solve()
+ */
+XgStatus XgLayout_AskTrace(XgLayout layout, XgLayoutTrace* out);
 
 /**
  * @brief 导出布局树与约束图的可读转储（调试用）。[STABLE]

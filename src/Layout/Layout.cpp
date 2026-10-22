@@ -27,13 +27,15 @@
  *          layout/internal/geometry、layout/internal/layoutstore、
  *          layout/internal/solver（仅允许向下或同层依赖）
  *  导出:   XgLayout_Measure、XgLayout_Arrange、XgLayout_Invalidate、XgLayout_Solve、
- *          XgLayout_AskStats、XgLayout_Dump、XgLayout_AskGeometry
+ *          XgLayout_AskStats、XgLayout_AskTrace、XgLayout_Dump、XgLayout_AskGeometry
  *  不变量: 度量缓存条目数有界；失效只影响该控件到根的路径，不影响兄弟子树；
  *          失败路径不写出半成品几何
  *  线程:   thread-affine（布局对象绑定创建线程，跨线程访问 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-22  rev2  追加 XgLayout_AskTrace：读回**最近一次求解**的传播轨迹
+ *                       （变量数 / 传播步数 / 被放弃的软约束数）；每次 Solve 清零重计
  *============================================================================*/
 #include "Layout/Internal/Geometry.h"
 #include "Layout/Internal/LayoutStore.h"
@@ -304,6 +306,9 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         if (st != XG_OK) {
             return st;
         }
+        /* 传播轨迹是**单次**快照：每次求解开始即清零重计（契约见 Layout.h 的
+         * XgLayout_AskTrace）——它是"这一次求解"的量，**不是**跨求解的累计量。 */
+        obj->trace = XgLayoutTrace{};
         WidgetNode* node = nullptr;
         st = lookupWidgetLocked(reg, container, false, &node);
         if (st != XG_OK) {
@@ -314,6 +319,11 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         xgui::layout::layoutChildren(reg, *node, node->bounds, kids, kidRects);
         xgui::layout::SolveResult solved;
         st = xgui::layout::solveAndPlace(*node, node->bounds, kids, kidRects, solved);
+        /* 轨迹快照：求解器跑过就有计数。⚠ 失败路径（成环 / 互斥）上这是**已处理到
+         * 的程度**（变量数已计入图、传播步数为中断前的步数），不是"成功求解"的量。 */
+        obj->trace.variableCount = solved.variableCount;
+        obj->trace.propagationSteps = solved.propagationSteps;
+        obj->trace.droppedSoftCount = solved.unsatisfied;
         if (st != XG_OK) {
             if (outUnsatisfied != nullptr) {
                 *outUnsatisfied = 0;
@@ -380,6 +390,22 @@ XgStatus XgLayout_AskStats(XgLayout layout, XgLayoutStats* out) {
             return st;
         }
         *out = obj->stats;
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_AskTrace(XgLayout layout, XgLayoutTrace* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, out](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        /* 纯读回：最近一次求解的**单次**快照（从未求解过时全 0）。 */
+        *out = obj->trace;
         return XG_OK;
     });
 }

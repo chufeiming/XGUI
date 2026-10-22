@@ -21,8 +21,11 @@
  *      路权）。
  *
  *      **判据三态**（PASS / FAIL / UNVERIFIED）：引擎缺该判据所需能力时如实登记，
- *      不用"跑通了"冒充通过（例如：求解器**没有**暴露迭代次数 ⇒ 迭代轨迹判据
- *      只能是 UNVERIFIED）。
+ *      不用"跑通了"冒充通过。⚠ 但**能力已具备**的判据必须**实测求值**——缺能力
+ *      判 UNVERIFIED；能力在而结果不满足（导出不可用、计数为 0）判 **FAIL**（红）；
+ *      两者都**不得**判 PASS。迭代轨迹判据（ITERATION_TRACE）已是实测项：真调
+ *      `XgLayout_AskTrace`，用**变量数**与**传播步数**说话（实现是一趟传播、
+ *      没有多轮迭代 ⇒ "迭代次数"对应变量数）。
  *------------------------------------------------------------------------------
  *  依赖:   XGUI/Layout/Constraint.h、XGUI/Layout/Layout.h、XGUI/Layout/LayoutMgr.h、
  *          XGUI/Layout/Flex.h、XGUI/Widget/Widget.h（公共头；不新增公共 API）
@@ -32,6 +35,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（B2 批次：约束图调试器落地）
+ *      2026-10-22  rev2  ITERATION_TRACE 由硬编码 UNVERIFIED 改为**实测求值**
+ *                       （真调 XgLayout_AskTrace；导出不可用 / 计数为 0 ⇒ 判 FAIL
+ *                       并点名该导出，既不判 PASS 也不留 UNVERIFIED）；自检负例 3
+ *                       换锚为"轨迹判据口径"（导出不可用 / 计数为 0 ⇒ 不得判 PASS），
+ *                       仍是一条**能红**的负例
  *============================================================================*/
 #include <cstdio>
 #include <cstring>
@@ -569,11 +577,63 @@ void CheckCycleDiagnostic(Report* rep) {
     DestroyFixture(&fx);
 }
 
+/// 轨迹判据的**纯判定口径**（负例直接打它 ⇒ 负例非空转）。
+///
+/// @param[in] st    `XgLayout_AskTrace` 的返回码。
+/// @param[in] trace 轨迹内容（st 非 XG_OK 时无意义）。
+/// @return 判据结论。
+/// @note **导出不可用（st != XG_OK）或计数为 0 ⇒ 判 FAIL**，绝不判 PASS：
+///   "跑了一圈但没拿到轨迹"不是通过，是**没测到**。
+Verdict JudgeTrace(XgStatus st, const XgLayoutTrace& trace) {
+    if (st != XG_OK) {
+        return Verdict::Fail;
+    }
+    if (trace.variableCount <= 0 || trace.propagationSteps <= 0) {
+        return Verdict::Fail;
+    }
+    return Verdict::Pass;
+}
+
 /// 判据：求解器必须暴露迭代轨迹（08 篇 §3.4 的可解释性）。
+///
+/// **口径**：判据里的"迭代次数"对应 `variableCount`（参与求解的变量数）、"传播步数"
+/// 对应 `propagationSteps`（传播中被确定的变量数）——**实现是一趟传播、没有多轮
+/// 迭代**（公共头 XgLayoutTrace 的 @note 与 08 篇 §3.4 一致）。
+///
+/// **实测**：真调 `XgLayout_AskTrace`；导出**存在但不可用**（返回非 XG_OK）或**计数
+/// 为 0** ⇒ 判 **FAIL** 并**点名具体缺失的导出**（既不判 PASS，也不留 UNVERIFIED）。
+/// 导出**整个缺失** ⇒ 本台直接引用该符号 ⇒ **链接失败** ⇒ 巡检跑不起来（红）。
 void CheckIterationTrace(Report* rep) {
-    rep->Add("ITERATION_TRACE", "求解器暴露迭代轨迹（迭代次数 / 传播步数）", Verdict::Unverified,
-             "公共面只有 XgLayoutStats（solveCount / unsatisfiedCount / measureCount 等累计量）"
-             "，**没有**逐步迭代轨迹 ⇒ 本台改用「求解耗时 + 未满足数 + 转储」作为轨迹代理");
+    const char* kDesc = "求解器暴露迭代轨迹（迭代次数 / 传播步数）";
+    Fixture fx;
+    if (BuildFixture(2, &fx) != XG_OK) {
+        rep->Add("ITERATION_TRACE", kDesc, Verdict::Fail, "夹具构造失败");
+        return;
+    }
+    (void)InstallConstraints(kCases[0], &fx);  /* LINEAR：一条硬约束链 */
+    SolveOutcome outcome;
+    (void)SolveAndCollect(&fx, &outcome);
+
+    XgLayoutTrace trace;
+    std::memset(&trace, 0, sizeof(trace));
+    const XgStatus st = XgLayout_AskTrace(fx.layout, &trace);
+    const Verdict verdict = JudgeTrace(st, trace);
+    std::string detail;
+    if (st != XG_OK) {
+        detail = "公共面缺少可用的「单次求解传播轨迹」导出 **XgLayout_AskTrace**"
+                 "（调用返回 " + std::string(XgStatus_Text(st)) + "）⇒ 轨迹不可读";
+    } else if (verdict != Verdict::Pass) {
+        detail = "**XgLayout_AskTrace** 返回的轨迹为空（variableCount=" +
+                 std::to_string(trace.variableCount) + "，propagationSteps=" +
+                 std::to_string(trace.propagationSteps) + "）⇒ 导出在而不可用";
+    } else {
+        detail = "XgLayout_AskTrace 实测：变量数 " + std::to_string(trace.variableCount) +
+                 "，传播步数 " + std::to_string(trace.propagationSteps) +
+                 "，被放弃的软约束 " + std::to_string(trace.droppedSoftCount) +
+                 "（实现是一趟传播、无多轮迭代 ⇒ 迭代次数对应变量数）";
+    }
+    rep->Add("ITERATION_TRACE", kDesc, verdict, detail);
+    DestroyFixture(&fx);
 }
 
 /* ── 深度基准（深度 1000 / 10000 的求解时间） ─────────────────────────────── */
@@ -719,7 +779,8 @@ int RunSelfTest() {
     CheckDeepSolveTiming(&rep);
 
     const char* const kGoodIds[] = {"LINEAR", "SOFT_CONFLICT", "CYCLE", "INFEASIBLE",
-                                    "CONSTRAINT_ROUNDTRIP", "SNAPSHOT_DETERMINISM"};
+                                    "CONSTRAINT_ROUNDTRIP", "SNAPSHOT_DETERMINISM",
+                                    "ITERATION_TRACE"};
     for (const char* id : kGoodIds) {
         ++checks;
         const Verdict v = FindVerdict(rep, id);
@@ -752,11 +813,24 @@ int RunSelfTest() {
         std::fprintf(stderr, "[layoutlab][selftest] 负例2（未满足数不符）未被查出\n");
     }
 
-    /* 负例 3：迭代轨迹判据必须登记为 UNVERIFIED（不得被误判成 PASS） */
+    /* 负例 3：轨迹判据的判定口径——导出**不可用**（st != XG_OK）或计数**为 0**
+     * 时**不得判 PASS**。
+     * ⚠ 这条负例直接打判定函数（JudgeTrace）⇒ **不是空转断言**：把口径改成
+     *   "无条件 PASS"或"不可用也放行"，本条立刻失败。 */
     ++checks;
-    if (FindVerdict(rep, "ITERATION_TRACE") != Verdict::Unverified) {
+    XgLayoutTrace zeroTrace;
+    std::memset(&zeroTrace, 0, sizeof(zeroTrace));
+    XgLayoutTrace liveTrace;
+    std::memset(&liveTrace, 0, sizeof(liveTrace));
+    liveTrace.variableCount = 6;
+    liveTrace.propagationSteps = 2;
+    if (JudgeTrace(XG_UNSUPPORTED, zeroTrace) != Verdict::Fail
+        || JudgeTrace(XG_OK, zeroTrace) != Verdict::Fail
+        || JudgeTrace(XG_OK, liveTrace) != Verdict::Pass) {
         ++failures;
-        std::fprintf(stderr, "[layoutlab][selftest] 负例3（迭代轨迹）未被登记为 UNVERIFIED\n");
+        std::fprintf(stderr,
+                     "[layoutlab][selftest] 负例3（轨迹判据口径）判定不对："
+                     "导出不可用 / 计数为 0 时必须判 FAIL\n");
     }
 
     std::fprintf(stdout, "[layoutlab][selftest] checks=%d failures=%d\n", checks, failures);

@@ -32,6 +32,14 @@
  *
  *      **管理器的几何是"约束图的预设"**：Flex / Grid / Stack 的摆放先算出来，
  *      再由**显式约束的求解结果覆盖位置**（显式声明优先于预设）。
+ *
+ *      **传播轨迹的计数点**（08 篇 §3.4 的可解释性 ⇒ 公共头 XgLayout_AskTrace）：
+ *        · `variableCount`     ← `varCount`（节点数 × 2 轴），即"参与求解的变量数"；
+ *        · `propagationSteps`  ← **传播中新确定**的变量数：硬约束段 + 软约束段两处
+ *          `target.determined = true` 各计一次（**自由度填充不算**——它不是传播）；
+ *        · 被放弃的软约束数   ← `out.unsatisfied`（`dropped` 标记的边数）。
+ *      ⚠ **实现是一趟传播、没有多轮迭代**（拓扑序上一趟，分两段）⇒ 不得凭空造
+ *      "迭代轮次"字段。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、draw/rect、layout/constraint、layout/flex、
  *          layout/grid、layout/layout、layout/layoutmgr、layout/stack、
@@ -43,6 +51,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-22  rev2  求解器产出传播轨迹计数（variableCount / propagationSteps），
+ *                       供公共头 XgLayout_AskTrace 读回（单次求解的可解释性）
  *============================================================================*/
 #include "Layout/Internal/ConstraintStore.h"
 #include "Layout/Internal/Geometry.h"
@@ -129,6 +139,8 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
     out.status = XG_OK;
     out.unsatisfied = 0;
     out.cycleCount = 0;
+    out.variableCount = 0;
+    out.propagationSteps = 0;
     out.widgets.clear();
     out.posH.clear();
     out.posV.clear();
@@ -144,6 +156,9 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
     }
 
     const size_t varCount = nodes.size() * 2u;
+    /* 传播轨迹的"变量数"＝**节点数 × 2 轴**（变量下标见 varIndexOf）：这才是
+     * "参与本次求解的变量数"——不是控件数、也不是约束数。 */
+    out.variableCount = static_cast<int32_t>(varCount);
     std::vector<SolveVar> vars(varCount);
     std::vector<SolveEdge> edges;
 
@@ -267,6 +282,7 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
                 target.pos = value;
                 target.determined = true;
                 target.hard = true;
+                out.propagationSteps += 1;  /* 传播中**新确定**了一个变量 */
             } else if (fabsf(target.pos - value) > kEps) {
                 /* 两个硬约束对同一位置给出不同的值 ⇒ 互斥。 */
                 out.status = XG_LAYOUT_INFEASIBLE;
@@ -310,6 +326,7 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
                 target.pos = value;
                 target.determined = true;
                 target.hard = false;
+                out.propagationSteps += 1;  /* 软约束段**新确定**了一个变量 */
             } else if (fabsf(target.pos - value) > kEps) {
                 /* 与已确定值（硬值或更强的软值）冲突 ⇒ 放弃本条软约束。 */
                 e.dropped = true;
@@ -1145,6 +1162,8 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
     solved.status = XG_OK;
     solved.unsatisfied = 0;
     solved.cycleCount = 0;
+    solved.variableCount = 0;
+    solved.propagationSteps = 0;
     if (node.constraints.empty() || kids.empty()) {
         return XG_OK;
     }

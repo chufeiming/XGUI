@@ -38,6 +38,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-22  rev2  布局对象追加 trace 字段（最近一次求解的传播轨迹快照；
+ *                       公共头 XgLayout_AskTrace 的读回源）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_LAYOUTSTORE_H
 #define XGUI_LAYOUT_INTERNAL_LAYOUTSTORE_H
@@ -131,6 +133,8 @@ struct LayoutObject {
     /* 度量缓存与统计 */
     std::vector<MeasureCacheEntry> measureCache;
     XgLayoutStats stats = {};
+    /* 最近一次求解的传播轨迹（**单次**快照，每次 Solve 开始时清零重计）。 */
+    XgLayoutTrace trace = {};
 };
 
 /// 控件在 L6 侧的节点状态（按句柄索引；L6 看不到 L7 的控件对象表）。

@@ -26,6 +26,11 @@
  *
  *      **自由度填充**：既无硬约束又无软约束的位置变量按容器锚点顺序铺开——
  *      这是"没有约束就没有位置"时的确定性兜底，不是猜测。
+ *
+ *      **传播轨迹是可导出的**（08 篇 §3.4 的可解释性）：求解结果带两个计数——
+ *      `variableCount`（参与求解的变量数 = 节点数 × 2 轴）与 `propagationSteps`
+ *      （**传播中被确定**的变量数，硬软两段合计）。⚠ **实现是一趟传播、没有多轮
+ *      迭代** ⇒ "迭代次数"只能对应前者，"传播步数"对应后者（不得凭空造字段）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、layout/constraint（仅允许向下或同层依赖）
  *  导出:   无（内部契约；实现见 src/Layout/Engine.cpp）
@@ -35,6 +40,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-22  rev2  求解结果追加 variableCount / propagationSteps 两个传播轨迹
+ *                       计数（单次求解的可解释性读回口，见公共头 XgLayout_AskTrace）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_SOLVER_H
 #define XGUI_LAYOUT_INTERNAL_SOLVER_H
@@ -69,6 +76,8 @@ struct SolveResult {
     XgStatus status = XG_OK;           ///< XG_OK / XG_LAYOUT_CYCLE / XG_LAYOUT_INFEASIBLE
     int32_t  unsatisfied = 0;          ///< 未满足（被放弃）的软约束数
     int32_t  cycleCount = 0;           ///< 环上的变量数（诊断用）
+    int32_t  variableCount = 0;        ///< 参与求解的变量数（节点数 × 2 轴）
+    int32_t  propagationSteps = 0;     ///< 传播中被确定的变量数（硬+软两段合计）
     std::vector<XgHandle> widgets;     ///< 被求解的控件（与输入同序）
     std::vector<float> posH;           ///< 各控件的横向起点
     std::vector<float> posV;           ///< 各控件的纵向起点

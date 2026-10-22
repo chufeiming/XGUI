@@ -1043,6 +1043,7 @@ XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_PREFERRED	0
 XGUI/Layout/Layout.h	FUNC	XgLayout_Arrange	XgLayout layout, XgHandle widget, const XgRectF* rect
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskGeometry	XgLayout layout, XgHandle child, XgRectF* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskStats	XgLayout layout, XgLayoutStats* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskTrace	XgLayout layout, XgLayoutTrace* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_Dump	XgLayout layout, XgHandle container, char* buf, int32_t cap, int32_t* outBytes
 XGUI/Layout/Layout.h	FUNC	XgLayout_Invalidate	XgLayout layout, XgHandle widget
 XGUI/Layout/Layout.h	FUNC	XgLayout_Measure	XgLayout layout, XgHandle widget, float availWidth, float availHeight, XgMeasureMode mode, XgMeasureResult* out
@@ -1054,6 +1055,9 @@ XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	int64_t	invalidatedCount
 XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	int64_t	measureCount
 XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	int64_t	solveCount
 XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	int64_t	unsatisfiedCount
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	int32_t	droppedSoftCount
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	int32_t	propagationSteps
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	int32_t	variableCount
 XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	float	baseline
 XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	float	height
 XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	float	width

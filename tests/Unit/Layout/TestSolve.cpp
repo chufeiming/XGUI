@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestSolve.cpp
  *  模块:   tests（单元测试） / layout（度量 / 布置 / 失效 / 求解 / 统计 / 转储）
- *  职责:   XgLayout_* 六个导出的单元测试（含限额、成环与互斥路径）
+ *  职责:   XgLayout_* 七个导出的单元测试（含限额、成环、互斥与传播轨迹路径）
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -18,6 +18,11 @@
  *
  *      **度量缓存可观测**：同一 (控件, 可用宽高, 模式) 连续度量两次 ⇒ 第二次是
  *      缓存命中（cacheHitCount 递增）；失效后版本号变化 ⇒ 缓存失效并重测。
+ *
+ *      **传播轨迹三项计数各有各的计数点**（XgLayout_AskTrace）：变量数 = 求解节点
+ *      数 × 2 轴；传播步数 = 传播中**新确定**的变量数（自由度填充**不算**）；
+ *      被放弃的软约束数 = 求解器的未满足数。用例把三项分别钉死，并覆盖
+ *      "再次求解清零重计"（步数变小而非累加）与"从未求解全 0"两条口径。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（公共头）、tests/framework
  *  导出:   无（测试用例注册）
@@ -26,6 +31,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-22  rev2  追加 XgLayout_AskTrace 的单元测试（传播轨迹三项计数；
+ *                       含"再次求解清零重计"与"从未求解全 0"两条口径）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -384,4 +391,182 @@ XG_TEST(Layout, DepthLimitOnDeepTree) {
     CHECK_EQ(XgLayout_Measure(layout, deepRoot, 100.0f, 100.0f, XG_MEASURE_PREFERRED,
                                &result),
              XG_LAYOUT_DEPTH_LIMIT);
+}
+
+/* ── 传播轨迹（XgLayout_AskTrace） ───────────────────────────────────────── */
+
+/// 取布局器的传播轨迹快照（读回失败时保持哨兵值 -1 ⇒ 失败可见）。
+XgLayoutTrace traceOf(XgLayout layout) {
+    XgLayoutTrace trace = {-1, -1, -1};
+    XgLayout_AskTrace(layout, &trace);
+    return trace;
+}
+
+/// 轨迹用例的夹具：容器 + 两个 Flex 子项 + 两条硬约束。
+///
+/// 约束图：first 贴容器左边（硬）、second 跟在 first 之后（硬）。
+/// ⇒ 求解节点 = 容器锚点 + 2 个子项 = 3 ⇒ 变量数 = 3 × 2 轴 = **6**；
+/// ⇒ 传播：锚点 → first（1 步）、first → second（1 步）= **2 步**
+///   （垂直轴的变量与**自由度填充**都**不算**传播——它们不是"传播中确定的"）。
+struct TraceFixture {
+    XgHandle container = XG_HANDLE_NULL;
+    XgHandle first = XG_HANDLE_NULL;
+    XgHandle second = XG_HANDLE_NULL;
+    XgLayout layout = XG_HANDLE_NULL;
+    XgConstraint sibling = {};  ///< second → first 的约束（供"删边再解"用例复用）
+};
+
+/// 造轨迹夹具。
+///
+/// @param[out] fx 夹具。
+/// @return true 表示构造成功。
+bool buildTraceFixture(TraceFixture* fx) {
+    fx->container = fakeWidget();
+    fx->first = fakeWidget();
+    fx->second = fakeWidget();
+    XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &fx->layout);
+    XgLayoutMgr_SetLayout(fx->container, fx->layout);
+    XgFlexItem a = {0.0f, 0.0f, 40.0f, 0, XG_FLEX_ALIGN_AUTO};
+    XgFlexItem b = {0.0f, 0.0f, 40.0f, 1, XG_FLEX_ALIGN_AUTO};
+    if (XgFlex_SetItem(fx->layout, fx->first, &a) != XG_OK) {
+        return false;
+    }
+    if (XgFlex_SetItem(fx->layout, fx->second, &b) != XG_OK) {
+        return false;
+    }
+    XgConstraint c = parentConstraint(fx->first, XG_AXIS_H, XG_EDGE_START,
+                                      XG_CONSTRAINT_EQUAL, 0.0f, 1.0f,
+                                      XG_CONSTRAINT_FLAG_SOLVE);
+    if (XgConstraint_Add(fx->container, &c) != XG_OK) {
+        return false;
+    }
+    fx->sibling = siblingConstraint(fx->second, fx->first, XG_AXIS_H, XG_EDGE_START,
+                                    XG_EDGE_END, XG_CONSTRAINT_ADD, 0.0f, 1.0f,
+                                    XG_CONSTRAINT_FLAG_SOLVE);
+    return XgConstraint_Add(fx->container, &fx->sibling) == XG_OK;
+}
+
+XG_TEST(Layout, SolveTraceCountsKnownGraph) {
+    TraceFixture fx;
+    CHECK(buildTraceFixture(&fx));
+
+    int32_t unsatisfied = -1;
+    CHECK_EQ(XgLayout_Solve(fx.layout, fx.container, &unsatisfied), XG_OK);
+    CHECK_EQ(unsatisfied, 0);
+
+    const XgLayoutTrace trace = traceOf(fx.layout);
+    /* 变量数 = 求解节点数（容器锚点 + 2 个子项 = 3）× 2 轴 = 6 */
+    CHECK_EQ(trace.variableCount, 6);
+    /* 传播步数 = 传播中**新确定**的变量数（锚点 → first → second）= 2 */
+    CHECK_EQ(trace.propagationSteps, 2);
+    /* 没有软约束被放弃 */
+    CHECK_EQ(trace.droppedSoftCount, 0);
+}
+
+XG_TEST(Layout, SolveTraceClearedAndRecountedOnSecondSolve) {
+    TraceFixture fx;
+    CHECK(buildTraceFixture(&fx));
+
+    int32_t unsatisfied = -1;
+    CHECK_EQ(XgLayout_Solve(fx.layout, fx.container, &unsatisfied), XG_OK);
+    const XgLayoutTrace first = traceOf(fx.layout);
+    CHECK_EQ(first.variableCount, 6);
+    CHECK_EQ(first.propagationSteps, 2);
+
+    /* 删掉一条硬约束再解一次：步数应当**变小**（1 步）而不是**累加**（3 步）
+     * ⇒ 证明轨迹是"单次快照、每次 Solve 清零重计"，而不是跨求解的累计量。 */
+    CHECK_EQ(XgConstraint_Remove(fx.container, &fx.sibling), XG_OK);
+    CHECK_EQ(XgLayout_Solve(fx.layout, fx.container, &unsatisfied), XG_OK);
+    const XgLayoutTrace second = traceOf(fx.layout);
+    CHECK_EQ(second.variableCount, 6);     /* 节点数不变（子项仍在管理器里） */
+    CHECK_EQ(second.propagationSteps, 1);  /* 只剩"锚点 → first"一步 */
+    CHECK_EQ(second.droppedSoftCount, 0);
+}
+
+XG_TEST(Layout, AskTraceBeforeAnySolveIsZero) {
+    const XgHandle container = fakeWidget();
+    const XgLayout layout = makeFlex(container);
+
+    /* 从未求解过 ⇒ 全 0（**不是错误**）。 */
+    XgLayoutTrace trace = {-1, -1, -1};
+    CHECK_EQ(XgLayout_AskTrace(layout, &trace), XG_OK);
+    CHECK_EQ(trace.variableCount, 0);
+    CHECK_EQ(trace.propagationSteps, 0);
+    CHECK_EQ(trace.droppedSoftCount, 0);
+
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgLayout_AskTrace(layout, nullptr), XG_BAD_PARAM);
+    /* 负例：布局句柄非法（不是本层分区）⇒ XG_BAD_PARAM。 */
+    CHECK_EQ(XgLayout_AskTrace(fakeWidget(), &trace), XG_BAD_PARAM);
+}
+
+XG_TEST(Layout, SolveTraceCountsDroppedSoftConstraints) {
+    const XgHandle container = fakeWidget();
+    const XgHandle first = fakeWidget();
+    const XgLayout layout = makeFlex(container);
+
+    XgFlexItem item = {0.0f, 0.0f, 40.0f, 0, XG_FLEX_ALIGN_AUTO};
+    CHECK_EQ(XgFlex_SetItem(layout, first, &item), XG_OK);
+
+    /* 一条硬约束（first 距左边 0）+ 两条软约束（分别要求 100 / 200）：
+     *   · 硬约束先确定 first 的位置（0）；
+     *   · 两条软约束争同一个变量 ⇒ 预选淘汰弱的（0.3）；
+     *   · 强的（0.8）与硬值冲突 ⇒ 被放弃。
+     * ⇒ 被放弃的软约束 = 2。 */
+    XgConstraint hard = parentConstraint(first, XG_AXIS_H, XG_EDGE_START,
+                                         XG_CONSTRAINT_ADD, 0.0f, 1.0f,
+                                         XG_CONSTRAINT_FLAG_SOLVE);
+    CHECK_EQ(XgConstraint_Add(container, &hard), XG_OK);
+    XgConstraint weak = parentConstraint(first, XG_AXIS_H, XG_EDGE_START,
+                                         XG_CONSTRAINT_ADD, 100.0f, 0.3f,
+                                         XG_CONSTRAINT_FLAG_SOLVE
+                                             | XG_CONSTRAINT_FLAG_BREAKABLE);
+    CHECK_EQ(XgConstraint_Add(container, &weak), XG_OK);
+    XgConstraint strong = parentConstraint(first, XG_AXIS_H, XG_EDGE_START,
+                                           XG_CONSTRAINT_ADD, 200.0f, 0.8f,
+                                           XG_CONSTRAINT_FLAG_SOLVE
+                                               | XG_CONSTRAINT_FLAG_BREAKABLE);
+    CHECK_EQ(XgConstraint_Add(container, &strong), XG_OK);
+
+    int32_t unsatisfied = -1;
+    CHECK_EQ(XgLayout_Solve(layout, container, &unsatisfied), XG_OK);
+    CHECK_EQ(unsatisfied, 2);
+
+    const XgLayoutTrace trace = traceOf(layout);
+    /* 求解节点 = 容器锚点 + 1 个子项 = 2 ⇒ 变量数 = 2 × 2 轴 = 4 */
+    CHECK_EQ(trace.variableCount, 4);
+    /* 只有硬约束传播确定了 1 个变量（软约束没能确定任何一个） */
+    CHECK_EQ(trace.propagationSteps, 1);
+    CHECK_EQ(trace.droppedSoftCount, 2);
+}
+
+XG_TEST(Layout, SolveTraceAfterCycleFailure) {
+    const XgHandle container = fakeWidget();
+    const XgHandle first = fakeWidget();
+    const XgHandle second = fakeWidget();
+    const XgLayout layout = makeFlex(container);
+
+    XgConstraint c = parentConstraint(first, XG_AXIS_H, XG_EDGE_START,
+                                      XG_CONSTRAINT_EQUAL, 0.0f, 1.0f,
+                                      XG_CONSTRAINT_FLAG_SOLVE);
+    CHECK_EQ(XgConstraint_Add(container, &c), XG_OK);
+    c = parentConstraint(second, XG_AXIS_H, XG_EDGE_START, XG_CONSTRAINT_EQUAL, 0.0f,
+                         1.0f, XG_CONSTRAINT_FLAG_SOLVE);
+    CHECK_EQ(XgConstraint_Add(container, &c), XG_OK);
+    c = siblingConstraint(first, second, XG_AXIS_H, XG_EDGE_START, XG_EDGE_START,
+                          XG_CONSTRAINT_EQUAL, 0.0f, 1.0f, XG_CONSTRAINT_FLAG_SOLVE);
+    CHECK_EQ(XgConstraint_Add(container, &c), XG_OK);
+    c = siblingConstraint(second, first, XG_AXIS_H, XG_EDGE_START, XG_EDGE_START,
+                          XG_CONSTRAINT_EQUAL, 0.0f, 1.0f, XG_CONSTRAINT_FLAG_SOLVE);
+    CHECK_EQ(XgConstraint_Add(container, &c), XG_OK);
+
+    int32_t unsatisfied = -1;
+    CHECK_EQ(XgLayout_Solve(layout, container, &unsatisfied), XG_LAYOUT_CYCLE);
+
+    /* 失败路径：变量数**已计入图**（容器锚点 + 2 个子项 = 3 ⇒ 6），但阶段 0 的
+     * 拓扑排序就检出了环 ⇒ 传播一步也没走 ⇒ 步数 0。 */
+    const XgLayoutTrace trace = traceOf(layout);
+    CHECK_EQ(trace.variableCount, 6);
+    CHECK_EQ(trace.propagationSteps, 0);
+    CHECK_EQ(trace.droppedSoftCount, 0);
 }
