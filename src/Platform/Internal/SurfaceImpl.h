@@ -17,8 +17,11 @@
  *      承载，避免本头继续膨胀（目录扇出与可读性都受益）。
  *
  *      **像素缓冲由表面自持（owned）**：`XgSurfaceDesc` 没有像素指针字段，调用方
- *      无法自带缓冲（契约缺口）。缓冲走注入分配器，以 **borrowed** 语义经
- *      `XgSurface_AskNativeHandle` 交出——调用方禁止释放，随表面销毁即失效。
+ *      无法自带缓冲（契约缺口）。缓冲走注入分配器；公共面**有**一条合法的取像素
+ *      通路（`XgSurface_AskPixelBuffer`，批次 3 冻结）⇒ 像素**不是**"原生句柄"
+ *      （离屏后端不发布 `XG_PLATFORM_CAP_SURFACE_NATIVE`，`XgSurface_AskNativeHandle`
+ *      仍如实报"当前平台不暴露原生句柄"）。像素所有权 **borrowed**、
+ *      **随尺寸变更失效**。
  *
  *      **尺寸变更 = 重建 + 明确报告**：不原地扩容（旧缓冲的内容与新尺寸错配），
  *      而是另建缓冲、释放旧缓冲，递增重建计数并回报新尺寸/步长/格式，
@@ -182,6 +185,16 @@ void*              XgI_PlatformBackend(void);
 XgStatus           XgI_PlatformCaps(uint64_t* caps);
 XgStatus           XgI_PlatformDisplayHandle(int32_t index, XgHandle* out);
 XgStatus           XgI_ThemeHandle(XgHandle* out);
+
+/**
+ * 覆盖当前后端的操作表（**仅测试用**的白盒口子；生产路径恒为 nullptr）。
+ * @param[in] ops 覆盖用的操作表（可空 = 撤销覆盖，回到注册表里的那一份）。
+ * @note 用途：让单元测试复现**真实后端的能力缺口**（例如"后端没有 show 能力"
+ *       ⇒ 公共面读到的可见位必须为 0），而不必为每个缺口各写一个后端。
+ * @note 覆盖只在**本次平台实例存活期间**有效；`XgPlatform_Shutdown` 会撤销它
+ *       （否则测试里的局部操作表会变成悬空指针）。
+ */
+void XgI_PlatformSetOpsForTesting(const XgBackendOps* ops);
 
 /* ── 内置主题与内置剪贴板（供诊断快照） ─────────────────────────────────── */
 uint64_t  XgI_ThemeGeneration(void);

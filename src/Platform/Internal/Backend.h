@@ -33,6 +33,14 @@
  *      **op 指针可空**：空 = 该后端不提供该能力 ⇒ 调用方按"内核内置实现兜底"
  *      处理（04 篇 §5 第 7 行："缺失时用内核内置主题"）。后端**明确**返回
  *      `XG_UNSUPPORTED` 与"没有这个 op"是**同一种意思**：本平台做不到。
+ *
+ *      **三个事件注入口是"公共面导出候选"**（负责人 P-1 的实现侧准备工作）：
+ *      `XgI_PlatformSetEventSink` / `XgI_PlatformPostRawEvent` /
+ *      `XgI_PlatformPumpEvents` 的**声明只在本文件一处**（别处不再声明），
+ *      命名统一带 `XgI_` 前缀，参数类型只依赖**公共头**类型
+ *      （`XgStatus`/`int32_t`/`void*`；`XgRawEvent` 的字段只有 `uint32_t`/
+ *      `int32_t`/`uint64_t`/`XgHandle`，全部来自公共头）⇒ 公共面导出时
+ *      只需把 `XgRawEvent` 的定义与这三个签名原样搬进公共头，**实现不必改**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、platform/{display,surface,theme,cursor,clipboard,inputdevice}
  *  导出:   （私有，非公共 ABI 面）XgBackendOps、XgBackendEntry、XgRawEvent、
@@ -152,6 +160,20 @@ typedef struct XgBackendOps {
     XgStatus (*surfacePresent)(void* backend, void* native, uint32_t flags);
     XgStatus (*surfaceAskLost)(void* backend, void* native, bool* lost);
     const void* (*surfaceNative)(void* backend, void* native);  ///< borrowed
+    /**
+     * 取 CPU 可见的像素缓冲（公共面 `XgSurface_AskPixelBuffer` 的实现口）。
+     * @param[in]  backend    后端实例。
+     * @param[in]  native     平台侧表面对象。
+     * @param[out] outPixels  像素缓冲首地址（borrowed；失败时不写）。
+     * @param[out] outStride  行跨度（字节；可空；失败时不写）。
+     * @return XG_OK / XG_UNSUPPORTED（该表面**没有 CPU 可见像素**：窗口表面 / GPU 后端）。
+     * @note ⚠ **这不是"原生句柄"**：像素缓冲不是窗口系统句柄 ⇒ 离屏后端**不**发布
+     *       `XG_PLATFORM_CAP_SURFACE_NATIVE`，`XgSurface_AskNativeHandle` 仍如实报
+     *       "当前平台不暴露原生句柄"（两者分工不同：像素归本 op，窗口系统句柄归那个）。
+     * @note 所有权 **borrowed**：**随尺寸变更失效**（换尺寸 ⇒ 重建缓冲 ⇒ 旧指针悬空）。
+     */
+    XgStatus (*surfacePixels)(void* backend, void* native, const void** outPixels,
+                              uint32_t* outStride);
 
     /* 主题（五个） */
     XgStatus (*themePalette)(void* backend, XgPalette* out);
@@ -219,7 +241,11 @@ XgStatus XgI_BackendSelect(const char* requestedName, uint64_t requiredCaps,
                             const XgBackendEntry** outEntry,
                             char* reason, int32_t reasonCap);
 
-/* ── 原始事件通道（L1 → L5 的唯一通道） ─────────────────────────────────── */
+/* ── 原始事件通道（L1 → L5 的唯一通道） ─────────────────────────────────────
+ * ⚠ **本节的三个声明是"公共面导出候选"（P-1）**：声明**集中在此处**，
+ *   别处（SurfaceImpl.h / 任何 .cpp）**不得**再声明它们；命名带 `XgI_` 前缀；
+ *   参数类型只依赖公共头类型 ⇒ 公共面导出 = 原样搬运签名 + 实现不动。
+ * ---------------------------------------------------------------------- */
 
 /**
  * 注册原始事件注入口（由 L5 在初始化时调用）。
@@ -230,6 +256,14 @@ XgStatus XgI_BackendSelect(const char* requestedName, uint64_t requiredCaps,
  * @note 未注册注入口时，平台层**不会**自行构造事件（否则就成了"平台层造事件"）。
  */
 XgStatus XgI_PlatformSetEventSink(XgI_RawEventFn sink, void* user);
+
+/**
+ * 当前是否已注册注入口（**白盒**：后端事件源用它区分"没人接收"与"接收方拒绝"）。
+ * @return true = 已有注入口；false = 无人注册。
+ * @note 两个情形**必须**能分开：无人接收 ⇒ 事件留在队列里等注入口就位；
+ *       接收方拒绝 ⇒ 事件**丢弃并计数**（否则队头毒事件会永久堵住队列）。
+ */
+bool XgI_PlatformHasEventSink(void);
 
 /**
  * 投递一个平台原始事件（后端在 pump 时调用）。

@@ -23,7 +23,8 @@
  *      阻塞等待会直接卡死 UI 线程。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/handle、core/thread、core/mem
- *  导出:   XgSurface_Create/Destroy/AskFormat/AskNativeHandle/Present/AskLost
+ *  导出:   XgSurface_Create/Destroy/AskFormat/AskNativeHandle/AskPixelBuffer/
+*          Present/AskLost
  *  不变量: 句柄世代号单调递增不复用；表面记录与后端记录一一对应
  *  线程:   ctx-confined（表面属创建它的线程；跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
@@ -417,6 +418,42 @@ XgStatus XgSurface_AskNativeHandle(XgHandle surface, const void** out) {
         return XG_BAD_PARAM;
     }
     return XgI_SurfaceAskNative(surface, out);
+}
+
+XgStatus XgSurface_AskPixelBuffer(XgHandle surface, const void** outPixels, uint32_t* outStride) {
+    /* 公共头契约（批次 3 冻结）：失败**不写**出参；`outStride` 可空。
+       ⚠ 这条导出给的是**像素**，不是"原生句柄"——两者分工不同：像素归这里，
+       窗口系统句柄归 `XgSurface_AskNativeHandle`（离屏后端没有后者）。 */
+    if (outPixels == nullptr || XgHandle_IsNull(surface)) {
+        return XG_BAD_PARAM;
+    }
+    SurfaceSlot* slot = nullptr;
+    const XgStatus st = resolve(surface, &slot);
+    if (st != XG_OK) {
+        return st;  /* XG_STALE_HANDLE（句柄悬空）/ XG_WRONG_THREAD（跨线程） */
+    }
+    const XgBackendOps* ops = XgI_PlatformOps();
+    if (ops == nullptr || ops->surfacePixels == nullptr) {
+        /* 后端没有像素出口（如 GPU 后端）⇒ 如实说"没有 CPU 可见像素" */
+        return XG_PLATFORM_NO_SURFACE;
+    }
+    const void* pixels = nullptr;
+    uint32_t stride = 0u;
+    const XgStatus backendSt =
+        ops->surfacePixels(XgI_PlatformBackend(), slot->native, &pixels, &stride);
+    if (backendSt != XG_OK) {
+        /* 后端报"做不到"（`XG_UNSUPPORTED`）⇒ 同样归一到"没有 CPU 可见像素"；
+           其它错误码如实上报（不掩盖）。 */
+        return backendSt == XG_UNSUPPORTED ? XG_PLATFORM_NO_SURFACE : backendSt;
+    }
+    if (pixels == nullptr) {
+        return XG_PLATFORM_NO_SURFACE;  /* 绝不交出空指针（上层会当指针解引用） */
+    }
+    *outPixels = pixels;  /* borrowed：禁止释放；**随尺寸变更失效** */
+    if (outStride != nullptr) {
+        *outStride = stride;  /* 行跨度（字节） */
+    }
+    return XG_OK;
 }
 
 XgStatus XgSurface_Present(XgHandle surface, uint32_t flags) {

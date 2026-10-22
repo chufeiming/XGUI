@@ -225,9 +225,10 @@ int main(int argc, char** argv) {
         return 2;
     }
     const void* native = nullptr;
-    st = XgSurface_AskNativeHandle(surface, &native);
+    uint32_t stride = 0u;
+    st = XgSurface_AskPixelBuffer(surface, &native, &stride);
     if (st != XG_OK || native == nullptr) {
-        std::printf("  [FAIL] XgSurface_AskNativeHandle -> %s\n", XgStatus_Text(st));
+        std::printf("  [FAIL] XgSurface_AskPixelBuffer -> %s\n", XgStatus_Text(st));
         (void)XgSurface_Destroy(surface);
         (void)XgPlatform_Shutdown();
         return 2;

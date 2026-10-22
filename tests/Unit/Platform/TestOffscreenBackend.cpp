@@ -25,6 +25,13 @@
  *      **负例必须非空转**：每条负例都配同入口、同形状的正例，并断言"状态真的
  *      变了"（错误码不同 / 出参未被写 / 队列计数不变）。
  *
+ *      **注入口的两种"不收"必须分开**：**无人注册**（事件留在队列里等它就位）
+ *      与**注入口拒绝**（事件丢弃并计数，队列继续前进）——混为一谈时，被拒的
+ *      毒事件会**永久堵住队头**，后续事件一条也送不出去。
+ *
+ *      **平台关闭即注销注入口**：注入口指向 L5 的对象，平台关闭后那些对象可能
+ *      已析构 ⇒ 留着旧注入口 = 重新初始化后向已析构对象投递（悬空回调）。
+ *
  *      **用例之间互不污染**：L5 的队列与处理器表是进程级的 ⇒ 每个用例开头与
  *      结尾都调 `resetForTesting()`（白盒内部入口，与 L5 自己的夹具同款）。
  *------------------------------------------------------------------------------
@@ -37,6 +44,8 @@
  *  变更:
  *      2026-10-22  rev1  初版（L1 离屏后端落地：能力位诚实性 + 窗口侧实现 +
  *                      pumpEvents 的 L1→L5 边界）
+ *      2026-10-22  rev2  删恒真断言（`XgI_EntryCaps(entry) == entry->ops->caps`
+ *                      是同义反复，P-8）；补 P-3/P-4/P-10 的带负例用例
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -108,12 +117,35 @@ XgDispatchResult ignoreHandler(XgEvent* ev, void* user) {
     return XG_DISPATCH_CONTINUE;
 }
 
+/* 只计数的注入口（**不**投 L5 队列）：验证"平台关闭后旧注入口不得再被调用" */
+int32_t gCountOnlySinkCalls = 0;
+
+XgStatus countOnlySink(const XgRawEvent* raw, void* user) {
+    (void)raw;
+    (void)user;
+    ++gCountOnlySinkCalls;
+    return XG_OK;
+}
+
+/* 拒绝第一条事件的注入口（模拟"接收方恒拒某事件"的毒事件场景） */
+int32_t gRejectFirstCalls = 0;
+
+XgStatus rejectFirstSink(const XgRawEvent* raw, void* user) {
+    ++gRejectFirstCalls;
+    if (gRejectFirstCalls == 1) {
+        return XG_RANGE;  /* 拒绝这一条：接收方不收 */
+    }
+    return sinkToL5(raw, user);
+}
+
 /* 复位两侧状态（L5 队列/处理器表 ＋ 平台实例 ＋ 注入口） */
 void resetAll() {
     XgI_PlatformSetEventSink(nullptr, nullptr);
     xgui::input::resetForTesting();
     XgPlatform_Shutdown();
     gSinkCalls = 0;
+    gCountOnlySinkCalls = 0;
+    gRejectFirstCalls = 0;
     memset(&gLastRaw, 0, sizeof(gLastRaw));
 }
 
@@ -150,7 +182,10 @@ XG_TEST(OffscreenBackend, PublishesOnlyCapabilitiesItReallyHas) {
 
     /* 能力位只有**一个**来源：后端操作表自述的那一份。发布出去的必须与它
        **逐位相等**——否则"改操作表不改对外行为"就是**假来源**（假来源会让
-       能力位虚报逃过所有判据：实测变异存活，见交付报告 M1）。 */
+       能力位虚报逃过所有判据：实测变异存活，见交付报告 M1）。
+       ⚠ **不要**再写 `XgI_EntryCaps(entry) == entry->ops->caps` 这类断言：
+       `XgI_EntryCaps` 的**定义就是** `entry->ops->caps` ⇒ 恒真的同义反复，
+       它宣称验证的"能力位只有一个来源"用这条断言**不可能失败**（判据失效）。 */
     const XgBackendEntry* entry = nullptr;
     char reason[192];
     reason[0] = '\0';
@@ -160,7 +195,6 @@ XG_TEST(OffscreenBackend, PublishesOnlyCapabilitiesItReallyHas) {
     CHECK(entry != nullptr);
     uint64_t fullCaps = 0u;
     CHECK_EQ(XgI_PlatformCaps(&fullCaps), static_cast<long long>(XG_OK));
-    CHECK(entry != nullptr && XgI_EntryCaps(entry) == entry->ops->caps);
     CHECK(fullCaps == XgI_EntryCaps(entry));
     CHECK_EQ(fullCaps & static_cast<uint64_t>(XG_PLATFORM_CAP_WINDOW_NATIVE), 0);
 
@@ -378,6 +412,108 @@ XG_TEST(OffscreenBackend, ReportsMissingSystemThemeCursorClipboardAndDevices) {
     CHECK_EQ(XgPlatformTheme_AskPalette(theme, &builtin), static_cast<long long>(XG_OK));
     CHECK_EQ(builtin.colors[XG_PALETTE_ROLE_WINDOW], static_cast<long long>(0xFFF0F0F0u));
 
+    resetAll();
+}
+
+/* ── 平台关闭即注销注入口（防悬空回调） ──────────────────────────────────── */
+
+XG_TEST(OffscreenBackend, ShutdownUnregistersEventSink) {
+    resetAll();
+    CHECK(!XgI_PlatformHasEventSink());
+
+    /* L5 注册注入口（它指向 L5 的对象；平台关闭后那些对象可能已析构） */
+    CHECK_EQ(XgI_PlatformSetEventSink(&countOnlySink, nullptr), static_cast<long long>(XG_OK));
+    CHECK(XgI_PlatformHasEventSink());
+
+    /* 平台关闭 ⇒ 注入口必须被注销 */
+    CHECK_EQ(XgPlatform_Shutdown(), static_cast<long long>(XG_OK));
+    CHECK(!XgI_PlatformHasEventSink());
+
+    /* 负例：关闭后再投递原始事件 ⇒ **不得**回调旧注入口（旧实现会回调 ⇒
+       悬空回调 ⇒ 崩溃或更糟的静默写坏内存） */
+    XgRawEvent raw;
+    memset(&raw, 0, sizeof(raw));
+    raw.kind = XG_RAW_EVENT_WINDOW_RESIZED;
+    CHECK_EQ(XgI_PlatformPostRawEvent(&raw), static_cast<long long>(XG_UNSUPPORTED));
+    CHECK_EQ(gCountOnlySinkCalls, 0);
+    CHECK_EQ(gSinkCalls, 0);
+
+    resetAll();
+}
+
+/* ── 能力位与实际能力必须一致（少报与虚报同样是错） ──────────────────────── */
+
+XG_TEST(OffscreenBackend, DoesNotPublishSurfaceNativeCapability) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    /* 离屏后端**没有原生表面句柄**（像素缓冲不是原生句柄）⇒ 不得发布该位 */
+    CHECK(!XgPlatform_HasCap(XG_PLATFORM_CAP_SURFACE_NATIVE));
+    uint32_t caps = 0u;
+    CHECK_EQ(XgPlatform_AskCaps(&caps), static_cast<long long>(XG_OK));
+    CHECK_EQ(caps & XG_PLATFORM_CAP_SURFACE_NATIVE, 0);
+
+    /* 负例：公共面取原生句柄必须**失败**（能力位与实际一致），
+       且**不写出参**（绝不返回伪指针——伪指针会被上层当真实句柄解引用） */
+    XgSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.structSize = static_cast<int32_t>(sizeof(desc));
+    desc.width = 64u;
+    desc.height = 32u;
+    desc.format = XG_SURFACE_FORMAT_R8G8B8A8;
+    desc.usage = XG_SURFACE_USAGE_RENDER;
+    desc.isWindow = 0;
+    XgHandle surface = XG_HANDLE_NULL;
+    CHECK_EQ(XgSurface_Create(&desc, &surface), static_cast<long long>(XG_OK));
+
+    const void* native = reinterpret_cast<const void*>(0x1234);
+    CHECK_EQ(XgSurface_AskNativeHandle(surface, &native),
+             static_cast<long long>(XG_PLATFORM_NO_SURFACE));
+    CHECK(native == reinterpret_cast<const void*>(0x1234));
+
+    CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+    resetAll();
+}
+
+/* ── 队头毒事件不得堵住队列 ─────────────────────────────────────────────── */
+
+XG_TEST(OffscreenBackend, RejectedEventDoesNotBlockTheQueue) {
+    xgui::input::resetForTesting();
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgEventQueue_RegisterHandler(window, &ignoreHandler, nullptr),
+             static_cast<long long>(XG_OK));
+
+    /* 两条平台原始事件（两次改尺寸 ⇒ 两次重建绘制目标 ⇒ 两条事件） */
+    CHECK_EQ(XgWindow_SetBounds(window, 0, 0, 800, 600), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_SetBounds(window, 0, 0, 640, 480), static_cast<long long>(XG_OK));
+
+    /* 注入口：拒绝第一条、收下第二条（模拟"接收方恒拒某事件"） */
+    CHECK_EQ(XgI_PlatformSetEventSink(&rejectFirstSink, nullptr), static_cast<long long>(XG_OK));
+
+    int32_t handled = 0;
+    CHECK_EQ(XgI_PlatformPumpEvents(0, &handled), static_cast<long long>(XG_OK));
+
+    /* 负例：被拒的事件留在队头会**永久堵住队列** ⇒ 后一条仍必须送达 */
+    CHECK_EQ(gRejectFirstCalls, 2);
+    CHECK_EQ(handled, 1);
+    CHECK_EQ(XgEventQueue_AskCount(), 1);
+
+    /* 被拒的事件必须**丢弃并计数**（如实记账，绝不假装已送达） */
+    const XgOffscreenBackend* backend =
+        static_cast<const XgOffscreenBackend*>(XgI_PlatformBackend());
+    CHECK(backend != nullptr);
+    CHECK_EQ(backend->rawDropped, 1);
+
+    /* 队列已排空：再泵一次没有新事件（也不重复投递那条被拒的） */
+    CHECK_EQ(XgI_PlatformPumpEvents(0, &handled), static_cast<long long>(XG_OK));
+    CHECK_EQ(handled, 0);
+    CHECK_EQ(gRejectFirstCalls, 2);
+
+    CHECK_EQ(XgWindow_Destroy(window), static_cast<long long>(XG_OK));
     resetAll();
 }
 

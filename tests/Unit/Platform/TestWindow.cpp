@@ -18,6 +18,13 @@
  *      **跨类误传必须判死**：窗口表**单开分区 6**（私有常量 `kWindowPartition`）
  *      ⇒ 把**表面句柄**喂给窗口 API，必须得到 XG_STALE_HANDLE（分区闸门拦下），
  *      而不是"静默命中别人的对象"。
+ *
+ *      **能力缺口必须能被复现**：真实后端可以"没有 show 能力"或"报不出状态"
+ *      （`Backend.h` 明确允许 op 为空）⇒ 白盒覆盖后端操作表来复现这些缺口，
+ *      否则"后端做不到时内核会不会替它说谎"永远测不到。
+ *
+ *      **状态位只有一份来源**：`XgWindow_AskState` 与 `XgWindow_AskInfo` 两个
+ *      公共出口都叫"状态位" ⇒ 必须给出**同一个**答案。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（平台公共头）、platform/internal/surfaceimpl（白盒，仅测试可见）
  *  导出:   无（测试用例注册）
@@ -28,6 +35,8 @@
  *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
  *      2026-10-21  rev2  对齐负责人冻结 rev2：parent 改真句柄、窗口表单开分区 6、
  *                      补窗口枚举（AskCount/AskInfo）用例与能力位用例
+ *      2026-10-22  rev3  补 P-6/P-7（后端能力缺口下的可见位与两个状态出口一致）
+ *                      与 P-11（窗口丢失即释放平台侧对象）用例
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -67,6 +76,17 @@ void makeWindowDesc(XgWindowDesc* desc) {
     desc->flags = 0u;
     desc->parent = XG_HANDLE_NULL;
     desc->surfaceFormat = XG_SURFACE_FORMAT_R8G8B8A8;
+}
+
+/* 平台侧的映射状态桩：恒报"最大化"——一个**内核那份副本里没有**的事实 */
+XgStatus askStateMaximized(void* backend, void* native, uint32_t* state) {
+    (void)backend;
+    (void)native;
+    if (state == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *state = XG_WINDOW_STATE_MAXIMIZED;
+    return XG_OK;
 }
 
 } // namespace
@@ -420,8 +440,179 @@ XG_TEST(Window, LostStateIsTerminalButStillQueryable) {
     XgPlatform_Shutdown();
 }
 
-/* ── 跨类误传（假命中防护） ─────────────────────────────────────────────── */
+/* ── 能力缺口：后端做不到时，内核不得替它说谎 ───────────────────────────── */
 
+/* 造一份"没有 show 能力"的后端（白盒覆盖操作表；模拟真实后端的能力缺口） */
+XG_TEST(Window, BackendWithoutShowNeverReportsVisible) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    /* 白盒：拷贝当前操作表，去掉 show 与状态查询（后端两样都做不到） */
+    const XgBackendOps* realOps = XgI_PlatformOps();
+    CHECK(realOps != nullptr);
+    XgBackendOps stub = *realOps;
+    stub.windowShow = nullptr;
+    stub.windowAskState = nullptr;
+    XgI_PlatformSetOpsForTesting(&stub);
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+
+    /* 后端说"做不到映射" ⇒ **明确拒绝**（XG_UNSUPPORTED），不谎报"已显示" */
+    CHECK_EQ(XgWindow_Show(window, 0u), static_cast<long long>(XG_UNSUPPORTED));
+    uint32_t state = 0xFFFFFFFFu;
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_VISIBLE, 0);
+
+    XgI_PlatformSetOpsForTesting(nullptr);
+    /* 正例：后端恢复 show 能力 ⇒ `Show` 回到 XG_OK 且**真的可见**（同入口对照） */
+    CHECK_EQ(XgWindow_Show(window, 0u), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_VISIBLE, static_cast<long long>(XG_WINDOW_STATE_VISIBLE));
+    CHECK_EQ(XgWindow_Destroy(window), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+/* ── 状态位只有一份来源：两个公共出口必须一致 ───────────────────────────── */
+
+XG_TEST(Window, AskStateAndAskInfoReportTheSameState) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+
+    XgWindowInfo info;
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(info));
+
+    uint32_t state = 0xFFFFFFFFu;
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(info.state, state);
+
+    /* 显示后：可见位必须真的置上，且两个出口仍然一致 */
+    CHECK_EQ(XgWindow_Show(window, 0u), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_VISIBLE, static_cast<long long>(XG_WINDOW_STATE_VISIBLE));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(info.state, state);
+
+    /* 隐藏后：可见位必须真的清掉，且两个出口仍然一致 */
+    CHECK_EQ(XgWindow_Hide(window), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_VISIBLE, 0);
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(info.state, state);
+
+    CHECK_EQ(XgWindow_Destroy(window), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+XG_TEST(Window, StateDoesNotDivergeWhenBackendCannotShow) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    /* 白盒：后端会报状态、但**没有** show 能力（Backend.h 允许 op 为空） */
+    const XgBackendOps* realOps = XgI_PlatformOps();
+    CHECK(realOps != nullptr);
+    XgBackendOps stub = *realOps;
+    stub.windowShow = nullptr;
+    XgI_PlatformSetOpsForTesting(&stub);
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+
+    /* 后端没有 show 能力 ⇒ 明确拒绝（XG_UNSUPPORTED），不谎报"已显示" */
+    CHECK_EQ(XgWindow_Show(window, 0u), static_cast<long long>(XG_UNSUPPORTED));
+
+    /* 平台说"没有映射" ⇒ 两个公共出口都必须说"没有映射"
+       （旧实现里 AskInfo 读的是内核那份 ⇒ 会读出 VISIBLE=1 ⇒ 两出口分叉） */
+    uint32_t state = 0xFFFFFFFFu;
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_VISIBLE, 0);
+
+    XgWindowInfo info;
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(info));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(info.state, state);
+    CHECK_EQ(info.state & XG_WINDOW_STATE_VISIBLE, 0);
+
+    XgI_PlatformSetOpsForTesting(nullptr);
+    CHECK_EQ(XgWindow_Destroy(window), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+/* ── 窗口丢失即释放平台侧对象（不留滞留资源） ───────────────────────────── */
+
+XG_TEST(Window, LostWindowReleasesBackendObject) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+
+    /* 平台侧对象确实存在（离屏绘制目标就在它里面） */
+    void* backendObj = reinterpret_cast<void*>(0x1234);
+    CHECK_EQ(XgI_WindowBackendObj(window, &backendObj), static_cast<long long>(XG_OK));
+    CHECK(backendObj != nullptr);
+
+    /* 平台上报窗口丢失 ⇒ 平台侧对象必须**当场释放**
+       （丢失的窗口不再存活，且 Destroy 对已丢失窗口直接返回 ⇒ 不释放就会
+       一直滞留到平台关闭） */
+    CHECK_EQ(XgI_WindowMarkLost(window), static_cast<long long>(XG_OK));
+    void* after = reinterpret_cast<void*>(0x1234);
+    CHECK_EQ(XgI_WindowBackendObj(window, &after), static_cast<long long>(XG_OK));
+    CHECK(after == nullptr);
+
+    /* 幂等：重复上报不得**双释放**（否则会崩在重复 free 上） */
+    CHECK_EQ(XgI_WindowMarkLost(window), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgI_WindowBackendObj(window, &after), static_cast<long long>(XG_OK));
+    CHECK(after == nullptr);
+
+    XgPlatform_Shutdown();
+}
+
+XG_TEST(Window, StateDoesNotDivergeWhenPlatformReportsUnknownFact) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    /* 白盒：平台报一个**内核那份副本里没有**的映射事实（最大化）——
+       若 AskInfo 读的是内核副本，两个公共出口就会给出两个答案 */
+    const XgBackendOps* realOps = XgI_PlatformOps();
+    CHECK(realOps != nullptr);
+    XgBackendOps stub = *realOps;
+    stub.windowAskState = &askStateMaximized;
+    XgI_PlatformSetOpsForTesting(&stub);
+
+    XgWindowDesc desc;
+    makeWindowDesc(&desc);
+    XgHandle window = XG_HANDLE_NULL;
+    CHECK_EQ(XgWindow_Create(&desc, &window), static_cast<long long>(XG_OK));
+
+    /* 平台事实必须被如实报出（内核那份副本里没有它） */
+    uint32_t state = 0u;
+    CHECK_EQ(XgWindow_AskState(window, &state), static_cast<long long>(XG_OK));
+    CHECK_EQ(state & XG_WINDOW_STATE_MAXIMIZED, static_cast<long long>(XG_WINDOW_STATE_MAXIMIZED));
+
+    /* 两个公共出口必须一致（AskInfo 也走同一个合并） */
+    XgWindowInfo info;
+    memset(&info, 0, sizeof(info));
+    info.structSize = static_cast<int32_t>(sizeof(info));
+    CHECK_EQ(XgWindow_AskInfo(0, &info), static_cast<long long>(XG_OK));
+    CHECK_EQ(info.state, state);
+    CHECK_EQ(info.state & XG_WINDOW_STATE_MAXIMIZED, static_cast<long long>(XG_WINDOW_STATE_MAXIMIZED));
+
+    XgI_PlatformSetOpsForTesting(nullptr);
+    CHECK_EQ(XgWindow_Destroy(window), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+/* ── 跨类误传（假命中防护） ─────────────────────────────────────────────── */
 XG_TEST(Window, SurfaceHandleCannotMasqueradeAsWindow) {
     CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
 

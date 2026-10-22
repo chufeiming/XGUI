@@ -7,55 +7,43 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **L1 拥有窗口的"平台无关状态机"**：几何、标题、状态位、逻辑父子关系
- *      都是**内核语义**，与窗口系统无关；具体平台后端（Win32/X11/Wayland）只
- *      负责把"映射/解除映射/改几何"落到自己的窗口系统上 ⇒ 本文件实现状态机，
- *      后端钩子留位（原生句柄字段 + 私有 XgI_WindowMarkLost）。
+ *      **状态位只有一份来源**（04 篇 §4.2）：内核持语义位（LOST/FOCUSED）、平台持
+ *      事实位（VISIBLE/MINIMIZED/…），公共面状态一律由 `mergedState` 合并（平台位
+ *      优先、内核镜像兜底），`XgWindow_AskState` 与 `XgWindow_AskInfo` 共用它 ⇒ 两
+ *      个出口不会给出两个"状态"；内核那份映射位只是镜像，只由平台事实写入、仅在平
+ *      台问不到状态时对外。几何/标题/状态位/逻辑父子是内核语义（内核为公共面唯一
+ *      权威）；后端只把"映射/解除映射/改几何"落到自己的窗口系统
+ *      （Win32/X11/Wayland）并回读"实际结果" ⇒ `AskBounds` 返回平台实际几何（公共
+ *      头：与 SetBounds 的请求可能不同）；后端持有平台侧窗口对象（离屏后端 = 离屏
+ *      绘制目标 + 平台侧标题 + 平台侧映射状态），内核把"请求"下发给它；后端钩子留位
+ *      （原生句柄字段 + 私有 `XgI_WindowMarkLost`）。
  *
- *      **窗口丢失是状态迁移，不是错误**（公共头硬约定）：平台销毁窗口后，句柄
- *      仍可查询（AskState/AskTitle/AskBounds 照常工作），但一切**改变平台状态**
- *      的操作（Show/Hide/SetTitle/SetBounds/Destroy）必须返回
- *      XG_PLATFORM_WINDOW_LOST。XGUI 选**不可逆**：不复刻 Qt 的"复活"路径。
+ *      **窗口丢失是状态迁移，不是错误**（公共头硬约定）：平台销毁后句柄仍可查
+ *      （AskState/AskTitle/AskBounds 照常工作），但改变平台状态的操作
+ *      （Show/Hide/SetTitle/SetBounds/Destroy）一律返回 XG_PLATFORM_WINDOW_LOST，
+ *      且不可逆（不复刻 Qt 的"复活"路径），丢失时即释放平台侧对象。无窗口后端时
+ *      窗口是"虚拟窗口"——唯一后端是离屏后端、不创建真实平台窗口，故 L1 仍能创建
+ *      窗口对象（状态机完整可用），但 `XgWindow_AskNativeHandle` 如实返回
+ *      XG_UNSUPPORTED（绝不返回伪指针），宿主可据能力位（不发布
+ *      `XG_PLATFORM_CAP_WINDOW_NATIVE`）事先知道"这个平台没有真实窗口"。其余 op
+ *      走"后端优先、内核兜底"（op 缺席或报 XG_UNSUPPORTED ⇒ 内置实现兜底；其它
+ *      错误码 ⇒ 如实上报且内核状态不变，不留半成功窗口），⚠ 例外：Show 不兜底而是
+ *      如实拒绝（批次 3 冻结：XG_UNSUPPORTED 是 `XgWindow_Show` 的合法返回码 ⇒ 后端
+ *      没有 show 能力时返回 XG_UNSUPPORTED，而非 XG_OK + 不可见）。
  *
- *      **没有窗口后端时，窗口是"虚拟窗口"**：本批次唯一的后端是离屏后端，它
- *      不创建真实平台窗口 ⇒ L1 仍能创建窗口对象（状态机完整可用），但
- *      XgWindow_AskNativeHandle **如实**返回 XG_UNSUPPORTED（当前平台不暴露
- *      原生窗口句柄）——**绝不返回伪指针**。宿主可据能力位（离屏后端不发布
- *      `XG_PLATFORM_CAP_WINDOW_NATIVE`）事先知道"这个平台没有真实窗口"。
- *
- *      **窗口状态机归内核，平台事实归后端**：几何、标题、状态位、逻辑父子
- *      都是**内核语义**（内核是公共面的唯一权威）；后端持有**平台侧窗口对象**
- *      （离屏后端 = 离屏绘制目标 + 平台侧标题 + 平台侧映射状态），内核把
- *      "请求"下发给它，再把它的"实际结果"读回来——这正是公共头说的
- *      "AskBounds 返回的是平台**实际**几何，与 SetBounds 的请求可能不同"。
- *
- *      **后端优先、内核兜底**：窗口 op 缺席或后端明确报 `XG_UNSUPPORTED`
- *      （本平台做不到）⇒ 由内核的内置实现兜底；后端报其它错误码 ⇒ **如实上报**
- *      且**内核状态不变**（状态真的没变，不留半成功的窗口）。
- *
- *      **标题的权威是内核副本**：公共面的 `AskTitle` 读内核副本，不读后端副本
- *      ——两份副本一旦分叉（分配失败路径），公共 API 不该给出两个不同的标题。
- *      后端的 `windowAskTitle` 是平台侧查询口（白盒可用）。
- *
- *      **逻辑父子 ≠ 平台父子**：父窗口是**逻辑**关系（模态/关联），三平台语义
- *      完全不同（公共头已声明"不支持平台父子窗口"）。父窗口销毁 ⇒ 其逻辑子
- *      窗口**一并销毁**（子不可 outlive 父）；销毁用**显式工作表**（禁递归）。
- *
- *      **槽位空间由分区闸门保证**：窗口表**单开分区 6**（`kWindowPartition`）
- *      ⇒ 跨类误传（把表面句柄当窗口句柄）在**解引用第一步**就被分区闸门拦下
- *      ⇒ XG_STALE_HANDLE，**假命中不可能**，不需要额外的槽位基址。
- *
- *      **父窗口是真句柄**：公共头 rev2 起 `XgWindowDesc::parent` 是 `XgHandle`
- *      （64 位）——用 32 位存会**静默截断**（高位丢失 ⇒ 父句柄变成别的窗口）。
- *      ⇒ 父窗口按**真句柄**解析（分区 + 世代号 + 线程亲和三重校验）；
- *      `XG_HANDLE_NULL` = 顶层窗口。
- *
- *      **窗口枚举只含"存活"者**：平台已销毁（LOST）的窗口**不再存活** ⇒ 不计入
- *      `XgWindow_AskCount`，也不出现在 `XgWindow_AskInfo` 的下标空间里。
- *
- *      **受控全局可变状态**：窗口句柄表是**进程级唯一的对象表**（与 Core 的
- *      对象表同性质）——句柄的世代号、线程亲和、槽位回收都在这里裁决，是
- *      "静态全局可变状态"规则的登记例外（17 篇 §编码规范 / 23 篇台账）。
+ *      **句柄空间由分区闸门保证**（11 篇 §6.4）：窗口表单开分区 6
+ *      （`kWindowPartition`）⇒ 跨类误传（把表面句柄当窗口句柄）在解引用第一步即被
+ *      拦下 ⇒ XG_STALE_HANDLE，假命中不可能，不需要额外槽位基址；父窗口按真句柄
+ *      解析（公共头 rev2 起 `parent` 是 64 位 `XgHandle`，用 32 位存会静默截断 ⇒
+ *      父句柄变成别的窗口；分区 + 世代号 + 线程亲和三重校验，`XG_HANDLE_NULL` =
+ *      顶层窗口）。标题权威是内核副本（`AskTitle` 读内核副本；两份副本分叉（分配
+ *      失败路径）时公共 API 不该给两个标题；后端 `windowAskTitle` 是白盒查询口）。
+ *      逻辑父子 ≠ 平台父子（父是模态/关联关系，三平台语义不同，公共头已声明"不
+ *      支持平台父子窗口"），父销毁 ⇒ 逻辑子窗口一并销毁（子不可 outlive 父），
+ *      销毁用显式工作表（禁递归）。枚举只含"存活"者（LOST 不计入 `AskCount`，
+ *      也不在 `AskInfo` 下标空间里）。窗口句柄表是进程级唯一对象表（与 Core 同
+ *      性质）：世代号/线程亲和/槽位回收都在这里裁决 ⇒ "静态全局可变状态"规则的
+ *      登记例外（17 篇 §编码规范 / 23 篇台账）。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/{surfaceimpl,backend}、core/status、core/handle、core/thread、core/mem
  *  导出:   XgWindow_Create/Destroy/Show/Hide/SetTitle/AskTitle/SetBounds/
@@ -66,11 +54,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L1 平台抽象真实实现：窗口层）
- *      2026-10-21  rev2  对齐负责人冻结：parent 改真句柄、窗口表单开分区 6、
- *                      窗口枚举提到公共面（AskCount/AskInfo）
- *      2026-10-22  rev3  接入后端 vtable：窗口 op 下发/回收（离屏后端 = 离屏
- *                      绘制目标 + 平台侧标题 + 平台侧映射状态），状态位按
- *                      "内核持 LOST/FOCUSED、后端持映射位"合并
+ *      2026-10-21  rev2  对齐负责人冻结：parent 改真句柄、表单开分区 6、枚举提到公共面
+ *      2026-10-22  rev3  接入后端 vtable：窗口 op 下发/回收；状态位按"内核持 LOST/FOCUSED、后端持映射位"合并
+ *      2026-10-22  rev4  状态位只有一份来源：合并收进 `mergedState`，AskState 与 AskInfo 共用
+ *                      （P-5/P-7）；Show 回读平台位再决定可见（P-6）；窗口丢失释放平台侧对象（P-11）
+ *      2026-10-23  rev5  Show 在后端没有 show 能力时返回 XG_UNSUPPORTED（批次 3 裁决 2）
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -100,6 +88,17 @@ constexpr uint32_t kAllFormats = XG_SURFACE_FORMAT_R8G8B8A8 | XG_SURFACE_FORMAT_
                                  XG_SURFACE_FORMAT_R16G16B16A16 | XG_SURFACE_FORMAT_SRGB |
                                  XG_SURFACE_FORMAT_DEPTH24 | XG_SURFACE_FORMAT_STENCIL8 |
                                  XG_SURFACE_FORMAT_MSAA4;
+
+/* ── 状态位的分域（**状态位只有一份来源**） ──────────────────────────────────
+ * 内核语义位（LOST/FOCUSED）：内核是唯一权威 ⇒ 恒由内核持有。
+ * 平台事实位（VISIBLE/MINIMIZED/MAXIMIZED/FULLSCREEN/OBSCURED）：平台是唯一
+ * 权威 ⇒ 公共面读到的值取自**平台**；平台问不到时（op 缺席或报 UNSUPPORTED）
+ * 才回落到内核那份**镜像**（镜像只由平台事实写入 ⇒ 永不与平台矛盾）。
+ * ---------------------------------------------------------------------- */
+constexpr uint32_t kKernelStateBits = XG_WINDOW_STATE_LOST | XG_WINDOW_STATE_FOCUSED;
+constexpr uint32_t kPlatformStateBits = XG_WINDOW_STATE_VISIBLE | XG_WINDOW_STATE_MINIMIZED |
+                                        XG_WINDOW_STATE_MAXIMIZED | XG_WINDOW_STATE_FULLSCREEN |
+                                        XG_WINDOW_STATE_OBSCURED;
 
 /* ── 窗口槽位 ───────────────────────────────────────────────────────────── */
 struct WindowSlot {
@@ -545,6 +544,41 @@ bool isLive(const WindowSlot* slot) {
     return slot->used && !slot->doomed && !isLost(slot);
 }
 
+/* ── 合并状态位（**公共面读"状态"的唯一出口**：P-5/P-6/P-7） ────────────────
+ * 公共面有两个"状态"出口（`XgWindow_AskState` 与 `XgWindow_AskInfo`），两者
+ * 必须给出**同一个**答案 ⇒ 合并只写一份，两个出口都走它。
+ *
+ * 合并规则（**平台位优先、内核位兜底**）：
+ *   · 内核语义位（LOST/FOCUSED）恒由内核持有；
+ *   · 平台事实位（VISIBLE/MINIMIZED/…）取**平台**的读数（平台是唯一权威）；
+ *   · 平台**问不到**状态（op 缺席或报 `XG_UNSUPPORTED`）⇒ 回落到内核那份
+ *     **镜像**（镜像只由平台事实写入 ⇒ 不会与平台矛盾）；
+ *   · 平台报**其它**错误码 ⇒ 如实上报（不掩盖，也不退回内核）。
+ *
+ * ⚠ **不再直吐内核整份 state**：那会让"内核那份 VISIBLE"与"平台的 VISIBLE"
+ *   同时对外 ⇒ 同一语义两份来源（少报/虚报与分叉同样是错）。
+ * ---------------------------------------------------------------------- */
+XgStatus mergedState(const WindowSlot* slot, uint32_t* outState) {
+    const uint32_t kernelBits = slot->state & kKernelStateBits;
+    if (isLost(slot)) {
+        /* 窗口已丢失 ⇒ 映射位无意义（公共头：LOST 与 VISIBLE 互斥）⇒ 只报内核位 */
+        *outState = kernelBits;
+        return XG_OK;
+    }
+    uint32_t platformBits = 0u;
+    const XgStatus backendSt = dispatchAskState(slot, &platformBits);
+    if (backendSt == XG_OK) {
+        *outState = kernelBits | (platformBits & kPlatformStateBits);
+        return XG_OK;
+    }
+    if (backendSt != XG_UNSUPPORTED) {
+        return backendSt;  /* 平台报错 ⇒ 如实上报 */
+    }
+    /* 平台问不到状态 ⇒ 内核镜像兜底（**掩码**过：只取映射类位） */
+    *outState = kernelBits | (slot->state & kPlatformStateBits);
+    return XG_OK;
+}
+
 } // namespace
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -664,11 +698,31 @@ XgStatus XgWindow_Show(XgHandle window, uint32_t flags) {
     }
     /* 先下发平台侧映射：后端拒绝 ⇒ 内核状态**不变**（状态真的没变） */
     const XgStatus backendSt = dispatchShow(slot, flags);
-    if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
+    if (backendSt == XG_UNSUPPORTED) {
+        /* ⚠ **后端没有 show 能力 ⇒ 明确拒绝**（批次 3 裁决 2）：公共头把
+           `XG_UNSUPPORTED` 列为 `XgWindow_Show` 的合法返回码，并要求"不谎报
+           已显示"⇒ 这里**如实说做不到**（MILD 级：调用方跳过该路径即可）。
+           旧实现返回 `XG_OK` 却**不置**可见位 ⇒ 宿主拿到"成功"却读作不可见
+           （同一语义两个出口自相矛盾）。
+           ⇒ 返回 XG_UNSUPPORTED，且**不置**可见位（可见与否仍由平台说了算）。 */
+        return XG_UNSUPPORTED;
+    }
+    if (backendSt != XG_OK) {
         return backendSt;
     }
-    slot->state |= XG_WINDOW_STATE_VISIBLE;
-    slot->state &= ~XG_WINDOW_STATE_MINIMIZED;  /* 映射即还原 */
+    /* show 成功 ⇒ **回读平台位**再决定内核那份镜像怎么写（P-6）：
+       平台位优先（镜像不得与平台矛盾）；平台问不到状态时，平台那句
+       "XG_OK"本身就是"我已映射"的答复 ⇒ 镜像记为已映射（内核兜底）。 */
+    uint32_t platformBits = 0u;
+    const XgStatus readbackSt = dispatchAskState(slot, &platformBits);
+    if (readbackSt == XG_OK) {
+        slot->state = (slot->state & ~kPlatformStateBits) | (platformBits & kPlatformStateBits);
+    } else if (readbackSt == XG_UNSUPPORTED) {
+        slot->state |= XG_WINDOW_STATE_VISIBLE;   /* 平台已接受映射（兜底镜像） */
+        slot->state &= ~XG_WINDOW_STATE_MINIMIZED; /* 映射即还原 */
+    } else {
+        return readbackSt;  /* 平台报错 ⇒ 如实上报 */
+    }
     return XG_OK;
 }
 
@@ -689,8 +743,11 @@ XgStatus XgWindow_Hide(XgHandle window) {
     if (backendSt != XG_OK && backendSt != XG_UNSUPPORTED) {
         return backendSt;
     }
-    slot->state &= ~XG_WINDOW_STATE_VISIBLE;
-    slot->state &= ~XG_WINDOW_STATE_FOCUSED;  /* 隐藏的窗口不能持有焦点 */
+    if (backendSt == XG_OK) {
+        /* 平台已解除映射 ⇒ 内核那份**镜像**同步（P-5：镜像不得与平台矛盾） */
+        slot->state &= ~XG_WINDOW_STATE_VISIBLE;
+        slot->state &= ~XG_WINDOW_STATE_FOCUSED;  /* 隐藏的窗口不能持有焦点 */
+    }
     return XG_OK;
 }
 
@@ -818,26 +875,13 @@ XgStatus XgWindow_AskState(XgHandle window, uint32_t* state) {
         return st;
     }
     /* 状态位**分域持有**：LOST/FOCUSED 是内核语义（内核权威），映射类位
-       （VISIBLE/MINIMIZED/…）是平台事实（后端权威）⇒ 合并后才是完整状态。
-       窗口已丢失时映射位无意义（公共头：LOST 与 VISIBLE 互斥）⇒ 只报内核位。 */
-    const uint32_t kernelBits = slot->state & (XG_WINDOW_STATE_LOST | XG_WINDOW_STATE_FOCUSED);
-    if (isLost(slot)) {
-        *state = kernelBits;
-        return XG_OK;
+       （VISIBLE/MINIMIZED/…）是平台事实（平台权威）⇒ 合并后才是完整状态。
+       ⚠ 合并只写一份（`mergedState`）：`XgWindow_AskState` 与
+       `XgWindow_AskInfo` 两个公共出口必须给出**同一个**答案（P-7）。 */
+    const XgStatus mergedSt = mergedState(slot, state);
+    if (mergedSt != XG_OK) {
+        return mergedSt;
     }
-    uint32_t platformBits = 0u;
-    const XgStatus backendSt = dispatchAskState(slot, &platformBits);
-    if (backendSt == XG_OK) {
-        *state = kernelBits |
-                 (platformBits & (XG_WINDOW_STATE_VISIBLE | XG_WINDOW_STATE_MINIMIZED |
-                                  XG_WINDOW_STATE_MAXIMIZED | XG_WINDOW_STATE_FULLSCREEN |
-                                  XG_WINDOW_STATE_OBSCURED));
-        return XG_OK;
-    }
-    if (backendSt != XG_UNSUPPORTED) {
-        return backendSt;
-    }
-    *state = slot->state;
     return XG_OK;
 }
 
@@ -950,7 +994,13 @@ XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out) {
         }
         out->handle = slot->handle;
         out->flags = slot->flags;
-        out->state = slot->state;
+        /* ⚠ **状态位也走合并**（P-7）：快照里的 state 与 `XgWindow_AskState`
+           必须是**同一个**答案 ⇒ 两者共用 `mergedState`（公共面两个出口都叫
+           "状态位"，给出两个答案就是分叉）。 */
+        const XgStatus mergedSt = mergedState(slot, &out->state);
+        if (mergedSt != XG_OK) {
+            return mergedSt;  /* 平台报错 ⇒ 如实上报（与 AskState 同码） */
+        }
         out->surfaceFormat = slot->surfaceFormat;
         out->x = slot->x;
         out->y = slot->y;
@@ -977,6 +1027,11 @@ XgStatus XgI_WindowMarkLost(XgHandle window) {
     slot->state &= ~XG_WINDOW_STATE_VISIBLE;  /* LOST 与 VISIBLE 互斥 */
     slot->state &= ~XG_WINDOW_STATE_FOCUSED;
     slot->native = nullptr;  /* 平台句柄随窗口消失 */
+    /* ⚠ **平台侧对象必须在这里释放**（P-11）：丢失的窗口**不再存活**
+       （不计入枚举），而 `XgWindow_Destroy` 对已丢失窗口直接返回 ⇒ 平台侧
+       对象（含离屏像素缓冲）会一直滞留到平台关闭。⇒ 丢失即释放。
+       `destroyBackendWindow` 幂等（置空 backendObj）⇒ 不会双释放。 */
+    destroyBackendWindow(slot);
     return XG_OK;
 }
 

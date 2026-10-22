@@ -23,6 +23,10 @@
  *      注入口缺席（返回 `XG_UNSUPPORTED`）时**事件留在队列里**等注入口注册，
  *      且 `handled` **不增**——如实报告"没有送达任何事件"。
  *
+ *      **注入口拒绝 ≠ 注入口缺席**（P-10）：拒绝者恒拒某事件时，把事件留在
+ *      队头会**永久堵住队列**（后续事件一条也送不出去）⇒ 拒绝即**丢弃并计数**，
+ *      队列继续前进；两种情形必须能分开（`XgI_PlatformHasEventSink`）。
+ *
  *      **时间戳缺席即缺席**：离屏后端没有事件时钟 ⇒ `timeUs` 恒为 0（表示未知），
  *      **不**编造时间。
  *------------------------------------------------------------------------------
@@ -33,6 +37,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L1 离屏后端落地：窗口类 op ＋ 原始事件泵送）
+ *      2026-10-22  rev2  队头毒事件不再堵队列（拒绝⇒丢弃并计数，P-10）；
+ *                      绘制目标的失效时机改写为"随尺寸变更失效"（P-12）
  *============================================================================*/
 #include "Platform/Internal/Offscreen.h"
 
@@ -351,7 +357,8 @@ XgStatus XgI_OffscreenWindowPixels(void* native, const void** outPixels) {
         return XG_BAD_PARAM;
     }
     const XgOffscreenWindow* window = windowOf(native);
-    *outPixels = window->pixels;  /* borrowed：随窗口销毁失效 */
+    *outPixels = window->pixels;  /* borrowed：**随尺寸变更失效**（重建即释放旧
+                                     缓冲），并随窗口销毁失效 */
     return XG_OK;
 }
 
@@ -369,8 +376,19 @@ XgStatus XgI_OffscreenPumpEvents(void* backend, int32_t timeoutMs, int32_t* hand
     while (instance->rawCount > 0u) {
         const XgStatus st = XgI_PlatformPostRawEvent(&instance->rawQueue[instance->rawHead]);
         if (st != XG_OK) {
-            /* 注入口缺席 ⇒ 事件留在队列里等它注册；**不**假装送达 */
-            break;
+            if (!XgI_PlatformHasEventSink()) {
+                /* **无人注册注入口** ⇒ 事件留在队列里等它注册；**不**假装送达
+                   （`handled` 不增，事件也不丢）。 */
+                break;
+            }
+            /* ⚠ **注入口拒绝**（P-10）⇒ **丢弃**该事件并计入 `rawDropped`，
+               然后**继续**送下一条：拒绝者若恒拒某事件，把它留在队头会
+               **永久堵住整个队列**（后续事件一条也送不出去，且每次 pump 都在
+               重复投递同一条毒事件）。⇒ 队头毒事件不得阻塞队列。 */
+            instance->rawHead = (instance->rawHead + 1u) % XG_OFFSCREEN_RAW_QUEUE_CAP;
+            instance->rawCount -= 1u;
+            instance->rawDropped += 1u;  /* 如实计数：丢了几条 */
+            continue;
         }
         instance->rawHead = (instance->rawHead + 1u) % XG_OFFSCREEN_RAW_QUEUE_CAP;
         instance->rawCount -= 1u;

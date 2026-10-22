@@ -17,9 +17,13 @@
  *      这正是它存在的理由，也是它与"窗口表面"的根本区别。
  *
  *      **像素缓冲由表面自持（owned）**：公共头的 `XgSurfaceDesc` 没有像素指针
- *      字段，调用方无法自带缓冲（契约缺口）。故缓冲由表面持有，走注入分配器，
- *      以 **borrowed** 语义经 `XgSurface_AskNativeHandle` 交出；调用方**禁止
- *      释放**，随表面销毁而失效。
+ *      字段，调用方无法自带缓冲（契约缺口）。故缓冲由表面持有，走注入分配器。
+ *      ⚠ **公共面交出像素，但不叫"原生句柄"**：公共面问"原生句柄"时如实报
+ *      "当前平台不暴露原生句柄"（像素缓冲**不是**窗口系统句柄）⇒ 离屏后端**不**
+ *      发布 `XG_PLATFORM_CAP_SURFACE_NATIVE`；像素另有一条**公共**通路
+ *      `XgSurface_AskPixelBuffer`（离屏渲染/缩略图/黄金快照的唯一合法入口）。
+ *      像素所有权 **borrowed**：**随尺寸变更失效**（换尺寸 ⇒ 重建缓冲 ⇒ 旧指针
+ *      立刻悬空）。
  *
  *      **尺寸变更走"重建 + 明确报告"**：换尺寸时**不**原地扩容（旧缓冲的内容
  *      与新尺寸错配，且旧指针仍在别人手里），而是另建缓冲、释放旧缓冲，递增
@@ -30,6 +34,9 @@
  *
  *      **能力位只报真有的**：离屏后端**没有真实窗口** ⇒ **不发布**
  *      `XG_PLATFORM_CAP_WINDOW_NATIVE`（宿主据此知道"这里没有窗口系统"）；
+ *      离屏后端**也没有原生表面句柄**（像素缓冲不是原生句柄）⇒ **不发布**
+ *      `XG_PLATFORM_CAP_SURFACE_NATIVE`（公共面 `XgSurface_AskNativeHandle`
+ *      如实报"当前平台不暴露原生句柄"⇒ 能力位与实际能力一致）；
  *      它**能**做的（多窗口、程序化 resize、离屏表面）**如实发布**——少报与
  *      虚报同样是错的（04 篇 §3.1：能力位是"能不能"，不是"有没有用"）。
  *
@@ -46,6 +53,8 @@
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：离屏后端）
  *      2026-10-22  rev2  补齐 04 篇 §4.2 的 vtable 形态（窗口/主题/光标/剪贴板/
  *                      设备/事件源）＋ 能力位按"真有的才报"订正
+ *      2026-10-22  rev3  离屏后端**不发布**原生句柄：像素缓冲不再经公共面
+ *                      `XgSurface_AskNativeHandle` 交出（改走白盒内部出口，P-4）
  *============================================================================*/
 #include "Platform/Internal/Offscreen.h"
 #include "Platform/Internal/Text.h"
@@ -272,11 +281,43 @@ XgStatus offscreenSurfaceAskLost(void* backend, void* native, bool* lost) {
 
 const void* offscreenSurfaceNative(void* backend, void* native) {
     (void)backend;
-    if (native == nullptr) {
-        return nullptr;
+    (void)native;
+    /* ⚠ **离屏后端没有原生句柄**（P-4）：像素缓冲**不是**原生句柄——把它当
+       "原生句柄"交出去，等于宣称"本平台能给出窗口系统句柄"，而能力位**不**
+       发布 `XG_PLATFORM_CAP_SURFACE_NATIVE` ⇒ 能力位与实际能力不符（少报与
+       虚报同样是错，04 篇 §3.1）。
+       ⇒ 公共面 `XgSurface_AskNativeHandle` 如实报"当前平台不暴露原生句柄"
+       （`XG_PLATFORM_NO_SURFACE`）；像素缓冲改由**公共面**
+       `XgSurface_AskPixelBuffer` 交出（像素 ≠ 原生句柄，两者分工不同）。 */
+    return nullptr;
+}
+
+/* ── 表面：CPU 可见像素（公共面 `XgSurface_AskPixelBuffer` 的实现） ───────────
+ * 离屏表面的像素**就在进程内存里** ⇒ 它是**唯一**有 CPU 可见像素的后端。
+ * 步长与 `XgI_SurfaceAskGeometry` 报告的是**同一份记录**（`OffscreenSurface::stride`）
+ * ⇒ 两处不会分叉。
+ * ---------------------------------------------------------------------- */
+XgStatus offscreenSurfacePixels(void* backend, void* native, const void** outPixels,
+                                uint32_t* outStride) {
+    (void)backend;
+    if (native == nullptr || outPixels == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    const void* pixels = nullptr;
+    const XgStatus st = XgI_OffscreenSurfacePixels(native, &pixels);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (pixels == nullptr) {
+        /* 零尺寸表面**没有**绘制目标 ⇒ 没有 CPU 可见像素（如实说做不到） */
+        return XG_UNSUPPORTED;
     }
     const OffscreenSurface* surface = static_cast<const OffscreenSurface*>(native);
-    return surface->pixels;
+    *outPixels = pixels;
+    if (outStride != nullptr) {
+        *outStride = surface->stride;
+    }
+    return XG_OK;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -414,6 +455,7 @@ const XgBackendOps kOffscreenOps = {
     offscreenSurfacePresent,
     offscreenSurfaceAskLost,
     offscreenSurfaceNative,
+    offscreenSurfacePixels,
     /* 主题（五个） */
     offscreenThemePalette,
     offscreenThemeFont,
@@ -436,6 +478,23 @@ const XgBackendOps kOffscreenOps = {
 };
 
 } // namespace
+
+/* 白盒：取离屏表面的像素缓冲（诊断与测试用）
+ *
+ * ⚠ **公共面不提供这条路**（P-4）：公共面问的是"原生句柄"，离屏后端没有
+ *   原生句柄（像素缓冲不是原生句柄）⇒ `XgSurface_AskNativeHandle` 如实报
+ *   "当前平台不暴露原生句柄"。本出口是**内部**取像素缓冲的路（borrowed）。
+ * @note 缓冲是 **borrowed**：调用方禁止释放；**随尺寸变更失效**（重建即释放
+ *   旧缓冲）——持有旧指针者会在改尺寸的那一刻悬空。
+ */
+XgStatus XgI_OffscreenSurfacePixels(void* native, const void** outPixels) {
+    if (native == nullptr || outPixels == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    const OffscreenSurface* surface = static_cast<const OffscreenSurface*>(native);
+    *outPixels = surface->pixels;
+    return XG_OK;
+}
 
 const XgBackendOps* XgI_OffscreenOps(void) {
     return &kOffscreenOps;

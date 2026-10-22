@@ -15,9 +15,16 @@
  *      **尺寸变更 = 重建 ＋ 明确报告**：与表面同策略（不原地扩容）——旧缓冲的
  *      内容与新尺寸错配，且旧指针可能还在别人手里。重建后**像素内容被重置**，
  *      故同时排入一条 `XG_RAW_EVENT_WINDOW_RESIZED` 原始事件。
+ *      ⚠ **旧缓冲的失效时机 = 尺寸变更那一刻**（不是"随窗口销毁"）：重建当场
+ *      释放旧缓冲 ⇒ 持有旧指针者**立刻**悬空。契约必须写明这一点，否则调用方
+ *      会按"随窗口销毁失效"去缓存它。
  *
  *      **原始事件队列有界**：容量固定（16 条），溢出时**丢最旧**并计数——绝不
  *      无界增长（内核禁动态分配失控）。丢的事件数由 `rawDropped` 如实记录。
+*      **毒事件不得堵队列**（P-10）：注入口**恒拒**某事件时，若把它留在队头，
+ *      后续事件**一条也送不出去**（且每次 pump 都在重复投递同一条）⇒ 拒绝即
+ *      **丢弃并计数**，队列继续前进；而**无人注册注入口**时事件**保留**在队列
+ *      里等注入口就位（那时"没人接收"不是"被拒绝"）。
  *
  *      **离屏后端没有原生窗口句柄**：`windowAskNative` 恒返回
  *      `XG_UNSUPPORTED` 且**不写出参**——**绝不返回伪指针**（伪指针会被上层
@@ -56,7 +63,8 @@ extern "C" {
 
 /* ── 离屏窗口对象（后端侧；内核句柄只作不透明令牌用） ───────────────────── */
 typedef struct XgOffscreenWindow {
-    void*    pixels;        ///< 绘制目标（owned：随窗口销毁释放；宽或高为 0 时为空）
+    void*    pixels;        ///< 绘制目标（owned：**随尺寸变更失效**（重建即释放旧
+                           ///< 缓冲）、随窗口销毁释放；宽或高为 0 时为空）
     uint32_t width;         ///< 宽（逻辑像素）
     uint32_t height;        ///< 高（逻辑像素）
     uint32_t bytesPerPixel; ///< 每像素字节数（恒 4：RGBA8/BGRA8）
@@ -171,8 +179,22 @@ XgStatus XgI_OffscreenPumpEvents(void* backend, int32_t timeoutMs, int32_t* hand
  * @param[in]  native 平台侧窗口对象（不可空）。
  * @param[out] outPixels 像素缓冲指针（borrowed；宽或高为 0 时为空；失败时不写）。
  * @return XG_OK / XG_BAD_PARAM（出参空）。
+ * @note ⚠ **失效时机 = 尺寸变更**（P-12）：改尺寸会重建绘制目标并**当场释放旧
+ *       缓冲** ⇒ 旧指针**立刻**悬空（不是"随窗口销毁才失效"）。持有者要么
+ *       每次现取，要么自己保证在改尺寸前不再使用它。
  */
 XgStatus XgI_OffscreenWindowPixels(void* native, const void** outPixels);
+
+/**
+ * 取离屏**表面**的像素缓冲（白盒：诊断与测试用）。
+ * @param[in]  native 平台侧表面对象（不可空）。
+ * @param[out] outPixels 像素缓冲指针（borrowed；失败时不写）。
+ * @return XG_OK / XG_BAD_PARAM（出参空）。
+ * @note 公共面**不**提供这条路（P-4）：公共面问的是"原生句柄"，像素缓冲不是
+ *       原生句柄 ⇒ `XgSurface_AskNativeHandle` 如实报"当前平台不暴露原生句柄"。
+ * @note ⚠ **失效时机 = 尺寸变更**：同窗口绘制目标（重建即释放旧缓冲）。
+ */
+XgStatus XgI_OffscreenSurfacePixels(void* native, const void** outPixels);
 
 #ifdef __cplusplus
 } /* extern "C" */

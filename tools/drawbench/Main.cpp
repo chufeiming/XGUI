@@ -154,13 +154,14 @@ int main(int argc, char** argv) {
     Step("XgSurface_Create(离屏 720x460 RGBA)", XgSurface_Create(&desc, &surface));
 
     const void* native = nullptr;
-    Step("XgSurface_AskNativeHandle", XgSurface_AskNativeHandle(surface, &native));
+    uint32_t stride = 0u;
+    Step("XgSurface_AskPixelBuffer", XgSurface_AskPixelBuffer(surface, &native, &stride));
     if (native == nullptr) {
         std::printf("\n无法取得像素缓冲，后续步骤跳过。\n");
         return 1;
     }
     uint8_t* pixels = static_cast<uint8_t*>(const_cast<void*>(native));
-    std::printf("  像素缓冲: %p\n", static_cast<void*>(pixels));
+    std::printf("  像素缓冲: %p（行跨度 %u 字节）\n", static_cast<void*>(pixels), stride);
 
     /* ── 3. 绘制资源 ───────────────────────────────────────────────────── */
     XgArena* arena = nullptr;

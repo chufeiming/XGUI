@@ -19,7 +19,8 @@
  *      **HiDPI 往返必须零误差**：同一坐标经"逻辑→物理→逻辑"回到原点，误差
  *      严格为 0（容差取 0）。取整后的因子必须是 1/4 的整数倍（04 篇 §6.4）。
  *------------------------------------------------------------------------------
- *  依赖:   xgui（平台公共头）、platform/internal/surfaceimpl（白盒，仅测试可见）
+ *  依赖:   xgui（平台公共头）、platform/internal/{surfaceimpl,offscreen}
+*          （白盒，仅测试可见）
  *  导出:   无（测试用例注册）
  *  不变量: 无
  *  线程:   单线程（另有一条用例专门验证跨线程访问被拒）
@@ -35,6 +36,7 @@
 
 #include <thread>
 
+#include "Platform/Internal/Offscreen.h"
 #include "Platform/Internal/SurfaceImpl.h"
 #include "XGUI/Platform/Clipboard.h"
 #include "XGUI/Platform/Cursor.h"
@@ -84,6 +86,16 @@ void makeSurfaceDesc(XgSurfaceDesc* desc) {
     desc->format = XG_SURFACE_FORMAT_R8G8B8A8;
     desc->usage = XG_SURFACE_USAGE_RENDER | XG_SURFACE_USAGE_READBACK;
     desc->isWindow = 0u;
+}
+
+/* 后端桩：该表面**没有 CPU 可见像素**（模拟 GPU 后端 / 窗口表面） */
+XgStatus surfacePixelsUnsupported(void* backend, void* native, const void** outPixels,
+                                  uint32_t* outStride) {
+    (void)backend;
+    (void)native;
+    (void)outPixels;
+    (void)outStride;
+    return XG_UNSUPPORTED;
 }
 
 } // namespace
@@ -220,10 +232,28 @@ XG_TEST(Platform, OffscreenSurfaceReportsFormatSizeAndPixelOrder) {
     CHECK_EQ(geom.pixelOrder, static_cast<long long>(XG_PIXEL_ORDER_RGBA));
     CHECK_EQ(geom.rebuildCount, 0);
 
-    /* 像素缓冲可写（borrowed 指针：调用方不得释放） */
+    /* 公共面**不**交出"原生句柄"（离屏后端**没有原生句柄** ⇒ 能力位与实际一致）：
+       公共面问的是"原生句柄"，像素缓冲不是原生句柄 ⇒ 如实报"当前平台不暴露
+       原生句柄"，且**不写出参**（绝不返回伪指针）。
+       ⚠ 像素另有一条**公共**通路：`XgSurface_AskPixelBuffer`（下面那条用例）。 */
+    const void* publicNative = reinterpret_cast<const void*>(0x1234);
+    CHECK_EQ(XgSurface_AskNativeHandle(surface, &publicNative),
+             static_cast<long long>(XG_PLATFORM_NO_SURFACE));
+    CHECK(publicNative == reinterpret_cast<const void*>(0x1234));
+
+    /* 像素缓冲走**公共面**（borrowed 指针：调用方不得释放） */
     const void* native = nullptr;
-    CHECK_EQ(XgSurface_AskNativeHandle(surface, &native), static_cast<long long>(XG_OK));
+    uint32_t stride = 0u;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &native, &stride), static_cast<long long>(XG_OK));
     CHECK(native != nullptr);
+    if (native == nullptr) {
+        /* 抗崩溃：取像素失败时**不得**解引用空指针（失败已由上面两行记录）。
+           绿色路径下本分支恒不进入 ⇒ 不改变任何断言口径。 */
+        CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+        XgPlatform_Shutdown();
+        return;
+    }
+    CHECK_EQ(stride, 64u * 4u);
     uint8_t* pixels = static_cast<uint8_t*>(const_cast<void*>(native));
     pixels[0] = 0x11u;
     pixels[1] = 0x22u;
@@ -255,8 +285,11 @@ XG_TEST(Platform, SurfaceResizeRebuildsBufferAndReports) {
     XgHandle surface = XG_HANDLE_NULL;
     CHECK_EQ(XgSurface_Create(&desc, &surface), static_cast<long long>(XG_OK));
 
+    /* 改尺寸前的像素缓冲（**公共面**通路；公共面不暴露"原生句柄"） */
     const void* before = nullptr;
-    CHECK_EQ(XgSurface_AskNativeHandle(surface, &before), static_cast<long long>(XG_OK));
+    uint32_t beforeStride = 0u;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &before, &beforeStride),
+             static_cast<long long>(XG_OK));
     CHECK(before != nullptr);
 
     XgSurfaceGeometry geom;
@@ -271,8 +304,18 @@ XG_TEST(Platform, SurfaceResizeRebuildsBufferAndReports) {
 
     /* 重建而非静默扩容：缓冲是新的，指针必须变 */
     const void* after = nullptr;
-    CHECK_EQ(XgSurface_AskNativeHandle(surface, &after), static_cast<long long>(XG_OK));
+    uint32_t afterStride = 0u;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &after, &afterStride),
+             static_cast<long long>(XG_OK));
     CHECK(after != before);
+    if (after == nullptr) {
+        /* 抗崩溃：取像素失败时不得解引用空指针（失败已由上面两行记录）。 */
+        CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+        XgPlatform_Shutdown();
+        return;
+    }
+    /* 步长必须与几何报告一致（同源 ⇒ 不会分叉） */
+    CHECK_EQ(afterStride, static_cast<long long>(geom.stride));
 
     /* 内容被重置（旧尺寸的像素不得残留在新缓冲里） */
     const uint8_t* pixels = static_cast<const uint8_t*>(after);
@@ -292,6 +335,86 @@ XG_TEST(Platform, SurfaceResizeRebuildsBufferAndReports) {
     CHECK_EQ(again.width, 128);
     CHECK_EQ(again.rebuildCount, 1);
 
+    CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+/* ── CPU 可见像素（批次 3 公共面：离屏渲染/缩略图/黄金快照的唯一合法入口） ── */
+
+XG_TEST(Platform, PixelBufferExposesOffscreenPixelsAndRejectsBadParams) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgSurfaceDesc desc;
+    makeSurfaceDesc(&desc);
+    XgHandle surface = XG_HANDLE_NULL;
+    CHECK_EQ(XgSurface_Create(&desc, &surface), static_cast<long long>(XG_OK));
+
+    /* 正例：离屏表面**有** CPU 可见像素 ⇒ 非空指针 + 正确步长 */
+    const void* pixels = nullptr;
+    uint32_t stride = 0u;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels, &stride), static_cast<long long>(XG_OK));
+    CHECK(pixels != nullptr);
+    CHECK_EQ(stride, 64u * 4u);
+
+    /* 步长与几何报告**同源**（两处不会分叉） */
+    XgSurfaceGeometry geom;
+    memset(&geom, 0, sizeof(geom));
+    CHECK_EQ(XgI_SurfaceAskGeometry(surface, &geom), static_cast<long long>(XG_OK));
+    CHECK_EQ(stride, static_cast<long long>(geom.stride));
+
+    /* `outStride` **可空**（契约明写） */
+    const void* pixels2 = reinterpret_cast<const void*>(0x1234);
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels2, nullptr), static_cast<long long>(XG_OK));
+    CHECK(pixels2 != nullptr);
+    CHECK(pixels2 == pixels);  /* 同一次取件必须给出同一个缓冲 */
+
+    /* 负例：出参空 ⇒ XG_BAD_PARAM；句柄空 ⇒ XG_BAD_PARAM（契约明写） */
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, nullptr, &stride),
+             static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(XgSurface_AskPixelBuffer(XG_HANDLE_NULL, &pixels, &stride),
+             static_cast<long long>(XG_BAD_PARAM));
+
+    /* 负例：句柄悬空 ⇒ XG_STALE_HANDLE */
+    CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels, &stride),
+             static_cast<long long>(XG_STALE_HANDLE));
+
+    XgPlatform_Shutdown();
+}
+
+XG_TEST(Platform, PixelBufferReportsNoCpuPixelsWhenBackendHasNone) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgSurfaceDesc desc;
+    makeSurfaceDesc(&desc);
+    XgHandle surface = XG_HANDLE_NULL;
+    CHECK_EQ(XgSurface_Create(&desc, &surface), static_cast<long long>(XG_OK));
+
+    /* 白盒：后端换成"没有 CPU 可见像素"的那一种（GPU 后端 / 窗口表面） */
+    const XgBackendOps* realOps = XgI_PlatformOps();
+    CHECK(realOps != nullptr);
+    XgBackendOps stub = *realOps;
+    stub.surfacePixels = &surfacePixelsUnsupported;
+    XgI_PlatformSetOpsForTesting(&stub);
+
+    /* 负例：必须如实报"没有 CPU 可见像素"，且**不写出参**（绝不交出指针） */
+    const void* pixels = reinterpret_cast<const void*>(0x1234);
+    uint32_t stride = 0xFFFFFFFFu;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels, &stride),
+             static_cast<long long>(XG_PLATFORM_NO_SURFACE));
+    CHECK(pixels == reinterpret_cast<const void*>(0x1234));
+    CHECK_EQ(stride, 0xFFFFFFFFu);
+
+    /* 负例之二：后端**根本没有**像素出口（op 缺席）⇒ 同样如实报 */
+    XgBackendOps noPixels = *realOps;
+    noPixels.surfacePixels = nullptr;
+    XgI_PlatformSetOpsForTesting(&noPixels);
+    const void* pixels2 = reinterpret_cast<const void*>(0x1234);
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels2, nullptr),
+             static_cast<long long>(XG_PLATFORM_NO_SURFACE));
+    CHECK(pixels2 == reinterpret_cast<const void*>(0x1234));
+
+    XgI_PlatformSetOpsForTesting(nullptr);
     CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
     XgPlatform_Shutdown();
 }

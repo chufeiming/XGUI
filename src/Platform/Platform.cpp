@@ -23,7 +23,8 @@
  *      **事件注入口也是受控的全局可变状态**（登记例外，同上）：`gEventSink` 由
  *      L5 注册（L1 → L5 的**反向接线**，因为平台层不得依赖上层）；没有注入口时
  *      平台层**不会**自行构造事件——否则就成了"平台层造事件"，违反 04 篇 §4.2
- *      的边界。
+ *      的边界。**平台关闭即注销注入口**：注入口指向 L5 的对象，平台关闭后那些
+ *      对象可能已析构 ⇒ 留着旧注入口 = 重新初始化后向已析构对象投递（悬空回调）。
  *
  *      **能力位查询的 32 位缺口**：`XgPlatform_AskCaps`/`HasCap` 的参数是
  *      32 位，而域 4（缩放与显示）的位值是 64 位（0x0000010000000000）——
@@ -39,6 +40,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：平台总入口）
+ *      2026-10-22  rev2  平台关闭即**注销事件注入口**（防悬空回调，P-3）；
+ *                      补 `XgI_PlatformHasEventSink`（区分"无人接收"与"被拒绝"）
+ *                      ＋ 仅测试用的后端操作表覆盖口子
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -74,6 +78,13 @@ PlatformInstance gPlatform = {};
  * ---------------------------------------------------------------------- */
 XgI_RawEventFn gEventSink = nullptr;
 void* gEventSinkUser = nullptr;
+
+/* ── 后端操作表覆盖（**仅测试用**的白盒口子） ─────────────────────────────
+ * 生产路径恒为 nullptr ⇒ 行为与"没有这个口子"完全一致。
+ * 用途：让单元测试复现真实后端的**能力缺口**（例如"后端没有 show 能力"）。
+ * 受控的全局可变状态（登记例外，理由同 `gEventSink`）。
+ * ---------------------------------------------------------------------- */
+const XgBackendOps* gOpsOverride = nullptr;
 
 /* ── 宿主对后端的硬需求 ───────────────────────────────────────────────────
  * 引擎的最低要求是"能拿到一个绘制目标"——没有绘制目标，整条渲染管线无从
@@ -217,6 +228,13 @@ XgStatus XgPlatform_Initialize(const XgPlatformOptions* opts) {
 }
 
 XgStatus XgPlatform_Shutdown(void) {
+    /* ⚠ **注入口必须复位**（P-3）：注入口是 L5 注册的**回调**，它指向 L5 的对象。
+       平台关闭后 L5 的那些对象可能已经析构 ⇒ 留着旧注入口 = 平台重新初始化后
+       仍会向**已析构的对象**投递（悬空回调 ⇒ 崩溃或更糟的静默写坏内存）。
+       ⇒ 关闭即注销：注入口与它的用户指针一起清空。 */
+    gEventSink = nullptr;
+    gEventSinkUser = nullptr;
+    gOpsOverride = nullptr;  /* 测试覆盖口子随平台实例一起失效（防悬空） */
     if (!gPlatform.ready) {
         return XG_OK;  /* 未初始化时关闭是幂等空操作 */
     }
@@ -420,6 +438,10 @@ XgStatus XgI_PlatformSetEventSink(XgI_RawEventFn sink, void* user) {
     return XG_OK;
 }
 
+bool XgI_PlatformHasEventSink(void) {
+    return gEventSink != nullptr;
+}
+
 XgStatus XgI_PlatformPostRawEvent(const XgRawEvent* raw) {
     if (raw == nullptr) {
         return XG_BAD_PARAM;
@@ -455,7 +477,14 @@ bool XgI_PlatformReady(void) {
 }
 
 const XgBackendOps* XgI_PlatformOps(void) {
+    if (gOpsOverride != nullptr) {
+        return gOpsOverride;  /* 仅测试用：见 XgI_PlatformSetOpsForTesting */
+    }
     return gPlatform.ready ? gPlatform.entry->ops : nullptr;
+}
+
+void XgI_PlatformSetOpsForTesting(const XgBackendOps* ops) {
+    gOpsOverride = ops;
 }
 
 void* XgI_PlatformBackend(void) {
