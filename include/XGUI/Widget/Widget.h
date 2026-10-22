@@ -38,6 +38,13 @@
  *      2026-10-20  rev2  追加 XgWidget_PumpDeferredDeletes / XgWidget_Shutdown
  *                       （清偿 09 篇 §12.1 E2-1 ②④：延迟删除的安全点释放与
  *                       退出清扫原本只有层内入口，宿主无从触发 ⇒ 事实上的泄漏）
+ *      2026-10-22  rev3  **批次 2 公共面冻结**（09 篇 §3.1.2）：
+ *                      · B2-1 **契约澄清**（**注释级，零 ABI 破坏**）：
+ *                        `XgPaintCtx.clip` 标注为**树空间**矩形；`XgWidgetPaintFn`
+ *                        标注「回调在**控件自己的局部原点**作画」＋「不得自行平移」。
+ *                      · B2-3 **追加** `XgPaintTreeOpts` ＋ `XgWidget_PaintTreeEx`
+ *                        （带设备缩放的绘制入口 ⇒ 兑现 `XgPaintCtx.scale` 的公共面
+ *                        承诺，缺口 D-08）；**不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_WIDGET_WIDGET_H
 #define XGUI_WIDGET_WIDGET_H
@@ -125,7 +132,7 @@ typedef enum XgWidgetState {
 typedef struct XgPaintCtx {
     int32_t        structSize;  ///< 结构大小（向前兼容守卫）
     void*          cmdSink;     ///< L4 绘制命令接收器（不透明句柄；类型由 07 篇收敛）
-    const XgRectF* clip;        ///< 当前裁剪矩形（逻辑像素；借用视图）
+    const XgRectF* clip;        ///< 当前裁剪矩形（**树空间**；逻辑像素；借用视图）
     const XgStyleTable* style;  ///< 本控件编译后的样式属性表（借用视图）
     float          scale;       ///< 设备缩放（分数缩放时非整数）
     float          deviceScale; ///< 设备像素缩放（供像素对齐用）
@@ -139,6 +146,15 @@ typedef struct XgPaintCtx {
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_WIDGET_STATE_MUTATED 绘制回调内尝试修改状态（修改未生效）。
  * @note 回调在渲染层的绘制阶段被调用；它**不得**修改控件状态。
+ * @note ⚠ **坐标空间（批次 2 公共面冻结 B2-1 澄清，09 篇 §3.1.2）**：
+ *       **回调在「控件自己的局部原点」作画** —— 即回调提交的几何以**本控件的
+ *       局部坐标**表达（控件盒的左上角为原点），**不是**画布原点、也不是树空间
+ *       绝对坐标。引擎在**录制期**把非零偏移控件的几何按「父累计偏移 ＋ 自身
+ *       bounds 原点」**平移**到树空间（`src/Widget/Internal/PaintSpace.h`）。
+ *       ⇒ 宿主自定义 painter **不得**自己再做平移（否则**双重平移且编译器不报错**）。
+ * @note ⚠ `ctx->clip` 与本条**同空间**：它是**树空间**矩形（树空间 = 控件树所在的
+ *       窗口空间；已含平移）⇒ 裁剪与几何**不同空间**，控件**不能**直接拿
+ *       `ctx->clip` 与自己提交的局部几何求交。
  * @see XgWidget_SetPaintHandler()
  */
 typedef XgStatus (*XgWidgetPaintFn)(XgWidget w, XgPaintCtx* ctx, void* user);
@@ -395,6 +411,40 @@ XgStatus XgWidget_SetPaintHandler(XgWidget w, XgWidgetPaintFn fn, void* user);
  * @see XgWidget_SetPaintHandler()
  */
 XgStatus XgWidget_PaintTree(XgWidget root, void* cmdSink, const XgRectI* viewport);
+
+/// 「控件树 → 像素」绘制入口的**可选参数**（向前兼容守卫）。[STABLE]
+///
+/// @note `structSize` **必须**等于 `sizeof(XgPaintTreeOpts)`；不等于即
+///       `XG_BAD_PARAM`（**版本守卫**：宁可拒绝，不猜）。
+typedef struct XgPaintTreeOpts {
+    int32_t structSize;   ///< 结构大小（必须 = sizeof(XgPaintTreeOpts)）
+    float   scale;        ///< 设备缩放（<= 0 视为 1.0）
+    float   deviceScale;  ///< 设备像素缩放（<= 0 视为 scale）
+} XgPaintTreeOpts;
+
+/**
+ * @brief 「控件树 → 像素」绘制入口的**带缩放**变体。[STABLE]
+ * @param[in] root     控件树的根（子树自它向下遍历）。
+ * @param[in] cmdSink  绘制命令接收器（**不透明**；与 `XgPaintCtx.cmdSink` 同一约定）。
+ * @param[in] viewport 视口矩形（设备空间；可空 ⇒ 用根控件自身几何）。
+ * @param[in] opts     可选参数（**可空** ⇒ 等价于 `XgWidget_PaintTree`，缩放恒为 1.0）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    root 无效或 cmdSink 为空，或 opts->structSize 不等于
+ *                         `sizeof(XgPaintTreeOpts)`（**版本守卫**：宁可拒绝，不猜）。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **为什么需要它**（批次 2 公共面冻结 B2-3，09 篇 §3.1.2；缺口 D-08）：
+ *       `XgPaintCtx.scale` 承诺"设备缩放（**分数缩放时非整数**）"，而
+ *       `XgWidget_PaintTree` 把缩放**写死 1.0f** ⇒ 公共面承诺**无实现兑现**；
+ *       公共面虽有 `XgHiDpi_AskScaleFactor`，但**没有**把缩放送进绘制的入口
+ *       ⇒ 宿主拿到缩放因子也无处可用。
+ * @note `opts->scale <= 0` 视为 **1.0**；`opts->deviceScale <= 0` 视为 `opts->scale`。
+ * @note 本导出**不改变**任何既有行为：`opts == nullptr` 时与 `XgWidget_PaintTree`
+ *       **逐条一致**（含平移、裁剪链归一与绘制期禁重入）。
+ * @see XgWidget_PaintTree()
+ */
+XgStatus XgWidget_PaintTreeEx(XgWidget root, void* cmdSink, const XgRectI* viewport,
+                               const XgPaintTreeOpts* opts);
 
 /**
  * @brief 请求/撤销某控件的键盘焦点。[STABLE]

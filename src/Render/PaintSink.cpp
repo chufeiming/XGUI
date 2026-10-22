@@ -20,15 +20,13 @@
  *      **状态栈深度与命令流成对**：PushState/PopState 既写命令流也维护内部
  *      深度计数，深度不匹配时立即报错。理由：状态栈失衡会让"pop 出一个
  *      不存在的状态"变成**读到未初始化内存**——在渲染期那是一帧乱码，
- *      在录制期它只是一个可判定的错误码。
- *
- *      **reserved 字段在拷贝时归零**：PaintCmd.h 要求 reserved 恒为 0，
- *      "保证记录可逐字节比较"。调用方若塞了脏值，Sink 在拷贝时抹平——
- *      不变式属于**命令流**，不属于调用方的临时结构。
+ *      在录制期它只是一个可判定的错误码。命令记录的 reserved 在拷贝时归零
+ *      （PaintCmd.h 要求 reserved 恒为 0 ⇒ 记录可逐字节比较；调用方塞的脏
+ *      值由 Sink 抹平——不变式属于**命令流**，不属于调用方的临时结构）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、render/damage、render/paintcmd、render/paintsink
  *  导出:   XgPaintSink_Create/Emit/PushState/PopState/BeginLayer/EndLayer/
- *          Freeze/AskCount/Reset
+ *          Freeze/AskCount/AskArena/Reset（PaintSink.h 的 10 个导出）
  *  不变量: 命令条目数 <= XG_PAINT_MAX_COMMANDS；状态栈深度与层深度成对；
  *          冻结后不可再提交命令；命令记录的 reserved 恒为 0
  *  线程:   ctx-confined（一个 Sink 同一时刻仅一个线程使用）；冻结产出的
@@ -36,6 +34,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
+ *      2026-10-22  rev2  实现 `XgPaintSink_AskArena`（批次 2 公共面冻结 B2-2）：
+ *                      追加**新导出**、不改任何既有行为 ⇒ 既有 ABI 零破坏。
  *============================================================================*/
 #include "XGUI/Render/PaintSink.h"
 
@@ -320,6 +320,17 @@ XgStatus XgPaintSink_AskCount(const XgPaintSink* sink, uint32_t* n) {
         return XG_BAD_PARAM;
     }
     *n = sink->cmdCount;
+    return XG_OK;
+}
+
+XgStatus XgPaintSink_AskArena(const XgPaintSink* sink, XgArena** out) {
+    if (sink == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    /* ⚠ **只借不还**：返回的是 sink 自己持有的那个 arena ⇒ 调用方不得释放它。
+     *   它的作用是"让跨命令流存活期的资源（路径/字形实例）落到**命令流所属**的
+     *   分配器上"（批次 2 公共面冻结 B2-2，09 篇 §3.1.2）⇒ 寿命自动对齐。 */
+    *out = sink->arena;
     return XG_OK;
 }
 

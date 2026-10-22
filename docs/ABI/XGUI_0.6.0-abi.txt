@@ -1574,6 +1574,7 @@ XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	uint32_t	aaMode
 XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	uint32_t	blend
 XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	uint32_t	clipId
 XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	uint32_t	flags
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_AskArena	const XgPaintSink* sink, XgArena** out
 XGUI/Render/PaintSink.h	FUNC	XgPaintSink_AskCount	const XgPaintSink* sink, uint32_t* n
 XGUI/Render/PaintSink.h	FUNC	XgPaintSink_BeginLayer	XgPaintSink* sink, const XgDamageRect* bounds
 XGUI/Render/PaintSink.h	FUNC	XgPaintSink_Create	XgArena* arena, XgPaintSink** out
@@ -2608,6 +2609,7 @@ XGUI/Widget/Widget.h	FUNC	XgWidget_AskStats	XgWidgetStats* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_Create	XgWidgetKind kind, XgHandle parent, XgWidget* out
 XGUI/Widget/Widget.h	FUNC	XgWidget_DestroyNow	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_PaintTree	XgWidget root, void* cmdSink, const XgRectI* viewport
+XGUI/Widget/Widget.h	FUNC	XgWidget_PaintTreeEx	XgWidget root, void* cmdSink, const XgRectI* viewport, const XgPaintTreeOpts* opts
 XGUI/Widget/Widget.h	FUNC	XgWidget_PumpDeferredDeletes	void
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRelayout	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRepaint	XgWidget w
@@ -2624,6 +2626,9 @@ XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	const	XgStyleTable* style
 XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	float	deviceScale
 XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	float	scale
 XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	int32_t	structSize
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	float	deviceScale
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	float	scale
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	int32_t	structSize
 XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	XgA11yDescribeFn	a11yDescribe
 XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	XgWidgetArrangeFn	arrange
 XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	XgWidgetHitFn	hitTest

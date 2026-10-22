@@ -39,6 +39,11 @@
  *      2026-10-22  rev2  归入 **L2 契约分组**（XG_CONTRACT_TEST）——本文件进
  *                       独立的契约测试二进制（ctest 条目 `xgui_contracts`），
  *                       契约红了与行为红了在 CI 上分开显示；**断言一条未改**
+ *      2026-10-22  rev3  追加**批次 2 公共面冻结**的契约断言
+ *                       （`Batch2PublicSurfaceAdditionsAreFrozen`）：钉住
+ *                       B2-2 `XgPaintSink_AskArena`、B2-3 `XgPaintTreeOpts` ＋
+ *                       `XgWidget_PaintTreeEx` 的签名与布局，并钉住
+ *                       **既有导出未变**（`XgWidget_PaintTree` 仍是三参）。
  *============================================================================*/
 #include <stddef.h>
 
@@ -53,11 +58,13 @@
 #include "XGUI/App/Loop.h"
 #include "XGUI/App/Plugin.h"
 #include "XGUI/App/Resource.h"
+#include "XGUI/Render/PaintSink.h"
 #include "XGUI/Shell/Menu.h"
 #include "XGUI/Shell/Notify.h"
 #include "XGUI/Shell/Shell.h"
 #include "XGUI/Shell/TitleBar.h"
 #include "XGUI/Shell/Tray.h"
+#include "XGUI/Widget/Widget.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -231,4 +238,51 @@ XG_CONTRACT_TEST(Headers, EnumsHaveZeroSentinel) {
     CHECK_EQ(XG_TITLEBAR_MINIMIZE, 0);
     CHECK_EQ(XG_EXTENSION_POINT_PLATFORM, 0);
     CHECK_EQ(XG_NOTIFY_INFO, 0);
+}
+
+/* ── 批次 2 公共面冻结（B2-2 / B2-3）的新增导出契约 ───────────────────────── */
+
+XG_CONTRACT_TEST(Headers, Batch2PublicSurfaceAdditionsAreFrozen) {
+    /* ⚠ 本用例是**批次 2 公共面冻结**的契约钉子（09 篇 §3.1.2）：
+     *   ① B2-2 `XgPaintSink_AskArena`：追加新导出 ⇒ 既有 ABI 零破坏；
+     *   ② B2-3 `XgPaintTreeOpts` ＋ `XgWidget_PaintTreeEx`：带设备缩放的绘制入口
+     *      ⇒ 兑现 `XgPaintCtx.scale` 的公共面承诺（缺口 D-08）。
+     *   两条都**只追加**、**不改任何既有签名** ⇒ 下面最后一段把"既有导出未变"
+     *   也钉住（否则"顺手改了旧签名"不会被任何机器发现）。 */
+
+    /* ① `XgPaintTreeOpts` 的 **structSize 打头** ＋ 自洽（版本守卫的载体）。 */
+    static_assert(offsetof(XgPaintTreeOpts, structSize) == 0,
+                  "XgPaintTreeOpts 的 structSize 必须打头");
+    CHECK_EQ(static_cast<long long>(offsetof(XgPaintTreeOpts, structSize)), 0);
+    /* ⚠ 不能断言"自己写进去的值等于自己写进去的值"（**恒真**）⇒ 断言**字段偏移**：
+     *   ABI 的实质是偏移（不是顺序）；偏移变了才是宿主会被静默越界读的那种变。
+     *   （"调用方用 sizeof 自校验后能被实现接受"那条**行为**断言在行为组
+     *   `FocusRing.PaintTreeExRejectsWrongStructSize` 里。） */
+    CHECK_EQ(static_cast<long long>(offsetof(XgPaintTreeOpts, scale)),
+             static_cast<long long>(offsetof(XgPaintTreeOpts, structSize) +
+                                    static_cast<long long>(sizeof(int32_t))));
+    /* 缩放两字段**相邻且等宽**（float）⇒ 布局不会因插入而错位。 */
+    CHECK_EQ(static_cast<long long>(offsetof(XgPaintTreeOpts, deviceScale)) -
+                 static_cast<long long>(offsetof(XgPaintTreeOpts, scale)),
+             static_cast<long long>(sizeof(float)));
+
+    /* ② 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*askArena)(const XgPaintSink*, XgArena**) = &XgPaintSink_AskArena;
+    XgStatus (*paintTreeEx)(XgWidget, void*, const XgRectI*, const XgPaintTreeOpts*) =
+        &XgWidget_PaintTreeEx;
+    /* ⚠ **不能**断言"函数地址非空"（**恒真**：取址必非空 ⇒ 恒真断言是假绿灯）⇒
+     *   改为**真的调用它**，断言公开面在参数非法时**明确拒绝**（而不是"碰巧没崩"）。 */
+    XgArena* arenaOut = nullptr;
+    CHECK_EQ(askArena(nullptr, &arenaOut), static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(paintTreeEx(XG_HANDLE_NULL, nullptr, nullptr, nullptr),
+             static_cast<long long>(XG_BAD_PARAM));
+
+    /* ③ **既有导出未变**：`XgWidget_PaintTree` 仍是三参（无缩放变体塞进旧签名）。 */
+    XgStatus (*paintTree)(XgWidget, void*, const XgRectI*) = &XgWidget_PaintTree;
+    CHECK_EQ(paintTree(XG_HANDLE_NULL, nullptr, nullptr), static_cast<long long>(XG_BAD_PARAM));
+    /* `XgPaintCtx` 的字段顺序与类型未变（`scale`/`deviceScale` 仍是 float）。 */
+    static_assert(sizeof(((XgPaintCtx*)nullptr)->scale) == sizeof(float),
+                  "XgPaintCtx::scale 必须是 float");
+    static_assert(offsetof(XgPaintCtx, scale) < offsetof(XgPaintCtx, deviceScale),
+                  "XgPaintCtx 的字段顺序未变");
 }

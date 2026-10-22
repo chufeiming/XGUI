@@ -23,6 +23,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段一：基础契约聚合）
+ *      2026-10-22  rev2  **升 minor 0.5.0 → 0.6.0**（批次 2 公共面冻结落地）：
+ *                      公共面**纯追加**（`XgPaintSink_AskArena` ＋
+ *                      `XgPaintTreeOpts`/`XgWidget_PaintTreeEx`），**不改任何既有
+ *                      签名** ⇒ 按 18 篇 §3 的"ABI 冻结粒度 = minor"口径，
+ *                      同一个版本名不得对应两套 ABI ⇒ 随之升 minor 并重拍快照。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H
@@ -38,7 +43,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 5
+#define XGUI_VERSION_MINOR 6
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

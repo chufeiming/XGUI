@@ -7,55 +7,31 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **删除是两段式的，且两段的语义不对称**：摘除段（RequestDestroy）立即
- *      生效——控件从父链消失、状态转为 DEFERRED_DELETE，句柄**仍可查询**；
- *      释放段（安全点）才真正归还槽位。这样"用户看不到已删控件"与"派发栈
- *      里持有的句柄不会瞬间悬空"两个诉求同时成立（09 篇 §2.5）。Qt 的
- *      `deleteLater` 全程延迟，删除后控件仍参与布局与绘制——那正是"点了删除
- *      但按钮还闪一下"的来源。
- *
- *      **父子树不变式由"两侧同改"保证**：挂载与摘除都只做指针改写，父链的
- *      firstChild/lastChild 与子节点的 parent/prevSibling/nextSibling 在**同
- *      一个函数**里一起更新。不存在"只改了父的子链、忘了改子的 parent"这种
- *      中间态——那会让树遍历漏节点或重复访问。
+ *      **删除是两段式的，两段语义不对称**：摘除段（RequestDestroy）立即生效——
+ *      控件从父链消失、状态转为 DEFERRED_DELETE，句柄**仍可查询**；释放段（安全
+ *      点）才真正归还槽位 ⇒ "用户看不到已删控件"与"派发栈里持有的句柄不会瞬间
+ *      悬空"同时成立（09 篇 §2.5；Qt 的 `deleteLater` 全程延迟 ⇒ 控件仍参与布局
+ *      与绘制，那正是"点了删除但按钮还闪一下"的来源）。父子树不变式由"两侧同改"
+ *      保证：挂载与摘除只做指针改写，父链与子链在**同一个函数**里一起更新。
  *
  *      **绘制期状态冻结**：绘制回调内调用任何修改型 API 一律返回
- *      XG_WIDGET_STATE_MUTATED 且修改不生效（09 篇 §3.3）。理由是绘制是
- *      **读**操作，中途改状态会产生"这一帧画新的、下一帧又变"的半更新画面，
- *      更糟的是 L4 正用该控件的样式做裁剪计算，中途被改会让渲染图与内容
- *      不一致。
+ *      XG_WIDGET_STATE_MUTATED 且修改不生效（09 篇 §3.3）——中途改状态会得到
+ *      "这一帧画新的、下一帧又变"的半更新画面，且 L4 正用该控件样式算裁剪。
+ *      控件树深度由用户数据决定 ⇒ 全部树遍历（子树标记/子树释放/绘制派发/深度测
+ *      量）走**显式栈**（上限 XG_WIDGET_TREE_DEPTH_MAX = 1000）；重绘/重排标记
+ *      只改布尔位与祖先链指针 ⇒ 热路径零分配。
  *
- *      **遍历一律显式栈**：控件树深度由用户数据决定，递归遍历会爆栈。本文件
- *      的所有树遍历（子树标记、子树释放、绘制派发、深度测量）都用显式栈，
- *      深度上限 XG_WIDGET_TREE_DEPTH_MAX = 1000。
- *
- *      **热路径零分配**：重绘/重排标记只改布尔位与祖先链指针，**不分配**。
- *      绘制派发复用线程局部的栈缓冲（首次使用后不再增长），避免每帧堆分配。
- *
- *      **裁剪落点（核心算）**：**子项裁剪在核心算**（PanelImpl.h 的约定："裁剪的
- *      实际落点在核心"）——核心按"父裁剪 ∩ 父矩形"算子项裁剪；面板要求"裁到内容
- *      区"时，核心先读 `XgPanel_AskClipChildren()` 与 `XgPanel_AskContentRect()`
- *      （**公共**导出），把子项裁剪收窄成"父裁剪 ∩ 面板内容区"。**只影响绘制**：
- *      分配矩形一个字节都不改。嵌套逐层求交 ⇒ **内层无法"放开"祖先的裁剪**。
- *
- *      **树的空间合成接入绘制（rev5）**：控件的默认绘制器按**自己的局部原点**作
- *      画 ⇒ 此前子控件一律画在**画布原点**（09 篇 §3.1.1 缺口）。rev5：① 按"父
- *      累计偏移 + 子 bounds 原点"折算**树空间原点**，在**录制期**平移子控件的几何
- *      （`PaintSpace.h`）；② 把此前**两条**裁剪链（几何链 / 设备链）**归成一条
- *      树空间链**——两条链此前在不同空间求交 ⇒ 面板的子项裁剪正好差一个面板的绝
- *      对偏移（**像素数对、位置错**）；③ 交给控件的裁剪是**树空间**矩形（与控件被
- *      平移后的几何同空间）。详见 `WidgetCore.h` / `PaintSpace.h`。
- *
- *      **像素级裁剪走命令流既有的矩形裁剪通道**：CPU 光栅把"层包围盒"当裁剪用
- *      ⇒ 核心在裁剪子树前后各发一条 `PUSH_LAYER`/`POP_LAYER`。⚠ 命令流的 `clipId`
- *      通道**没有裁剪表**（07 篇 §14.1 ②）⇒ 暂走层通道；公共面补上 `XgClipEntry`
- *      载荷后**只需换掉 beginClip/endClip 两处**。
+ *      **裁剪与几何都落在核心**：子项裁剪 = "父裁剪 ∩ 面板内容区"（核心读公共
+ *      的 `XgPanel_AskClipChildren()` 与 `XgPanel_AskContentRect()`），嵌套逐层求
+ *      交 ⇒ 内层无法"放开"祖先的裁剪；绘制期几何按**树空间**折算、两条裁剪链归
+ *      一为一条（09 篇 §3.1.1）。**只影响绘制**：分配矩形一个字节都不改。命令
+ *      流的 `clipId` 通道尚无裁剪表 ⇒ 像素级裁剪暂走层通道（07 篇 §14.1 ②）。
  *------------------------------------------------------------------------------
  *  依赖:   widget/internal/widgetcore、widget/internal/interactionstate、
  *          core/mem、core/thread、core/status、core/handle、draw/rect、
  *          layout/layout、render/damage、render/paintsink、widget/widget、
  *          widget/panel、widget/style、widget/a11y、widget/interaction
- *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 21 个导出）
+ *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 22 个导出）
  *  不变量: ① 活节点恰有一个槽位，句柄 (slot, gen) 与槽位表一致；
  *          ② 父链与子链双向一致（摘除时两侧同改）；
  *          ③ DEFERRED_DELETE 节点不在任何父链上，但句柄仍可解析；
@@ -67,18 +43,18 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
- *      2026-10-22  rev2  补三条公共导出：XgWidget_PaintTree、XgWidget_SetFocus、
- *                      XgWidget_AskFocusOrder
- *      2026-10-22  rev3  **槽位表去墓碑化**（L7 残余泄漏归零）：改为开放寻址哈
- *                      希表，退役即摘除 ⇒ 表规模由"并发存活控件数"封顶；句柄值、
- *                      槽位号分配序列、回收顺序（LIFO）、退役规则、查找与失效判定
- *                      逐条不变（ABA 防护强度不变）
- *      2026-10-22  rev4  **Panel 的子项裁剪真正生效**：子项裁剪 = "父裁剪 ∩ 内容
- *                      区"并发出矩形裁剪通道 ⇒ 越界子项的**像素**被裁掉；布局几
- *                      何不变
+ *      2026-10-22  rev2  补三条公共导出：XgWidget_PaintTree / _SetFocus /
+ *                      _AskFocusOrder
+ *      2026-10-22  rev3  **槽位表去墓碑化**（L7 残余泄漏归零）：开放寻址哈希表，
+ *                      退役即摘除 ⇒ 表规模由"并发存活控件数"封顶；句柄/回收/查找
+ *                      语义逐条不变（ABA 防护强度不变）
+ *      2026-10-22  rev4  **Panel 子项裁剪真正生效**：子项裁剪 = "父裁剪 ∩ 内容区"
+ *                      ⇒ 越界子项的**像素**被裁掉；布局几何不变
  *      2026-10-22  rev5  **树的空间合成接入绘制**（E8 批次 1）：录制期平移几何 +
- *                      裁剪链归一为**一条树空间链**；交给控件的裁剪是树空间矩形；
- *                      分配矩形一个字节都不改；绘制期禁止重入（`XG_WIDGET_BUSY`）
+ *                      裁剪链归一为**一条树空间链**；绘制期禁重入（`XG_WIDGET_BUSY`）；
+ *                      详见 09 篇 §3.1.1
+ *      2026-10-22  rev6  **批次 2 公共面冻结 B2-3**：新增 `XgWidget_PaintTreeEx`
+ *                      （带缩放入口 ⇒ 兑现 D-08）；`XgWidget_PaintTree` 委托之
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -1785,16 +1761,38 @@ XgStatus XgWidget_Shutdown(void) {
  * ──────────────────────────────────────────────────────────────────────── */
 
 XgStatus XgWidget_PaintTree(XgWidget root, void* cmdSink, const XgRectI* viewport) {
+    /* **薄封装**：无参数变体 = `opts == nullptr` ⇒ 缩放恒 1.0 ⇒ 与历史行为
+     * **逐条一致**（含平移、裁剪链归一与绘制期禁重入）。 */
+    return XgWidget_PaintTreeEx(root, cmdSink, viewport, nullptr);
+}
+
+XgStatus XgWidget_PaintTreeEx(XgWidget root, void* cmdSink, const XgRectI* viewport,
+                               const XgPaintTreeOpts* opts) {
     if (cmdSink == nullptr) {
         return XG_BAD_PARAM;  /* 没有接收器 ⇒ 无处可画 */
+    }
+    /* ⚠ **版本守卫**：structSize 不对 ⇒ **拒绝**（不猜、不按"能读多少读多少"）。
+     *   宁可拒绝，也不把一份**布局不同**的参数结构按旧布局解释。 */
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XgPaintTreeOpts))) {
+        return XG_BAD_PARAM;
     }
     XgPaintCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.structSize = static_cast<int32_t>(sizeof(XgPaintCtx));
     ctx.cmdSink = cmdSink;
     ctx.style = nullptr;
-    ctx.scale = 1.0f;
-    ctx.deviceScale = 1.0f;
+    /* 缩放：`<= 0` 视为 1.0（缺省）；`deviceScale` 缺省跟随 `scale`
+     * （公共头的契约是"设备像素缩放（供像素对齐用）"⇒ 两者同值是合法且最常见的）。 */
+    float scale = 1.0f;
+    float deviceScale = 1.0f;
+    if (opts != nullptr) {
+        if (opts->scale > 0.0f) {
+            scale = opts->scale;
+        }
+        deviceScale = (opts->deviceScale > 0.0f) ? opts->deviceScale : scale;
+    }
+    ctx.scale = scale;
+    ctx.deviceScale = deviceScale;
     XgRectF clip;
     if (viewport != nullptr) {
         (void)XgRectI_ToRectF(viewport, &clip);

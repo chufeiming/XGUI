@@ -27,6 +27,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L4 渲染与合成）
+ *      2026-10-22  rev2  追加 `XgPaintSink_AskArena`（批次 2 公共面冻结 B2-2）：
+ *                      追加**新导出**、不改任何既有签名 ⇒ 既有 ABI 零破坏。
  *============================================================================*/
 #ifndef XGUI_RENDER_PAINTSINK_H
 #define XGUI_RENDER_PAINTSINK_H
@@ -134,6 +136,25 @@ XgStatus XgPaintSink_AskCount(const XgPaintSink* sink, uint32_t* n);
  * @note 用于"重录一帧"的场景；重置后状态栈与层栈一并清空。
  */
 XgStatus XgPaintSink_Reset(XgPaintSink* sink);
+
+/**
+ * @brief 查询命令接收端**所属的作用域分配器**。[STABLE]
+ * @param[in]  sink 命令接收端。
+ * @param[out] out  接收端所属的分配器（borrowed；**不得**释放、**不得**销毁）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM sink/out 为空。
+ * @note **为什么需要它**（批次 2 公共面冻结 B2-2，09 篇 §3.1.2）：命令里的
+ *       **路径/字形实例**是 borrowed 指针，其寿命必须覆盖**命令流的寿命**。
+ *       控件层在**录制期平移**几何时会重写路径/字形（`src/Widget/Internal/
+ *       PaintSpace.h`）⇒ 那份重写产物若落在**临时 arena**里，而宿主又**跨帧**
+ *       保留命令流（10 篇 §3.1 条件 1 的"全分离"模式）⇒ 命令流会指向已释放的内存。
+ *       ⇒ 宿主用本 API 取到**命令流所属的 arena**，把这类资源落进它 ⇒ 寿命自动对齐。
+ * @note 返回的是**借用**指针：调用方**不得**销毁该 arena，也不得假设它与
+ *       `XgPaintSink_Create` 传入的 arena 是同一个（实现可换绑，但**必须**保证
+ *       资源落在**该 sink 所属**的分配器上）。
+ * @see XgPaintSink_Create()
+ */
+XgStatus XgPaintSink_AskArena(const XgPaintSink* sink, XgArena** out);
 
 #ifdef __cplusplus
 } /* extern "C" */

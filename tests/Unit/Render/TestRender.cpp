@@ -32,6 +32,9 @@
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-20  rev2  补"行前导空隙"回归用例（填充/描边各一）
+ *      2026-10-23  rev3  补 **B2-2 `XgPaintSink_AskArena` 的行为用例**
+ *                      （批次 2 公共面冻结）：问回来的必须是**该接收端自己的**
+ *                      分配器；参数非法时**不得**写出参。
  *============================================================================*/
 #include <string.h>
 
@@ -290,6 +293,36 @@ XG_TEST(Render, PaintSinkRejectsBadStateBalance) {
     CHECK_EQ(XgPaintSink_PopState(sink), XG_RANGE);
     /* 无已开启的层时结束层 ⇒ XG_RANGE。 */
     CHECK_EQ(XgPaintSink_EndLayer(sink), XG_RANGE);
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(Render, PaintSinkAskArenaReturnsOwningArena) {
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(64u * 1024u, &arena), XG_OK);
+    XgPaintSink* sink = nullptr;
+    CHECK_EQ(XgPaintSink_Create(arena, &sink), XG_OK);
+
+    /* 正例：问回来的必须是**这个接收端自己的**分配器（批次 2 B2-2）——
+     * 资源落到命令流所属的 arena ⇒ 寿命自动对齐（否则跨命令流存活期的
+     * 路径/字形资源会挂在别的分配器上）。 */
+    XgArena* asked = nullptr;
+    CHECK_EQ(XgPaintSink_AskArena(sink, &asked), XG_OK);
+    CHECK(asked == arena);
+    /* 重复问 ⇒ 同一个指针（不是每次现造一个）。 */
+    XgArena* askedAgain = nullptr;
+    CHECK_EQ(XgPaintSink_AskArena(sink, &askedAgain), XG_OK);
+    CHECK(askedAgain == asked);
+
+    /* 负例 1：接收端为空 ⇒ 参数非法。 */
+    CHECK_EQ(XgPaintSink_AskArena(nullptr, &asked), XG_BAD_PARAM);
+    /* 负例 2：出参为空 ⇒ 参数非法。 */
+    CHECK_EQ(XgPaintSink_AskArena(sink, nullptr), XG_BAD_PARAM);
+    /* 负例 3：参数非法时**不得**写出参（否则调用方会拿到半初始化指针）。 */
+    XgArena* sentinel = reinterpret_cast<XgArena*>(static_cast<uintptr_t>(0x1));
+    XgArena* untouched = sentinel;
+    CHECK_EQ(XgPaintSink_AskArena(nullptr, &untouched), XG_BAD_PARAM);
+    CHECK(untouched == sentinel);
+
     XgArena_Destroy(arena);
 }
 

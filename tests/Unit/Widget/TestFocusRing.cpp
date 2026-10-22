@@ -32,6 +32,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L7 公共面新增三条导出的单元测试）
+ *      2026-10-23  rev2  补 **B2-3 `XgWidget_PaintTreeEx` 的行为用例**
+ *                      （批次 2 公共面冻结）：缩放必须**真的进到绘制上下文**
+ *                      （公共头承诺"分数缩放时非整数"）、版本守卫必须拒收错
+ *                      structSize、`opts == nullptr` 必须与旧入口**逐条等价**。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -240,6 +244,28 @@ XgStatus paintViaInternal(XgWidget root, const XgRectI* viewport, XgPaintSink* s
     return XG_OK;
 }
 
+/// 公共入口 `XgWidget_PaintTreeEx` 跑一次，返回冻结后的命令流。
+///
+/// @param[in]  root     树根。
+/// @param[in]  viewport 视口（设备空间）。
+/// @param[in]  sink     绘制命令接收器（L4 的 XgPaintSink*）。
+/// @param[in]  opts     可选参数（可空 ⇒ 等价于 `XgWidget_PaintTree`）。
+/// @param[out] out      结果。
+/// @return XG_OK 成功。
+XgStatus paintViaPublicEx(XgWidget root, const XgRectI* viewport, XgPaintSink* sink,
+                          const XgPaintTreeOpts* opts, PaintRun* out) {
+    memset(out, 0, sizeof(*out));
+    const XgStatus st = XgWidget_PaintTreeEx(root, sink, viewport, opts);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (XgPaintSink_Freeze(sink, &out->stream) != XG_OK) {
+        return XG_STALE_HANDLE;
+    }
+    out->count = static_cast<int32_t>(out->stream.count);
+    return XG_OK;
+}
+
 /// 绘制期探针：在绘制回调里改焦点（必须被拒）。
 XgStatus gPaintFocusStatus = XG_OK;
 XgWidget gPaintFocusTarget = XG_HANDLE_NULL;
@@ -249,6 +275,28 @@ XgStatus onFocusProbePaint(XgWidget w, XgPaintCtx* ctx, void* user) {
     (void)ctx;
     (void)user;
     gPaintFocusStatus = XgWidget_SetFocus(gPaintFocusTarget, true);
+    return XG_OK;
+}
+
+/// 绘制期缩放探针：记录绘制回调**实际看到**的缩放（批次 2 B2-3 的行为钉子）。
+///
+/// ⚠ 为什么必须从**回调里**看：`XgPaintCtx.scale` 的公共头承诺是"设备缩放
+///   （**分数缩放时非整数**）"⇒ 断言只能钉在"回调实际收到的值"上；
+///   断言"入口返回了 XG_OK"或"结构体字段在"都是**恒真**的。
+struct ScaleProbe {
+    bool  called;
+    float scale;
+    float deviceScale;
+};
+
+XgStatus onScaleProbePaint(XgWidget w, XgPaintCtx* ctx, void* user) {
+    (void)w;
+    ScaleProbe* probe = static_cast<ScaleProbe*>(user);
+    if (probe != nullptr && ctx != nullptr) {
+        probe->called = true;
+        probe->scale = ctx->scale;
+        probe->deviceScale = ctx->deviceScale;
+    }
     return XG_OK;
 }
 
@@ -588,5 +636,139 @@ XG_TEST(FocusRing, PaintTreeRejectsBadParameters) {
              static_cast<long long>(XG_STALE_HANDLE));
 
     XgArena_Destroy(arena);
+    destroyTree(tree);
+}
+
+/* ── 批次 2 B2-3：带缩放的绘制入口（公共面新增） ─────────────────────────── */
+
+XG_TEST(FocusRing, PaintTreeExCarriesScaleIntoPaintContext) {
+    Tree tree;
+    CHECK_EQ(buildTree(false, &tree), static_cast<long long>(XG_OK));
+    /* 无 bounds ⇒ 默认绘制器不画 ⇒ 回调不会被调用 ⇒ 探针测不到（先给几何）。 */
+    const XgRectF rect = XgRectF_Make(0.0f, 0.0f, 200.0f, 200.0f);
+    CHECK_EQ(XgWidgetCore_Arrange(tree.button, &rect), static_cast<long long>(XG_OK));
+
+    ScaleProbe probe;
+    memset(&probe, 0, sizeof(probe));
+    CHECK_EQ(XgWidget_SetPaintHandler(tree.button, onScaleProbePaint, &probe),
+             static_cast<long long>(XG_OK));
+
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(65536u, &arena), static_cast<long long>(XG_OK));
+    XgPaintSink* sink = nullptr;
+    CHECK_EQ(XgPaintSink_Create(arena, &sink), static_cast<long long>(XG_OK));
+    const XgRectI viewport = XgRectI_Make(0, 0, 300, 300);
+
+    /* ① 分数缩放必须**真的进到绘制上下文**（公共头承诺"分数缩放时非整数"）；
+     *    `deviceScale <= 0` ⇒ 跟随 `scale`（公共头写明的缺省语义）。 */
+    XgPaintTreeOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.structSize = static_cast<int32_t>(sizeof(XgPaintTreeOpts));
+    opts.scale = 1.5f;
+    opts.deviceScale = 0.0f;
+    CHECK_EQ(XgWidget_PaintTreeEx(tree.button, sink, &viewport, &opts),
+             static_cast<long long>(XG_OK));
+    CHECK(probe.called);
+    CHECK_NEAR(probe.scale, 1.5, 1e-6);
+    CHECK_NEAR(probe.deviceScale, 1.5, 1e-6);
+
+    /* ② `deviceScale` 显式给出时**不得**被 `scale` 覆盖。 */
+    memset(&probe, 0, sizeof(probe));
+    opts.deviceScale = 2.0f;
+    CHECK_EQ(XgWidget_PaintTreeEx(tree.button, sink, &viewport, &opts),
+             static_cast<long long>(XG_OK));
+    CHECK(probe.called);
+    CHECK_NEAR(probe.scale, 1.5, 1e-6);
+    CHECK_NEAR(probe.deviceScale, 2.0, 1e-6);
+
+    /* ③ `scale <= 0` 视为 1.0（公共头写明的缺省语义 ⇒ 不得出现 0 倍缩放）。 */
+    memset(&probe, 0, sizeof(probe));
+    opts.scale = 0.0f;
+    opts.deviceScale = 0.0f;
+    CHECK_EQ(XgWidget_PaintTreeEx(tree.button, sink, &viewport, &opts),
+             static_cast<long long>(XG_OK));
+    CHECK(probe.called);
+    CHECK_NEAR(probe.scale, 1.0, 1e-6);
+    CHECK_NEAR(probe.deviceScale, 1.0, 1e-6);
+
+    XgArena_Destroy(arena);
+    destroyTree(tree);
+}
+
+XG_TEST(FocusRing, PaintTreeExRejectsWrongStructSize) {
+    Tree tree;
+    CHECK_EQ(buildTree(false, &tree), static_cast<long long>(XG_OK));
+    const XgRectF rect = XgRectF_Make(0.0f, 0.0f, 200.0f, 200.0f);
+    CHECK_EQ(XgWidgetCore_Arrange(tree.button, &rect), static_cast<long long>(XG_OK));
+
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(65536u, &arena), static_cast<long long>(XG_OK));
+    XgPaintSink* sink = nullptr;
+    CHECK_EQ(XgPaintSink_Create(arena, &sink), static_cast<long long>(XG_OK));
+    const XgRectI viewport = XgRectI_Make(0, 0, 200, 200);
+
+    XgPaintTreeOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.structSize = static_cast<int32_t>(sizeof(XgPaintTreeOpts)) - 4;
+    opts.scale = 1.5f;
+    /* 版本守卫：**宁可拒绝，不猜**（公共头明写 structSize 不等即 XG_BAD_PARAM）
+     * —— 否则一份布局不同的参数结构会被按旧布局解释 ⇒ 静默越界读。 */
+    CHECK_EQ(XgWidget_PaintTreeEx(tree.button, sink, &viewport, &opts),
+             static_cast<long long>(XG_BAD_PARAM));
+
+    /* 同入口同形状的正例：structSize 对了就该成功（否则"守卫"就是"一律拒绝"）。 */
+    opts.structSize = static_cast<int32_t>(sizeof(XgPaintTreeOpts));
+    CHECK_EQ(XgWidget_PaintTreeEx(tree.button, sink, &viewport, &opts),
+             static_cast<long long>(XG_OK));
+
+    XgArena_Destroy(arena);
+    destroyTree(tree);
+}
+
+XG_TEST(FocusRing, PaintTreeExWithNullOptsMatchesPaintTree) {
+    Tree tree;
+    CHECK_EQ(buildTree(false, &tree), static_cast<long long>(XG_OK));
+    const XgRectF panelRect = XgRectF_Make(0.0f, 0.0f, 200.0f, 200.0f);
+    const XgRectF buttonRect = XgRectF_Make(10.0f, 20.0f, 80.0f, 30.0f);
+    CHECK_EQ(XgWidgetCore_Arrange(tree.panel, &panelRect), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgWidgetCore_Arrange(tree.button, &buttonRect), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgButton_SetText(tree.button, "OK"), static_cast<long long>(XG_OK));
+
+    const XgRectI viewport = XgRectI_Make(0, 0, 200, 200);
+
+    XgArena* arenaA = nullptr;
+    XgArena* arenaB = nullptr;
+    CHECK_EQ(XgArena_Create(65536u, &arenaA), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgArena_Create(65536u, &arenaB), static_cast<long long>(XG_OK));
+    XgPaintSink* sinkA = nullptr;
+    XgPaintSink* sinkB = nullptr;
+    CHECK_EQ(XgPaintSink_Create(arenaA, &sinkA), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgPaintSink_Create(arenaB, &sinkB), static_cast<long long>(XG_OK));
+
+    PaintRun legacyRun;
+    PaintRun exRun;
+    CHECK_EQ(paintViaPublic(tree.panel, &viewport, sinkA, &legacyRun),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(paintViaPublicEx(tree.panel, &viewport, sinkB, nullptr, &exRun),
+             static_cast<long long>(XG_OK));
+
+    /* `opts == nullptr` ⇒ 与旧入口**逐条等价**（公共头承诺"不改变任何既有行为"）。
+     * 先断言命令非空 ⇒ 否则"逐条相同"是空集上的恒真。 */
+    CHECK(legacyRun.count > 0);
+    CHECK_EQ(legacyRun.count, exRun.count);
+    for (int32_t i = 0; i < legacyRun.count && i < exRun.count; ++i) {
+        XgPaintCmd a;
+        XgPaintCmd b;
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        CHECK_EQ(XgPaintCmdStream_Ask(&legacyRun.stream, static_cast<uint32_t>(i), &a),
+                 static_cast<long long>(XG_OK));
+        CHECK_EQ(XgPaintCmdStream_Ask(&exRun.stream, static_cast<uint32_t>(i), &b),
+                 static_cast<long long>(XG_OK));
+        CHECK(sameCommand(a, b));
+    }
+
+    XgArena_Destroy(arenaA);
+    XgArena_Destroy(arenaB);
     destroyTree(tree);
 }
