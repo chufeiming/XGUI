@@ -7,29 +7,30 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **排版是不可变快照**：一次排版产出的行盒与字形 run 在下次排版前不变。
+ *      **排版是不可变快照**：一次排版产出的行盒与字形 run 在下次排版前不变
+ *      （行盒不可变，06 篇 §7.1）；偏移单位只有一种——内部一律用 UTF-8 字节
+ *      偏移；换行符归一由开关控制——`XgTextLayoutParams.normalizeNewlines`
+ *      非 0 时才把 `CRLF` 与裸 `CR` 折成 `LF`（表见 06 篇 §8.1），默认关
+ *      （归一应在 L7 边界由调用方做，见 D-18）：归一会改文本长度，故开关打开时
+ *      本层暴露的偏移才是归一后的偏移。
  *
- *      **偏移单位只有一种**：内部一律用 UTF-8 字节偏移。
+ *      **排版管线（与 06 篇 §1.1 一致）**：强制断行先切段（UAX #14 LB4/LB5：
+ *      `LF`/`CR` 各算一次断行、`CRLF` 只算一次——BiDi 是段落级分析，断行
+ *      符必须在 BiDi 之前切段）→ 每段各自 BiDi（方向 run）→ 断行（UAX #14 +
+ *      最优组合）→ 分段（按方向 run × 脚本切分）→ 整形（字符 → 字形）；各段的
+ *      行盒顺序拼接 ⇒ 多行文本不再被排成一行。分段是双向 + 脚本的交集：同一行
+ *      里不同脚本用不同字体（回退链按脚本分链，06 篇 §3.3）。run 内的簇是整
+ *      段输入文本的绝对偏移：run 覆盖输入文本的一个区间（`logicalBegin`..
+ *      `logicalEnd`），故其 `clusters` 是该区间的字节偏移（整形层的 `clusters`
+ *      是片段内偏移——两层口径不同，各按自己的契约）；断行字节不参与整形（不
+ *      产生字形），但计入前一段末行的逻辑区间（行盒首尾相接、覆盖整段输入
+ *      区间）。
  *
- *      **换行符在进入排版前归一**：`CRLF` 与裸 `CR` 一律折成 `LF`；归一后
- *      文本长度会变，故本层暴露的偏移都是**归一后**的偏移。
- *
- *      **排版管线（与 06 篇 §1.1 一致）**：BiDi（方向 run）→ 断行（UAX #14 +
- *      最优组合）→ 分段（按方向 run × 脚本切分）→ 整形（字符 → 字形）。
- *      分段是**双向 + 脚本**的交集：同一行里不同脚本用不同字体（回退链按
- *      脚本分链，06 篇 §3.3）。
- *
- *      **run 内的簇是段落绝对偏移**：排版的 run 覆盖整段文本的一个区间
- *      （`logicalBegin`..`logicalEnd`），故其 `clusters` 是**段落内**的字节
- *      偏移（整形层的 `clusters` 是**片段内**偏移——两层口径不同，各按自己
- *      的契约）。
- *
- *      **RTL 的覆盖范围**：本层把 RTL 行的 run **从右往左**摆放；但 run 内
- *      的字形仍保持**逻辑序**（`clusters` 非递减是整形层的硬不变量）⇒
- *      run 内的视觉顺序由渲染期按行方向翻转（字符级镜像同理，06 篇 §6.3）。
- *
- *      **线程亲和**：排版器绑定创建线程；跨线程访问返回 `XG_WRONG_THREAD`。
- *      快照本身是 immutable 数据，但**入口**按亲和性把守。
+ *      **RTL 的覆盖范围**：本层把 RTL 行的 run 从右往左摆放；但 run 内的字形仍
+ *      保持逻辑序（`clusters` 非递减是整形层的硬不变量）⇒ run 内的视觉顺序由
+ *      渲染期按行方向翻转（字符级镜像同理，06 篇 §6.3）。线程亲和：排版器绑定
+ *      创建线程，跨线程访问返回 `XG_WRONG_THREAD`；快照本身是 immutable 数据，
+ *      但入口按亲和性把守。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、core/thread、core/diag、
  *          text/textlayout、text/fontdb、text/bidi、text/shaping,
@@ -44,6 +45,9 @@
  *  变更:
  *      2026-10-21  rev1  骨架落盘（L3 文本层真实实现批次）
  *      2026-10-21  rev2  真实实现（BiDi→断行→分段→整形管线 + 位置互转）
+ *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-23  rev4  换行归一改为开关口径（Measure 默认关）+ 盒式头订正（D-18）
+ *      2026-10-23  rev5  强制断行落地：按 LF/CR/CRLF 切段后逐段排版（D-19）
  *============================================================================*/
 #include "XGUI/Text/TextLayout.h"
 
@@ -140,6 +144,51 @@ std::string normalizeNewlines(const char* text, int32_t bytes) {
     return out;
 }
 
+/// 段落（强制断行切出的文本段；内部模型）。
+struct Paragraph {
+    int32_t begin;     ///< 内容起始字节偏移（相对整段输入文本）
+    int32_t end;       ///< 内容结束字节偏移（不含其后的断行序列）
+    int32_t breakLen;  ///< 其后断行序列的字节数（LF=1 / CR=1 / CRLF=2；无则 0）
+};
+
+/// 按强制断行切段（UAX #14 LB4/LB5）：`LF` / `CR` 各算一次断行，`CRLF` 只算
+/// 一次（LB5：CRLF 是一个断行序列，不是两个）。
+/// @note 断行字节恒为 ASCII ⇒ 按字节扫描不会切进多字节序列内部。
+/// @note 段数 = 断行数 + 1 ⇒ 文本末尾的断行会多切出一个**空段**（⇒ 一行）。
+void splitParagraphs(const char* text, int32_t bytes, std::vector<Paragraph>* out) {
+    out->clear();
+    int32_t contentBegin = 0;
+    int32_t pos = 0;
+    while (pos < bytes) {
+        const char c = text[pos];
+        int32_t breakLen = 0;
+        if (c == '\r') {
+            breakLen = 1;
+            if (pos + 1 < bytes && text[pos + 1] == '\n') {
+                breakLen = 2;  /* CRLF ⇒ 一次断行 */
+            }
+        } else if (c == '\n') {
+            breakLen = 1;
+        }
+        if (breakLen > 0) {
+            Paragraph para;
+            para.begin = contentBegin;
+            para.end = pos;
+            para.breakLen = breakLen;
+            out->push_back(para);
+            pos += breakLen;
+            contentBegin = pos;
+            continue;
+        }
+        ++pos;
+    }
+    Paragraph tail;
+    tail.begin = contentBegin;
+    tail.end = bytes;
+    tail.breakLen = 0;
+    out->push_back(tail);
+}
+
 /// 把文本切成字符表（脚本分段用）。
 bool sliceChars(const char* text, int32_t bytes, std::vector<CharSlice>* out) {
     int32_t pos = 0;
@@ -202,29 +251,36 @@ XgStatus pickFontForRange(const XgFontFallbackChain* chain, XgHandle primary,
     return XG_TEXT_NO_FONT;  /* 回退链耗尽 */
 }
 
-/// 排版管线：BiDi → 断行 → 分段 → 整形。
-/// @param[in]  db      字体库。
-/// @param[in]  text    文本（UTF-8）。
-/// @param[in]  bytes   字节数。
-/// @param[in]  params  排版参数。
-/// @param[in]  arena   分配域（整形结果数组在此）。
-/// @param[out] out     排版产物。
+/// 排版管线（**单个段落**）：BiDi → 断行 → 分段 → 整形。
+/// @param[in]     db        字体库。
+/// @param[in]     paraText  段落内容（UTF-8；**不含**其后的断行序列）。
+/// @param[in]     paraBytes 段落内容字节数（0 = 空段落）。
+/// @param[in]     params    排版参数。
+/// @param[in]     arena     分配域（整形结果数组在此）。
+/// @param[in]     absBegin  段落内容在**整段输入文本**中的起始偏移。
+/// @param[in]     breakLen  段后断行序列字节数（并入本段末行的逻辑区间）。
+/// @param[in]     lineBase  本段首行在全局行序中的下标。
+/// @param[in,out] yCursor   本段首行的 y 原点（出参 = 本段末行之后的 y）。
+/// @param[out]    out       排版产物（行盒与 run **追加**到其中）。
 /// @return XG_OK 成功；XG_TEXT_ENCODING/XG_TEXT_TOO_LONG/XG_TEXT_NO_FONT/
 ///         XG_TEXT_GLYPH_MISSING/XG_OOM/XG_TEXT_LAYOUT_LIMIT 等。
-XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
-                          const XgTextLayoutParams* params, XgArena* arena,
-                          LayoutOutput* out) {
-    /* ── ① 方向分析（UAX #9） ────────────────────────────────────────────── */
-    XgBidiParams bidiParams;
-    memset(&bidiParams, 0, sizeof(bidiParams));
-    bidiParams.structSize = static_cast<int32_t>(sizeof(XgBidiParams));
-    bidiParams.explicitLevel = -1;
-    if (params->direction != 0xFFu) {
-        bidiParams.explicitLevel = (params->direction == XG_TEXT_DIR_RTL) ? 1 : 0;
-    }
+XgStatus layoutOneParagraph(XgFontDb* db, const char* paraText, int32_t paraBytes,
+                             const XgTextLayoutParams* params, XgArena* arena,
+                             int32_t absBegin, int32_t breakLen, int32_t lineBase,
+                             float* yCursor, LayoutOutput* out) {
+    /* ── ① 方向分析（UAX #9；**段落级**——空段落无方向可言） ───────────────── */
     XgBidiPara para;
     memset(&para, 0, sizeof(para));
-    XG_PROPAGATE(XgBidi_Analyze(text, bytes, &bidiParams, &para, arena));
+    if (paraBytes > 0) {
+        XgBidiParams bidiParams;
+        memset(&bidiParams, 0, sizeof(bidiParams));
+        bidiParams.structSize = static_cast<int32_t>(sizeof(XgBidiParams));
+        bidiParams.explicitLevel = -1;
+        if (params->direction != 0xFFu) {
+            bidiParams.explicitLevel = (params->direction == XG_TEXT_DIR_RTL) ? 1 : 0;
+        }
+        XG_PROPAGATE(XgBidi_Analyze(paraText, paraBytes, &bidiParams, &para, arena));
+    }
 
     /* ── ② 主字体 + 回退链 ───────────────────────────────────────────────── */
     XgHandle primary = XG_HANDLE_NULL;
@@ -243,10 +299,48 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
     memset(&chain, 0, sizeof(chain));
     XG_PROPAGATE(XgFontDb_BuildFallbackChain(db, localeHash, params->font, arena, &chain));
 
+    float y = *yCursor;
+
+    /* ── ②' 空段落 ⇒ 一个**空行**（强制断行之间的空段不丢行） ─────────────── */
+    if (paraBytes <= 0) {
+        /* 行高取**主字体的度量**（与整形层同一算法 ⇒ 空行与文本行等高）。 */
+        XgFontMetrics metrics;
+        memset(&metrics, 0, sizeof(metrics));
+        xgui::text::metricsAt(primaryFace, primaryFace->sizePx, &metrics);
+        const float emptyAscent = metrics.ascent;
+        const float emptyDescent = metrics.descent;
+        XgLineBox box;
+        memset(&box, 0, sizeof(box));
+        box.logicalBegin = absBegin;
+        box.logicalEnd = absBegin + breakLen;  /* 断行字节计入本行（行盒首尾相接） */
+        box.width = 0.0f;
+        box.ascent = emptyAscent;
+        box.descent = emptyDescent;
+        box.leading = 0.0f;
+        box.baseline = emptyAscent;
+        box.minX = 0.0f;
+        box.minY = y;
+        box.maxX = 0.0f;
+        box.maxY = y + emptyAscent + emptyDescent;
+        box.runCount = 0;
+        box.direction = (params->direction == XG_TEXT_DIR_RTL)
+                            ? static_cast<uint8_t>(XG_TEXT_DIR_RTL)
+                            : static_cast<uint8_t>(XG_TEXT_DIR_LTR);
+        out->lines.push_back(box);
+        if (emptyAscent > out->ascent) {
+            out->ascent = emptyAscent;
+        }
+        if (emptyDescent > out->descent) {
+            out->descent = emptyDescent;
+        }
+        *yCursor = y + emptyAscent + emptyDescent;
+        return XG_OK;
+    }
+
     /* ── ③ 断行（UAX #14 + 最优组合） ─────────────────────────────────────── */
     MeasureContext measureCtx;
-    measureCtx.text = text;
-    measureCtx.bytes = bytes;
+    measureCtx.text = paraText;
+    measureCtx.bytes = paraBytes;
     measureCtx.face = primaryFace;
     measureCtx.pixelSize = params->font->sizePx;
     XgLineBreakParams lbParams;
@@ -279,7 +373,7 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
 
     /* ── ④ 分段（方向 run × 脚本） ───────────────────────────────────────── */
     std::vector<CharSlice> slices;
-    if (!sliceChars(text, bytes, &slices)) {
+    if (!sliceChars(paraText, paraBytes, &slices)) {
         return XG_TEXT_ENCODING;
     }
     const bool rtl = (para.paraLevel & 1u) != 0u;
@@ -294,13 +388,7 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
     shapeParams.normalize = params->normalize;
     shapeParams.stretchScale = (params->stretchScale > 0.0f) ? params->stretchScale : 1.0f;
 
-    out->lines.clear();
-    out->runs.clear();
-    out->runOriginX.clear();
-    out->runLine.clear();
-    float y = 0.0f;
-
-    /* 整形一个分段：选字体 → 整形 → 落成一个 run（簇偏移转成段落绝对）。 */
+    /* 整形一个分段：选字体 → 整形 → 落成一个 run（簇偏移转成整段输入文本绝对）。 */
     const auto emitSegment = [&](int32_t begin, int32_t end, uint8_t script, uint8_t direction,
                                  int32_t lineIndex, float* outWidth, float* outAscent,
                                  float* outDescent) -> XgStatus {
@@ -308,14 +396,14 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
             return XG_OK;
         }
         XgHandle segFont = XG_HANDLE_NULL;
-        XG_PROPAGATE(pickFontForRange(&chain, primary, text, bytes, begin, end, &segFont));
+        XG_PROPAGATE(pickFontForRange(&chain, primary, paraText, paraBytes, begin, end, &segFont));
         shapeParams.script = script;
         shapeParams.direction = direction;
         XgGlyphRun shaped;
         memset(&shaped, 0, sizeof(shaped));
-        XG_PROPAGATE(XgShaping_Shape(segFont, text + begin, end - begin, &shapeParams, &shaped,
+        XG_PROPAGATE(XgShaping_Shape(segFont, paraText + begin, end - begin, &shapeParams, &shaped,
                                      arena));
-        /* 簇偏移：片段内 ⇒ 段落绝对（run 覆盖的是整段文本的区间）。 */
+        /* 簇偏移：片段内 ⇒ 段落内 ⇒ 整段输入文本绝对。 */
         XgGlyphRun run = shaped;
         if (shaped.glyphCount > 0 && shaped.clusters != nullptr) {
             void* mem = nullptr;
@@ -323,15 +411,15 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
                 arena, static_cast<size_t>(shaped.glyphCount) * sizeof(int32_t), &mem));
             int32_t* clusters = static_cast<int32_t*>(mem);
             for (int32_t i = 0; i < shaped.glyphCount; ++i) {
-                clusters[i] = shaped.clusters[i] + begin;
+                clusters[i] = shaped.clusters[i] + begin + absBegin;
             }
             run.clusters = clusters;
         }
-        run.logicalBegin = begin;
-        run.logicalEnd = end;
+        run.logicalBegin = begin + absBegin;
+        run.logicalEnd = end + absBegin;
         out->runs.push_back(run);
         out->runOriginX.push_back(0.0f);
-        out->runLine.push_back(lineIndex);
+        out->runLine.push_back(lineBase + lineIndex);
         *outWidth += run.advance;
         if (run.ascent > *outAscent) {
             *outAscent = run.ascent;
@@ -428,6 +516,13 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
         }
 
         XgLineBox box = line;
+        /* 偏移：段内相对 ⇒ 整段输入文本绝对；本段末行并入断行序列（行盒首尾
+         * 相接、覆盖整段输入区间）。 */
+        box.logicalBegin = line.logicalBegin + absBegin;
+        box.logicalEnd = line.logicalEnd + absBegin;
+        if (lineIndex + 1 == lineCount) {
+            box.logicalEnd += breakLen;
+        }
         box.ascent = lineAscent;
         box.descent = lineDescent;
         box.leading = 0.0f;
@@ -451,6 +546,44 @@ XgStatus layoutParagraph(XgFontDb* db, const char* text, int32_t bytes,
             out->descent = lineDescent;
         }
         y += lineAscent + lineDescent;
+    }
+    *yCursor = y;
+    return XG_OK;
+}
+
+/// 排版管线入口：**强制断行切段** → 每段各自 BiDi → 断行 → 分段 → 整形。
+/// @param[in]  db      字体库。
+/// @param[in]  text    整段输入文本（UTF-8；可含强制断行字节）。
+/// @param[in]  bytes   字节数。
+/// @param[in]  params  排版参数。
+/// @param[in]  arena   分配域（整形结果数组在此）。
+/// @param[out] out     排版产物（**整体覆盖**）。
+/// @return XG_OK 成功；XG_TEXT_NO_FONT/XG_TEXT_GLYPH_MISSING/XG_OOM/
+///         XG_TEXT_LAYOUT_LIMIT 等。
+XgStatus layoutText(XgFontDb* db, const char* text, int32_t bytes,
+                     const XgTextLayoutParams* params, XgArena* arena, LayoutOutput* out) {
+    out->lines.clear();
+    out->runs.clear();
+    out->runOriginX.clear();
+    out->runLine.clear();
+    out->width = 0.0f;
+    out->ascent = 0.0f;
+    out->descent = 0.0f;
+    out->glyphCount = 0;
+
+    std::vector<Paragraph> paragraphs;
+    splitParagraphs(text, bytes, &paragraphs);
+    float y = 0.0f;
+    for (size_t i = 0; i < paragraphs.size(); ++i) {
+        const Paragraph& para = paragraphs[i];
+        const int32_t paraBytes = para.end - para.begin;
+        XG_PROPAGATE(layoutOneParagraph(db, text + para.begin, paraBytes, params, arena,
+                                        para.begin, para.breakLen,
+                                        static_cast<int32_t>(out->lines.size()), &y, out));
+        /* 行数上限（防 DoS：切段后行数可被断行数放大）。 */
+        if (static_cast<int32_t>(out->lines.size()) > XG_TEXT_MAX_LINES) {
+            return XG_TEXT_LAYOUT_LIMIT;
+        }
     }
     return XG_OK;
 }
@@ -632,7 +765,7 @@ XgStatus XgTextLayout_Layout(XgTextLayout* layout, const char* text, int32_t byt
     XgArena_Reset(layout->arena);
 
     LayoutOutput produced;
-    XG_PROPAGATE(layoutParagraph(layout->db, body, bodyBytes, params, layout->arena, &produced));
+    XG_PROPAGATE(layoutText(layout->db, body, bodyBytes, params, layout->arena, &produced));
     XG_PROPAGATE(storeSnapshot(layout, produced));
     layout->textBytes = bodyBytes;
 
@@ -809,7 +942,10 @@ XgStatus XgTextLayout_Measure(XgTextLayout* layout, const char* text, int32_t by
     params.direction = 0xFFu;  /* 由内容推断 */
     params.clusterLevel = XG_CLUSTER_LEVEL_MONOTONE_GRAPHEMES;
     params.normalize = 0u;
-    params.normalizeNewlines = 1u;
+    /* 换行归一**默认关**：与主入口 `XgTextLayout_Layout` 的零值 params 同口径
+     * （D-18）⇒ 量出来的宽度 == 排出来的宽度。本入口无参，无法与调用方的
+     * `normalizeNewlines` 对齐 ⇒ 公共面缺一个带参测量入口（登记在 D-18）。 */
+    params.normalizeNewlines = 0u;
 
     /* 测量是**独立作用域**：用临时 Arena ⇒ 排版器的快照不受影响。 */
     XgArena* scratch = nullptr;
@@ -818,7 +954,7 @@ XgStatus XgTextLayout_Measure(XgTextLayout* layout, const char* text, int32_t by
         return created;
     }
     LayoutOutput produced;
-    const XgStatus status = layoutParagraph(layout->db, text, bytes, &params, scratch, &produced);
+    const XgStatus status = layoutText(layout->db, text, bytes, &params, scratch, &produced);
     XgArena_Destroy(scratch);
     XG_PROPAGATE(status);
     if (produced.lines.empty()) {

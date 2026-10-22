@@ -22,6 +22,7 @@
  *  变更:
  *      2026-10-21  rev1  骨架落盘（L3 文本层真实实现批次）
  *      2026-10-21  rev2  真实用例
+ *      2026-10-23  rev3  钉住强制断行（LF/CR/CRLF）⇒ 多行排版（D-19）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -630,6 +631,307 @@ XG_TEST(TextTextLayout, RejectsCrossThreadAccess) {
     });
     worker.join();
     CHECK_EQ(status, static_cast<long long>(XG_WRONG_THREAD));
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 强制断行（D-19）：断行字节必须**断行**，不得被静默丢弃。
+ *
+ * 口径（**写死在此，勿随实现漂移**）：
+ *   · 断行字节：`LF` / `CR` 各算一次断行，`CRLF` 只算一次（UAX #14 LB4/LB5）；
+ *   · 断行字节**不参与整形**（不产生字形），但计入**前一段末行**的逻辑区间
+ *     ⇒ 行盒首尾相接、覆盖整段输入区间；
+ *   · 段数 = 断行数 + 1 ⇒ 文本末尾的断行会多出一个**空段**（⇒ 一个空行）；
+ *   · 空段落产生一个**空行**（0 个 run、宽度 0、行高取主字体度量）。
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+/// 排版一段文本并返回结果（失败时返回 XG_BAD_PARAM 以便断言）。
+static XgStatus layoutTextOf(XgTextLayout* layout, const char* text, int32_t bytes,
+                             const XgTextLayoutParams* params, XgTextLayoutResult* out) {
+    memset(out, 0, sizeof(*out));
+    return XgTextLayout_Layout(layout, text, bytes, params, out);
+}
+
+XG_TEST(TextTextLayout, LayoutBreaksLinesAtLf) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    /* 三个词 + 两个 LF ⇒ **三行**（此前被排成一行 "onetwothree"，D-19）。 */
+    CHECK_EQ(XgTextLayout_Layout(layout, "one\ntwo\nthree", 13, &params, &result),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(result.lineCount, 3);
+    CHECK_EQ(result.runCount, 3);
+    CHECK_EQ(result.glyphCount, 11);  /* LF 不产生字形 */
+    CHECK_EQ(result.textBytes, 13);
+    /* 宽度 = **最宽行宽**（"three" = 5 字 × 12px），不是三行之和（132）。 */
+    CHECK_NEAR(result.width, 60.0, 0.001);
+
+    /* 三行的逻辑区间首尾相接、覆盖整段输入；第 2 行从整段文本的第 4 字节起。 */
+    XgLineBox line;
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 0, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 0);
+    CHECK_EQ(line.logicalEnd, 4);
+    CHECK_NEAR(line.width, 36.0, 0.001);
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 1, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 4);
+    CHECK_EQ(line.logicalEnd, 8);
+    CHECK_NEAR(line.width, 36.0, 0.001);
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 2, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 8);
+    CHECK_EQ(line.logicalEnd, 13);
+    CHECK_NEAR(line.width, 60.0, 0.001);
+    /* 行盒垂直方向不重叠（y 递增）⇒ 命中测试能定位到行。 */
+    CHECK(line.maxY > line.minY);
+
+    /* 三行文本分别是 "one" / "two" / "three"（run 覆盖各行的**内容**区间）。 */
+    XgGlyphRun run;
+    memset(&run, 0, sizeof(run));
+    CHECK_EQ(XgTextLayout_AskRun(layout, 0, &run), static_cast<long long>(XG_OK));
+    CHECK_EQ(run.logicalBegin, 0);
+    CHECK_EQ(run.logicalEnd, 3);
+    CHECK_EQ(run.glyphCount, 3);
+    memset(&run, 0, sizeof(run));
+    CHECK_EQ(XgTextLayout_AskRun(layout, 1, &run), static_cast<long long>(XG_OK));
+    CHECK_EQ(run.logicalBegin, 4);
+    CHECK_EQ(run.logicalEnd, 7);
+    CHECK_EQ(run.glyphCount, 3);
+    memset(&run, 0, sizeof(run));
+    CHECK_EQ(XgTextLayout_AskRun(layout, 2, &run), static_cast<long long>(XG_OK));
+    CHECK_EQ(run.logicalBegin, 8);
+    CHECK_EQ(run.logicalEnd, 13);
+    CHECK_EQ(run.glyphCount, 5);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, LayoutTreatsCrlfAsSingleHardBreak) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    params.normalizeNewlines = 0u;  /* 归一开关关：原始 CRLF 也要只算一次断行 */
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(XgTextLayout_Layout(layout, "one\r\ntwo\r\nthree", 15, &params, &result),
+             static_cast<long long>(XG_OK));
+    /* CRLF 只算一次断行 ⇒ **三行**（不是四行）。 */
+    CHECK_EQ(result.lineCount, 3);
+    CHECK_EQ(result.glyphCount, 11);
+    CHECK_EQ(result.textBytes, 15);
+    CHECK_NEAR(result.width, 60.0, 0.001);
+    XgLineBox line;
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 0, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 0);
+    CHECK_EQ(line.logicalEnd, 5);  /* "one" + CRLF（2 字节） */
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 1, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 5);
+    CHECK_EQ(line.logicalEnd, 10);
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 2, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 10);
+    CHECK_EQ(line.logicalEnd, 15);
+    /* 归一开关打开时（CRLF ⇒ LF）同样是三行，文本字节数变 13。 */
+    XgTextLayoutParams normalized = makeParams(&desc, 1000.0f);
+    normalized.normalizeNewlines = 1u;
+    CHECK_EQ(layoutTextOf(layout, "one\r\ntwo\r\nthree", 15, &normalized, &result),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(result.lineCount, 3);
+    CHECK_EQ(result.textBytes, 13);
+    CHECK_EQ(result.glyphCount, 11);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, MeasureAgreesWithLayoutOnCrlfText) {
+    /* ⚠ **为什么这条独立于 `MeasureAgreesWithLayoutOnMultiLineText`**：那条比的是
+     *   **纯 LF** 文本 ⇒ Layout 侧折叠与否都一样 ⇒ 两入口吃的是**同一段文本**。
+     *   这里用 **CRLF**：Measure 入口**无参**（隐式开关**关** ⇒ 吃原始 `CRLF`），
+     *   Layout 入口开关**开**（⇒ 吃折叠后的 `LF`）⇒ **两个入口吃的不是同一段文本**，
+     *   却必须给出**同一个"最宽行宽"**（断行字节不产生字形 ⇒ 宽度不受影响）。
+     *   ⇒ 这条断言钉的是 D-18 的核心口径：**入口之间的口径差异不得体现在测量值上**。 */
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    params.normalizeNewlines = 1u;  /* Layout 侧：CRLF 折成 LF */
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(XgTextLayout_Layout(layout, "a\r\nb", 4, &params, &result),
+             static_cast<long long>(XG_OK));
+    XgTextMetrics metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    /* Measure 侧无参 ⇒ 隐式归一开关**关**（D-18 已把两入口口径统一为"关"）。 */
+    CHECK_EQ(XgTextLayout_Measure(layout, "a\r\nb", 4, &desc, 1000.0f, &metrics),
+             static_cast<long long>(XG_OK));
+    CHECK_NEAR(metrics.width, result.width, 0.0001);
+    CHECK_EQ(metrics.lineCount, result.lineCount);
+    CHECK_EQ(metrics.glyphCount, result.glyphCount);
+    CHECK_NEAR(metrics.ascent, result.ascent, 0.0001);
+    CHECK_NEAR(metrics.descent, result.descent, 0.0001);
+    /* 两侧都断成**两行**（CRLF 算一次强制断行，UAX #14 LB5）——量宽口径一致的前提。 */
+    CHECK_EQ(result.lineCount, 2);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, LayoutTreatsLoneCarriageReturnAsHardBreak) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    params.normalizeNewlines = 0u;
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(XgTextLayout_Layout(layout, "a\rb", 3, &params, &result),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(result.lineCount, 2);
+    CHECK_EQ(result.glyphCount, 2);
+    CHECK_EQ(result.textBytes, 3);
+    XgLineBox line;
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 0, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 0);
+    CHECK_EQ(line.logicalEnd, 2);  /* "a" + CR */
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 1, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 2);
+    CHECK_EQ(line.logicalEnd, 3);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, LayoutKeepsEmptyParagraphAsEmptyLine) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    /* "a" + LF + **空段** + LF + "b" ⇒ 三行（中间一行是空行）。 */
+    CHECK_EQ(XgTextLayout_Layout(layout, "a\n\nb", 4, &params, &result),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(result.lineCount, 3);
+    CHECK_EQ(result.glyphCount, 2);
+    CHECK_NEAR(result.width, 12.0, 0.001);  /* 最宽行 = "a" 或 "b"（各 1 字） */
+    XgLineBox line;
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 0, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 0);
+    CHECK_EQ(line.logicalEnd, 2);
+    CHECK_EQ(line.runCount, 1);
+    /* **空行**：0 个 run、宽度 0，但行高取主字体度量（不是 0 ⇒ 命中测试可定位）。 */
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 1, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 2);
+    CHECK_EQ(line.logicalEnd, 3);
+    CHECK_EQ(line.runCount, 0);
+    CHECK_NEAR(line.width, 0.0, 0.001);
+    CHECK(line.ascent > 0.0f);
+    CHECK(line.descent > 0.0f);
+    CHECK(line.maxY > line.minY);
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 2, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 3);
+    CHECK_EQ(line.logicalEnd, 4);
+    CHECK_EQ(line.runCount, 1);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, IndexAndPositionAreCorrectAcrossLines) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(XgTextLayout_Layout(layout, "one\ntwo\nthree", 13, &params, &result),
+             static_cast<long long>(XG_OK));
+    XgTextPosition position;
+    memset(&position, 0, sizeof(position));
+    /* 逻辑偏移 ⇒ 位置：跨行偏移落在**本行**的簇边界上（不是从 0 重来）。 */
+    CHECK_EQ(XgTextLayout_IndexToPosition(layout, 4, &position), static_cast<long long>(XG_OK));
+    CHECK_EQ(position.offset, 4);
+    CHECK_EQ(XgTextLayout_IndexToPosition(layout, 8, &position), static_cast<long long>(XG_OK));
+    CHECK_EQ(position.offset, 8);
+    CHECK_EQ(XgTextLayout_IndexToPosition(layout, 13, &position), static_cast<long long>(XG_OK));
+    CHECK_EQ(position.offset, 13);
+    /* 视觉位置 ⇒ 逻辑偏移：命中第 2 行 ⇒ 偏移 4（不是第 1 行的 0）。 */
+    XgLineBox second;
+    memset(&second, 0, sizeof(second));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 1, &second), static_cast<long long>(XG_OK));
+    memset(&position, 0, sizeof(position));
+    CHECK_EQ(XgTextLayout_PositionToIndex(layout, 0.0f, second.minY + 1.0f, &position),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(position.offset, 4);
+    /* 第 2 行第二个字形（内建字体 16px 下每字 12px 宽）⇒ 偏移 5。 */
+    memset(&position, 0, sizeof(position));
+    CHECK_EQ(XgTextLayout_PositionToIndex(layout, 13.0f, second.minY + 1.0f, &position),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(position.offset, 5);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, MeasureAgreesWithLayoutOnMultiLineText) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(XgTextLayout_Layout(layout, "one\ntwo\nthree", 13, &params, &result),
+             static_cast<long long>(XG_OK));
+    XgTextMetrics metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    CHECK_EQ(XgTextLayout_Measure(layout, "one\ntwo\nthree", 13, &desc, 1000.0f, &metrics),
+             static_cast<long long>(XG_OK));
+    /* **同一口径**：宽度相等（最宽行宽，不是各行之和），行数相等。 */
+    CHECK_NEAR(metrics.width, result.width, 0.0001);
+    CHECK_EQ(metrics.lineCount, result.lineCount);
+    CHECK_EQ(metrics.glyphCount, result.glyphCount);
+    CHECK_NEAR(metrics.ascent, result.ascent, 0.0001);
+    CHECK_NEAR(metrics.descent, result.descent, 0.0001);
+    XgTextLayout_Close(layout);
+    XgFontDb_Close(db);
+}
+
+XG_TEST(TextTextLayout, LayoutKeepsSingleLineTextUnchanged) {
+    XgFontDb* db = nullptr;
+    XgTextLayout* layout = nullptr;
+    CHECK_EQ(openLayout(&db, &layout), static_cast<long long>(XG_OK));
+    XgFontDesc desc = makeDesc(builtinFamily(), 16.0f);
+    XgTextLayoutParams params = makeParams(&desc, 1000.0f);
+    XgTextLayoutResult result;
+    memset(&result, 0, sizeof(result));
+    /* 无断行字节 ⇒ 仍是**一行**（切段不得改变单行文本的行为）。 */
+    CHECK_EQ(XgTextLayout_Layout(layout, "Hello World", 11, &params, &result),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(result.lineCount, 1);
+    CHECK_EQ(result.glyphCount, 11);
+    CHECK_EQ(result.textBytes, 11);
+    XgLineBox line;
+    memset(&line, 0, sizeof(line));
+    CHECK_EQ(XgTextLayout_AskLine(layout, 0, &line), static_cast<long long>(XG_OK));
+    CHECK_EQ(line.logicalBegin, 0);
+    CHECK_EQ(line.logicalEnd, 11);
+    CHECK_NEAR(line.width, 132.0, 0.001);
     XgTextLayout_Close(layout);
     XgFontDb_Close(db);
 }

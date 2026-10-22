@@ -21,6 +21,7 @@
  *  变更:
  *      2026-10-21  rev1  骨架落盘（L3 文本层真实实现批次）
  *      2026-10-21  rev2  真实用例
+ *      2026-10-23  rev3  钉住硬换行的强断点强度（D-19）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -88,6 +89,31 @@ XG_TEST(TextLineBreak, AskBreakStrengthRejectsInvalidUtf8AndBadParams) {
              static_cast<long long>(XG_BAD_PARAM));
     CHECK_EQ(XgLineBreak_AskBreakStrength("abc", 0, strength),
              static_cast<long long>(XG_BAD_PARAM));
+}
+
+XG_TEST(TextLineBreak, AskBreakStrengthMarksHardBreakAsStrong) {
+    /* 硬换行（UAX #14 LB4/LB5）⇒ **强断点**（公共头 `XG_BREAK_STRONG` 的既有
+     * 语义；上层按它把输入切成段落）。 */
+    const char* lf = "a\nb";
+    uint8_t strength[3];
+    memset(strength, 0, sizeof(strength));
+    CHECK_EQ(XgLineBreak_AskBreakStrength(lf, 3, strength), static_cast<long long>(XG_OK));
+    CHECK_EQ(strength[1], static_cast<long long>(XG_BREAK_STRONG));  /* LF 所在字节 */
+    CHECK_EQ(strength[2], static_cast<long long>(XG_BREAK_STRONG));  /* LF 之后 */
+    /* 裸 CR 同样是强断点。 */
+    const char* cr = "a\rb";
+    memset(strength, 0, sizeof(strength));
+    CHECK_EQ(XgLineBreak_AskBreakStrength(cr, 3, strength), static_cast<long long>(XG_OK));
+    CHECK_EQ(strength[1], static_cast<long long>(XG_BREAK_STRONG));
+    /* CRLF 是**一个**断行序列：CR、LF 两处都是强断点。 */
+    const char* crlf = "a\r\nb";
+    uint8_t crlfStrength[4];
+    memset(crlfStrength, 0, sizeof(crlfStrength));
+    CHECK_EQ(XgLineBreak_AskBreakStrength(crlf, 4, crlfStrength),
+             static_cast<long long>(XG_OK));
+    CHECK_EQ(crlfStrength[1], static_cast<long long>(XG_BREAK_STRONG));
+    CHECK_EQ(crlfStrength[2], static_cast<long long>(XG_BREAK_STRONG));
+    CHECK_EQ(crlfStrength[3], static_cast<long long>(XG_BREAK_STRONG));
 }
 
 XG_TEST(TextLineBreak, SplitBreaksAtWordBoundary) {
