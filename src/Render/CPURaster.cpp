@@ -47,6 +47,10 @@
  *                    限额、目标矩形裁剪、预乘双线性采样（规则见"图像绘制"节）
  *      2026-10-21  rev3  图像采样的几何提升到"每命令一次"、行权重提升到"每行
  *                    一次"，并补 1:1 恒等快路径（实测 66.7 → 22.1 ns/px）
+ *      2026-10-22  rev4  合成层包围盒兑现公共面契约："宽高为 0 = 不限"（此前
+ *                    实现把 0 宽高当"空裁剪矩形"⇒ 层内容一个像素都画不出来，
+ *                    与公共头承诺相反）。"不限"在层栈求交中是**单位元**（不施加
+ *                    约束），**不是**"清空裁剪"——内层不限不得放开外层裁剪
  *============================================================================*/
 #include "XGUI/Render/CPURaster.h"
 
@@ -1705,11 +1709,30 @@ void applyStateOpacity(XgRasterPaint* paint, const XgPaintState* state) {
     applyOpacityToColor(&paint->color, state->opacity);
 }
 
-/// 取当前生效的合成层裁剪（无层时返回 false）。
+/// 合成层包围盒是否"不限"（**公共面契约**：宽高为 0 表示不限——PaintCmd.h 的
+/// `XgPaintLayer.bounds` 与 PaintSink.h 的 `XgPaintSink_BeginLayer` 的 @param）。
+///
+/// ⚠ **"不限"是交集的单位元，不是"空矩形"**：它表示该层**不施加任何裁剪约束**。
+///   若把它当成空矩形（宽高为 0 的矩形在几何上为空）⇒ 整棵子树的像素会被
+///   **全部裁掉** ⇒ 公共面承诺与实现行为**相反**（任何按公共头写的调用方都会
+///   拿到与承诺相反的结果）。这正是本函数存在的原因。
+///
+/// ⚠ **只在宽高**同时**为 0 时判为不限**：只有一维为 0 是**退化矩形**（几何上
+///   为空）⇒ 仍按"空裁剪"处理（裁掉一切），这是几何上正确的行为。
+bool layerBoundsUnlimited(const XgRectI& bounds) {
+    return (bounds.size.width == 0 && bounds.size.height == 0);
+}
+
+/// 取当前生效的合成层裁剪（无层、或该层"不限"时返回 false ⇒ 不裁剪）。
 /// 合成层在 CPU 后端没有离屏目标，其包围盒退化为**裁剪**（同一份命令流在
 /// GPU 后端则会走离屏 + 合成两条 pass）。
-bool layerClipEntry(uint32_t layerDepth, const XgRectI* layerClips, XgClipEntry* out) {
+bool layerClipEntry(uint32_t layerDepth, const XgRectI* layerClips, const bool* layerUnlimited,
+                    XgClipEntry* out) {
     if (layerDepth == 0u || out == nullptr) {
+        return false;
+    }
+    if (layerUnlimited[layerDepth - 1u]) {
+        /* "不限" ⇒ 无裁剪（公共面承诺：宽高为 0 表示不限）。 */
         return false;
     }
     out->kind = XG_CLIP_RECT;
@@ -2248,6 +2271,10 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
     bool clipUnresolvedStack[kMaxStateDepth];
     uint32_t depth = 0u;
     XgRectI layerClips[kMaxLayerDepth];
+    /* 每层是否"不限"（公共面：宽高为 0 表示不限）。⚠ 必须**单独用标志位**跟踪，
+     * 不能靠"矩形宽高为 0"反推：两层求交后的**空矩形**（交集为空）是"被裁掉
+     * 一切"，与"不限"（不施加约束）**语义相反**。 */
+    bool layerUnlimited[kMaxLayerDepth];
     uint32_t layerDepth = 0u;
     bool clipUnresolved = false;
     XgClipEntry clipEntry;
@@ -2300,22 +2327,39 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
         case XG_PAINT_CMD_PUSH_LAYER: {
             if (layerDepth < kMaxLayerDepth) {
                 const XgRectI bounds = cmd->payload.layer.bounds;
+                const bool unlimited = layerBoundsUnlimited(bounds);
                 if (layerDepth == 0u) {
                     layerClips[0] = bounds;
+                    layerUnlimited[0] = unlimited;
                 } else {
-                    const XgRectI prev = layerClips[layerDepth - 1u];
-                    const int32_t x0 = (prev.origin.x > bounds.origin.x) ? prev.origin.x
-                                                                          : bounds.origin.x;
-                    const int32_t y0 = (prev.origin.y > bounds.origin.y) ? prev.origin.y
-                                                                          : bounds.origin.y;
-                    const int32_t px1 = prev.origin.x + prev.size.width;
-                    const int32_t py1 = prev.origin.y + prev.size.height;
-                    const int32_t bx1 = bounds.origin.x + bounds.size.width;
-                    const int32_t by1 = bounds.origin.y + bounds.size.height;
-                    const int32_t x1 = (px1 < bx1) ? px1 : bx1;
-                    const int32_t y1 = (py1 < by1) ? py1 : by1;
-                    layerClips[layerDepth] = XgRectI_Make(x0, y0, (x1 > x0) ? (x1 - x0) : 0,
-                                                          (y1 > y0) ? (y1 - y0) : 0);
+                    const bool prevUnlimited = layerUnlimited[layerDepth - 1u];
+                    if (unlimited) {
+                        /* 本层"不限" ⇒ **继承**外层约束。"不限"是交集的**单位元**
+                         * （不施加约束），**不是**"清空裁剪"——若清空，内层不限会
+                         * **放开**外层的裁剪（越界像素被画出去）。 */
+                        layerClips[layerDepth] = layerClips[layerDepth - 1u];
+                        layerUnlimited[layerDepth] = prevUnlimited;
+                    } else if (prevUnlimited) {
+                        /* 外层"不限" ⇒ 本层是唯一的约束。 */
+                        layerClips[layerDepth] = bounds;
+                        layerUnlimited[layerDepth] = false;
+                    } else {
+                        /* 两层都有约束 ⇒ 求交（交集为空 ⇒ 空矩形 ⇒ 裁掉一切）。 */
+                        const XgRectI prev = layerClips[layerDepth - 1u];
+                        const int32_t x0 = (prev.origin.x > bounds.origin.x) ? prev.origin.x
+                                                                              : bounds.origin.x;
+                        const int32_t y0 = (prev.origin.y > bounds.origin.y) ? prev.origin.y
+                                                                              : bounds.origin.y;
+                        const int32_t px1 = prev.origin.x + prev.size.width;
+                        const int32_t py1 = prev.origin.y + prev.size.height;
+                        const int32_t bx1 = bounds.origin.x + bounds.size.width;
+                        const int32_t by1 = bounds.origin.y + bounds.size.height;
+                        const int32_t x1 = (px1 < bx1) ? px1 : bx1;
+                        const int32_t y1 = (py1 < by1) ? py1 : by1;
+                        layerClips[layerDepth] = XgRectI_Make(x0, y0, (x1 > x0) ? (x1 - x0) : 0,
+                                                              (y1 > y0) ? (y1 - y0) : 0);
+                        layerUnlimited[layerDepth] = false;
+                    }
                 }
                 ++layerDepth;
             }
@@ -2339,7 +2383,8 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
             const XgBlendMode blend = (depth > 0u)
                                           ? static_cast<XgBlendMode>(states[depth - 1u].blend)
                                           : XG_BLEND_SOURCE_OVER;
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, &clipEntry)
+            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
+                                                    &clipEntry)
                                          ? &clipEntry
                                          : nullptr;
             XG_PROPAGATE(XgRaster_FillRect(target, &cmd->payload.fillRect.rect, &paint, blend,
@@ -2367,7 +2412,8 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                                           : XG_BLEND_SOURCE_OVER;
             XgRasterPaint paint;
             memset(&paint, 0, sizeof(paint));
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, &clipEntry)
+            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
+                                                    &clipEntry)
                                          ? &clipEntry
                                          : nullptr;
             if (cmd->type == XG_PAINT_CMD_FILL_PATH) {
@@ -2396,7 +2442,8 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
             const XgBlendMode blend = (depth > 0u)
                                           ? static_cast<XgBlendMode>(states[depth - 1u].blend)
                                           : XG_BLEND_SOURCE_OVER;
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, &clipEntry)
+            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
+                                                    &clipEntry)
                                          ? &clipEntry
                                          : nullptr;
             const XgMatrix3 toDevice = currentTransform(states, depth);
