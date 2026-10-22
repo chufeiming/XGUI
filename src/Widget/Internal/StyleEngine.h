@@ -40,6 +40,7 @@
 
 #include <stdint.h>
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -331,6 +332,14 @@ struct StyleEngine {
     int64_t                             unresolvedVarCount; ///< 未解析变量计数
     CompiledTable                       scratch;     ///< 独立编译的暂存产物
     uint64_t                            epoch;     ///< 样式表代次（每次装载递增）
+    /// 样式**编译入口**调用次数（`XgStyleSheet_Compile` 被调用的次数）。
+    ///
+    /// ⚠ **为什么单独计数**（与 `stats.lookupCount` 分开）：`lookupCount` 把
+    ///   "编译入口调用"与"属性表命中"混在一起 ⇒ 无法回答"一次绘制里做了几次
+    ///   样式编译"这个**绘制期成本**问题。本计数器只数编译入口 ⇒ 它是
+    ///   "绘制期样式编译次数"的**确定性证据**（同一场景同构型下可比）。
+    /// ⚠ 原子计数：读取**不需要**持引擎锁（诊断读不应扰动被测路径）。
+    std::atomic<int64_t>                 compileCalls{0};
 };
 
 /// 取进程级样式引擎（函数内静态；避免文件作用域可变状态）。
@@ -399,6 +408,16 @@ XgStatus XgI_StyleUnbindWidget(XgHandle widget);
  *       故本接口**不是纯查询**：它可能触发一次重编译（样式锁 → 交互锁，只读）。
  */
 XgStatus XgI_StyleAskDirty(XgHandle widget, uint32_t* flags);
+
+/**
+ * @brief 取样式**编译入口**调用次数（`XgStyleSheet_Compile` 被调用的次数）。[INTERNAL]
+ * @return 累计调用次数。
+ * @note **诊断用计数器**（非 ABI）：它是"绘制期样式编译次数"的确定性度量——
+ *       同一个场景里，一次绘制的编译次数 = 两次读数之差 ⇒ 不受机器负载影响
+ *       （与"计时"互补：计时受共享机器噪声影响，计数器不受）。
+ * @note 纯读（原子读；不取引擎锁 ⇒ 不扰动被测路径）。
+ */
+int64_t XgI_StyleAskCompileCalls(void);
 
 /**
  * @brief 清除控件的样式失效标记（宿主消费后调用）。

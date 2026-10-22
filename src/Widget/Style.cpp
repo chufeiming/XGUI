@@ -34,6 +34,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 样式系统与主题真实实现）
+ *      2026-10-22  rev2  **样式编译入口计数**（诊断）：`XgStyleSheet_Compile`
+ *                      是"取控件编译后属性表"的唯一公共入口 ⇒ 它的调用次数
+ *                      就是"绘制期样式编译次数"的**确定性度量**。计数在参数
+ *                      校验之后、任何加锁之前 ⇒ 与锁竞争无关、可重复。
+ *                      单独计数而不复用 `stats.lookupCount`：后者把"编译入口
+ *                      调用"与"属性表命中"混在一起，回答不了绘制期成本问题。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
@@ -2071,6 +2077,11 @@ XgStatus XgI_StyleClearDirty(XgHandle widget) {
     return XG_OK;
 }
 
+int64_t XgI_StyleAskCompileCalls(void) {
+    StyleEngine& eng = engine();
+    return eng.compileCalls.load(std::memory_order_relaxed);
+}
+
 XgStatus XgI_StyleChainSheet(int32_t index, XgStyleSheet* out) {
     if (out == nullptr || index < 0 || index >= kLevelCount) {
         return XG_BAD_PARAM;
@@ -2428,6 +2439,10 @@ XgStatus XgStyleSheet_Compile(XgStyleSheet sheet, XgHandle widget, XgStyleTable*
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
+    /* ⚠ **编译入口计数**（诊断）：本函数是"取某控件编译后属性表"的**唯一**
+     *   公共入口 ⇒ 它的调用次数就是"绘制期样式编译次数"的确定性度量。
+     *   计数在**参数校验之后、任何加锁之前** ⇒ 与锁竞争无关（可重复）。 */
+    engine().compileCalls.fetch_add(1, std::memory_order_relaxed);
     /* ⚠ **逐字段写，不做整结构体赋值**（`*out = XgStyleTable{}`）：
     *   公共结构体日后在**末尾追加字段**时，整结构体赋值会按**库侧** sizeof
     *   写满调用方的缓冲区 ⇒ 按旧头编译的调用方被越界写（heap-buffer-overflow）。
