@@ -547,9 +547,43 @@ void RunLayoutAdversarial(int32_t depth, Report* rep) {
 
 /// 场景 ⑥：长跑（缩比；RSS 斜率）。
 ///
+/// ⚠ **预热段（warm-up）**：测量窗口**之前**先跑 `kWarmupRounds` 轮**与测量窗口
+///   同构**的负载，把引擎的**一次性成本**全部付掉再开始测：
+///   ① **代码页按需调入（demand paging）**：Linux 的 .text 是 demand-paged ⇒
+///      某条**冷路径**第一次被执行时，那一页才变驻留 ⇒ RSS **一次性 +4 KiB**
+///      （实测该阶跃出现在第 1 / 255 / **3835** 轮等处）。这不是泄漏——堆内字节与
+///      arena 恒定（跳变前后 `uordblks`/`arena`/`fordblks` 三项完全相同）。
+///   ② **堆页首次触碰**：同理。
+///   ⇒ 16 小时版的斜率由**稳态**决定（一次性成本占比 ≈ 0）⇒ 缩比版若不预热，
+///      一次性成本会被"每分钟化"放大 192 倍（5 秒窗口里 4 KiB ⇒ 48 KiB/min
+///      ⇒ **假红**，超阈 9 倍）⇒ 预热使缩比测量的口径与全量版一致。
+///   ⚠ **不改变判据**：阈值（5 KiB/min）、判据内容、测量对象（进程 RSS）一律
+///      不变；只把"测量窗口"移到预热之后 ⇒ 窗口更短 ⇒ 对**残余**噪声更敏感，
+///      **不是放宽**。
+///   ⚠ **预热轮数 4096 的依据**：已观测到的冷路径阶跃出现在第 1 / 255 / **3835**
+///      轮 ⇒ 轮数须 > 3835 才覆盖已观测到的全部冷路径；取 4096。
+///
+/// ⚠ **缩比版的分辨率下限（已登记局限，见 tools/stress/README.md）**：进程 RSS 的
+///   量化粒度是 **4 KiB（一页）** ⇒ 5 秒窗口的**最小可分辨斜率 ≈ 48 KiB/min**
+///   ⇒ 缩比版只能证伪"**大**泄漏"，**证伪不了 ≤48 KiB/min 的缓泄漏**；16 小时
+///   全量版的分辨率 ≈ 0.004 KiB/min ⇒ 才等价于阈值 5 的严格判据。
+///   ⇒ 本判据的**严格**结论以 16 小时版为准；缩比版用于**快速证伪大泄漏**。
+///
 /// @param[in]  seconds 运行秒数。
 /// @param[out] rep     判据表。
 void RunLongRun(int32_t seconds, Report* rep) {
+    /* ── 预热段：把 demand-paging 的一次性 code page 驻留成本付掉 ────────── */
+    constexpr int64_t kWarmupRounds = 4096;
+    for (int64_t i = 0; i < kWarmupRounds; ++i) {
+        XgWidget warm = XG_HANDLE_NULL;
+        if (XgWidget_Create(XG_WIDGET_KIND_PANEL, XG_HANDLE_NULL, &warm) == XG_OK) {
+            for (int32_t k = 0; k < 64; ++k) {
+                XgWidget child = XG_HANDLE_NULL;
+                (void)XgWidget_Create(XG_WIDGET_KIND_LABEL, warm, &child);
+            }
+            (void)XgWidget_DestroyNow(warm);
+        }
+    }
     const int64_t rssStart = ReadRssKiB();
     const int64_t t0 = NowMicros();
     int64_t rssMin = rssStart;
@@ -599,10 +633,13 @@ void RunLongRun(int32_t seconds, Report* rep) {
     rep->Add("LONG_RUN_RSS_FLAT", "长跑：RSS 曲线平坦（泄漏检测；16 小时版按同一命令行跑）",
              flat ? Verdict::Pass : Verdict::Fail,
              "跑 " + std::to_string(static_cast<int32_t>(elapsed / 1000000)) + " 秒 / " +
-                 std::to_string(rounds) + " 轮（每轮建 64 个控件再销毁），RSS 起 " +
+                 std::to_string(rounds) + " 轮（每轮建 64 个控件再销毁；**测量窗口之前另有 4096 轮预热**，"
+                 "用于付掉 demand-paging 的一次性 code page 驻留成本），RSS 起 " +
                  std::to_string(rssStart) + " KiB、末 " + std::to_string(rssEnd) + " KiB、峰 " +
                  std::to_string(rssMax) + " KiB、谷 " + std::to_string(rssMin) + " KiB，斜率 " +
                  std::to_string(static_cast<int64_t>(slope)) + " KiB/min（阈值 5）" +
+                 "；**缩比窗口的分辨率下限 ≈ 48 KiB/min**（RSS 量化粒度 4 KiB/页 ⇒ "
+                 "5 秒窗口的最小可分辨斜率）⇒ 本窗口只证伪**大**泄漏，严格结论以 16 小时版为准" +
                  (haveStats ? ("，累计创建 " + std::to_string(wstats.createdCount) + " / 销毁 " +
                                std::to_string(wstats.destroyedCount) + "（差值 " +
                                std::to_string(wstats.createdCount - wstats.destroyedCount) +
