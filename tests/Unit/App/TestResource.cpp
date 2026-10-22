@@ -12,11 +12,26 @@
  *      造包的临时文件落在**当前工作目录**（ctest 的工作目录是构建目录），
  *      用例结束即删除。
  *
+ *      **临时包文件名必须带进程号（每进程唯一）**：ctest 的 `xgui_unit` 与
+ *      `xgui_contracts` 是**同一个可执行文件**（见 tests/CMakeLists.txt：两个
+ *      add_test 的 COMMAND 都是 xgui_tests），且两个条目的**工作目录相同**
+ *      （同一个构建目录）⇒ `ctest -j` 并行时**两个实例会同时跑在同一目录里**。
+ *      若临时包用固定文件名，实例 A 写的包会被实例 B 的"写/删"覆盖 ⇒ A 打开到的
+ *      可能是 B 的内容（B 的包），或 B 刚删掉文件导致 A 直接打开失败 ⇒ 表现为
+ *      **非确定性的断言失败**，并因下面的"断言不中断"约定放大成**空指针崩溃**。
+ *      （实测：ASan 构型并发双跑 20/20 轮必现，单跑 0/20；ASan 只是把窗口拉宽。）
+ *
  *      **后挂载优先**是本层的核心契约：两个包含同名资源时，后挂载的赢；
  *      卸载后挂载的那个 ⇒ 之前那个重新可见。
  *
  *      **负例为何非空转**：每个负例都配同入口同形状的正例，并断言
  *      ① 正例确实读到了内容，② 负例**读不到**（返回码/空指针）且状态没被改。
+ *
+ *      **断言失败不中断 ⇒ 指针必须护着解引用**：本框架的断言**不中断用例**
+ *      （见 Framework/Assert.h），所以"CHECK(p != nullptr)"**不会**阻止随后的
+ *      `strcmp(p, ...)` 执行 ⇒ 一旦前置条件不成立就是**解引用空指针**（SIGSEGV），
+ *      整个二进制在那一行夭折、后续用例一条断言都不再上报。故凡是"CHECK 过的
+ *      指针"，解引用处一律加 `if (p != nullptr)` 护栏（断言本身一条不减）。
  *
  *      **两段式口径**：`XgResource_ReadBytes` 的"需求字节数"**含结尾 NUL**
  *      （与厂内两段式文本交付 `XgI_CopyTwoStage` 同口径，见
@@ -34,12 +49,23 @@
  *      2026-10-21  rev2  修 ReadBytes 用例的两段式期望：需求字节数含结尾 NUL
  *                       （10 ⇒ 11），并补 NUL 结尾断言、cap 恰等于载荷长度的
  *                       边界负例、非法 buf/cap 组合负例与两段式闭环正例
+ *      2026-10-22  rev3  修并发下的非确定性失败：临时包文件名改为**按进程唯一**
+ *                       （原固定名 ⇒ xgui_unit 与 xgui_contracts 两个 ctest 条目
+ *                       跑同一二进制、同一工作目录，并发时互相覆盖临时包）；并给
+ *                       "CHECK 过的指针"的解引用加空指针护栏（框架断言不中断用例，
+ *                       否则前置条件不成立时是解引用空指针 ⇒ SIGSEGV 掩盖后续用例）
  *============================================================================*/
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <string>
+
+#if defined(_WIN32)
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -54,8 +80,32 @@
 
 namespace {
 
+/// 本进程 ID（临时包文件名按进程唯一 ⇒ 见 bundleFileName 的说明）。
+/// 跨平台取法与 examples/Support/FileIO.cpp 的 ProcessId() 同源。
+long ProcessId() {
+#if defined(_WIN32)
+    return static_cast<long>(_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+/// 临时包文件名（**每进程唯一**）。
+///
+/// ⚠ **为什么必须带进程号**：ctest 的 `xgui_unit` 与 `xgui_contracts` 是**同一个
+///   可执行文件**（tests/CMakeLists.txt：两个 add_test 的 COMMAND 都是 xgui_tests），
+///   而两个条目的**工作目录相同**（同一个构建目录）⇒ `ctest -j` 并行时**两个实例
+///   会同时跑在同一目录里**。固定文件名 ⇒ 实例 A 写的包被实例 B 的写/删覆盖 ⇒
+///   A 打开到的可能是 B 的内容，或 B 删掉文件后 A 打开直接失败 ⇒ 非确定性失败。
+///   进程号后缀让每个实例只碰自己那份文件 ⇒ 并发互不干扰。
+const std::string& bundleFileName() {
+    static const std::string name =
+        std::string("xgui_app_test_bundle_") + std::to_string(ProcessId()) + ".bin";
+    return name;
+}
+
 /// 临时包文件名（落在当前工作目录；用例结束即删）。
-const char kBundleFile[] = "xgui_app_test_bundle.bin";
+const char* const kBundleFile = bundleFileName().c_str();
 
 /// 造一份包内容（文本化格式，见 src/App/Resource.cpp 的文件头）。
 std::string buildBundle(const std::string& entryPath, uint32_t kind, const std::string& payload) {
@@ -108,7 +158,10 @@ XG_TEST(AppResource, OpenMountFindRead) {
     const void* found = XgResource_Find("icons/logo.txt", &kind);
     CHECK(found != nullptr);  /* 正例：找得到 */
     CHECK_EQ(kind, XG_RESOURCE_TEXT);
-    CHECK(strcmp(static_cast<const char*>(found), payload.c_str()) == 0);
+    /* 护栏：框架断言**不中断**用例 ⇒ found 为空时不得解引用（否则 SIGSEGV 掩盖后续用例） */
+    if (found != nullptr) {
+        CHECK(strcmp(static_cast<const char*>(found), payload.c_str()) == 0);
+    }
 
     char buffer[64];
     int32_t len = 0;
@@ -290,13 +343,18 @@ XG_TEST(AppResource, LaterMountWins) {
     const void* found = XgResource_Find("shared.txt", nullptr);
     CHECK(found != nullptr);
     /* 正例：后挂载优先 */
-    CHECK(strcmp(static_cast<const char*>(found), second.c_str()) == 0);
+    /* 护栏：断言不中断 ⇒ 空指针不得解引用 */
+    if (found != nullptr) {
+        CHECK(strcmp(static_cast<const char*>(found), second.c_str()) == 0);
+    }
 
     /* 卸载后挂载的那个 ⇒ 前一个重新可见 */
     CHECK_EQ(XgResource_Unmount(bundleB), XG_OK);
     found = XgResource_Find("shared.txt", nullptr);
     CHECK(found != nullptr);
-    CHECK(strcmp(static_cast<const char*>(found), first.c_str()) == 0);
+    if (found != nullptr) {
+        CHECK(strcmp(static_cast<const char*>(found), first.c_str()) == 0);
+    }
 
     CHECK_EQ(XgResource_Unmount(bundleA), XG_OK);
     CHECK_EQ(XgResource_Close(bundleA), XG_OK);
