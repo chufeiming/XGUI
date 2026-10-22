@@ -27,7 +27,13 @@ endif()
 option(XGUI_BUILD_TESTS   "构建测试目标"                ON)
 option(XGUI_BUILD_BENCH   "构建性能基准目标"            ON)
 option(XGUI_BUILD_SHARED  "构建动态库（默认静态）"       OFF)
-option(XGUI_WITH_GTEST    "拉取并启用 GoogleTest"        ON)
+# ⚠ **本选项当前"没有效果"**（2026-10-22 负责人订正）：
+#   仓内**没有任何** FetchContent / find_package(GTest) ⇒ 它既不拉取也不启用
+#   GoogleTest。00 篇 §170 与 16 篇 §110 早已如实标注「GTest 运行器尚未落地」
+#   ⇒ 先前只有**这里**与 README 还在承诺"拉取"，属"头在说谎"的**构建面变体**。
+#   ⇒ 保留选项名（既有脚本传 `-DXGUI_WITH_GTEST=OFF` 仍不报错，且为 16 篇 §3
+#     的目标形态留槽位），但**默认值改 OFF**、帮助文本如实写明"尚未落地"。
+option(XGUI_WITH_GTEST    "GTest 兼容运行器（16 篇 §3：尚未落地；本选项当前无任何效果）" OFF)
 option(XGUI_WITH_FREETYPE "启用 FreeType 对照后端（非核心）" OFF)
 option(XGUI_ENABLE_ASAN   "启用地址消毒器"              OFF)
 

@@ -5,18 +5,18 @@
     {
       "name": "base",
       "hidden": true,
-      "generator": "Unix Makefiles",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Dev",
-        "XGUI_WITH_GTEST": "ON"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "XGUI_WITH_GTEST": "OFF"
       }
     },
     {
       "name": "dev",
       "inherits": "base",
-      "displayName": "dev（默认；无消毒器）",
-      "description": "日常开发/门禁主构建，统一落 build/。显式清空 XGUI_SANITIZE：CMake 缓存会保留上一次 asan/ubsan/tsan 写入的值，切回 dev 时不清空则编译仍带消毒器旗串、而链接找不到 libasan，表现为 xgui_snapshot/xgui_fuzz/xgui_bench 三个工具 'cannot find -lasan'。",
+      "displayName": "dev（默认；Debug，无消毒器）",
+      "description": "日常开发/门禁主构建，统一落 build/。构建类型从 base 继承 **Debug**（-O0 -g，断言全开）——⚠ 先前此处是 \"Dev\"，而 \"Dev\" **不是 CMake 内置构建类型** ⇒ 编译命令里一条优化旗都没有（既不 -O1 也不 -g），且生成器曾是 Unix Makefiles，与主树 build/ 的 Ninja 缓存**冲突**（cmake --preset dev 直接报 generator 不匹配）。显式清空 XGUI_SANITIZE：CMake 缓存会保留上一次 asan/ubsan/tsan 写入的值，切回 dev 时不清空则编译仍带消毒器旗串、而链接找不到 libasan，表现为 xgui_snapshot/xgui_fuzz/xgui_bench 三个工具 'cannot find -lasan'。",
       "cacheVariables": {
         "XGUI_SANITIZE": ""
       }
@@ -55,7 +55,7 @@
       "name": "release",
       "inherits": "base",
       "displayName": "release（-O3 + LTO；G6 性能门禁的唯一有效构型）",
-      "description": "G6「Bench 无 >15% 回归」只有在本预设下有意义（Dev 构型的耗时不可作性能基线）。",
+      "description": "G6「Bench 无 >15% 回归」只有在本预设下有意义（dev 即 Debug 构型的耗时不可作性能基线）。",
       "binaryDir": "${sourceDir}/build-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
