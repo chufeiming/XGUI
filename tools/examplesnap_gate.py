@@ -131,7 +131,12 @@ def ensure_producer(build_dir: str, allow_build: bool) -> tuple[str | None, str]
     ok, message = build_producer(build_dir)
     if not ok:
         return (None, message)
-    return (binary, message)
+    # ⚠ **必须返回"规范路径"**（`producer_path` = 候选表里的**第一个**，即
+    #   `<build>/xsnapshot/xgui_examplesnap`），**不能**返回上面 for 循环残留的
+    #   `binary` 变量：那个变量此时是**最后一个候选**（`<build>/tools/xsnapshot/…`），
+    #   并不是刚构建出来的那个 ⇒ 门禁会去跑一个**不存在的二进制** ⇒ 误判红。
+    #   （候选表为空时更糟：旧写法直接抛 NameError。）
+    return (producer_path(build_dir), message)
 
 
 def produce(binary: str, out_dir: str, case: str | None,
