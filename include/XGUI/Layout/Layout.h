@@ -188,6 +188,12 @@ XgStatus XgLayout_AskStats(XgLayout layout, XgLayoutStats* out);
  * @retval XG_STALE_HANDLE 布局对象悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
  * @note 从未求解过时**返回全 0**（不是错误）；每次 `XgLayout_Solve()` 开始时**清零重计**。
+ * @note **失败路径的口径**（2026-10-22 负责人裁定，零 ABI 改动）：求解失败
+ *       （`XG_LAYOUT_CYCLE` / `XG_LAYOUT_INFEASIBLE`）时，**已发生的部分保留**——
+ *       `variableCount` = 已建图的规模、`propagationSteps` = 中断前已完成的步数、
+ *       `droppedSoftCount` = 0 ⇒ **不是全 0**；失败事实以 `XgLayout_Solve()` 的
+ *       返回码为准，轨迹**不代替**错误码。选此口径的理由：残缺轨迹对**可解释性**
+ *       （08 篇 §3.4「哪个约束没满足、为什么」）有诊断价值，抹成全 0 会丢掉它。
  * @see XgLayout_Solve()
  */
 XgStatus XgLayout_AskTrace(XgLayout layout, XgLayoutTrace* out);
