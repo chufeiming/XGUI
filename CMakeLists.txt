@@ -358,6 +358,19 @@ foreach(_b2tool a11y ime layoutlab theme stress)
     endif()
 endforeach()
 
+# 示例层像素黄金快照台（xsnapshot）：E5 示例的"界面进黄金快照"的产出器。
+#  ⚠ 它**把六个示例的 Main.cpp include 进自己的翻译单元**（拍的是示例**自己的**
+#    界面，不在台子里重抄装配——重抄必漂移）⇒ 依赖示例源码已存在（源码恒在
+#    仓库里，故与本处相对 examples/ 的先后无关；它是源码包含，不是构建期依赖）。
+#  ⚠ 本目录已用 RUNTIME_OUTPUT_DIRECTORY 把产物固定到 <构建树>/xsnapshot/
+#    ⇒ 下面的门禁条目按这一路径找产出器（门禁本身也认 <树>/tools/xsnapshot/）。
+#  （接线 diff 由该组员用符号链接探针树端到端实测过：干净基线 Passed、
+#     改基线一个哈希字符 ⇒ Failed；本条目的 SKIP_RETURN_CODE 77 由下方
+#  「所有门禁测试统一声明 SKIP 语义」的循环自动带上。）
+if(EXISTS "${XGUI_TOOLS_DIR}/xsnapshot/CMakeLists.txt")
+    add_subdirectory("${XGUI_TOOLS_DIR}/xsnapshot")
+endif()
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 单元/集成测试
 # ─────────────────────────────────────────────────────────────────────────────
@@ -416,6 +429,15 @@ if(Python3_FOUND)
     if(EXISTS "${XGUI_TOOLS_DIR}/golden.py")
         add_test(NAME xgui_gate_golden
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/golden.py" --check
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # 示例层像素黄金快照门禁：必须显式传 --check（三模式互斥）。
+    # 产出器路径 = <构建树>/xsnapshot/xgui_examplesnap（由 tools/xsnapshot/CMakeLists.txt
+    # 的 RUNTIME_OUTPUT_DIRECTORY 固定）⇒ 无需额外参数。
+    if(EXISTS "${XGUI_TOOLS_DIR}/examplesnap_gate.py")
+        add_test(NAME xgui_gate_examplesnap
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/examplesnap_gate.py"
+                         --check --build-dir=${CMAKE_BINARY_DIR}
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     # ⚠ **SKIP_RETURN_CODE 77**：ctest 默认把 77 当**失败**，必须显式声明才显示

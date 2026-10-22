@@ -27,12 +27,21 @@ if(xgui_unit_srcs)
     if(TARGET xgui_component)
         target_link_libraries(xgui_tests PRIVATE xgui_component)
     endif()
+    # ⚠ **RUN_SERIAL（负责人裁定 2026-10-22）**：本条目与下面的 `xgui_contracts`
+    #   是**同一个可执行文件**、且**工作目录相同**（同一个构建目录）⇒ `ctest -j`
+    #   并行时两个实例同处一目录 ⇒ 任何"固定名临时文件"都会**跨进程互相覆盖**。
+    #   （实测曾因此非确定性失败：`xgui_app_test_bundle.bin` 固定名 ⇒ 并发双跑
+    #   20/20 必现，见提交 `6319a5d`；那次的真修是"临时包按进程唯一"。）
+    #   ⇒ 这里再从**结构**上加一道锁：防未来任何同类"固定名临时文件"缺陷复发
+    #   （RUN_SERIAL 只影响并发调度，**不减少任何断言、不放宽任何判据**）。
     add_test(NAME xgui_unit COMMAND xgui_tests)
+    set_tests_properties(xgui_unit PROPERTIES RUN_SERIAL TRUE)
 
     # ── 契约测试（公共头 ABI 断言；枚举即 ABI） ───────────────────────────
     # 与单元测试同二进制运行，但独立 ctest 条目，便于"契约红了"与"行为红了"
     # 在 CI 上分开显示。
     add_test(NAME xgui_contracts COMMAND xgui_tests)
+    set_tests_properties(xgui_contracts PROPERTIES RUN_SERIAL TRUE)
 endif()
 
 # ── 集成测试 ─────────────────────────────────────────────────────────────
