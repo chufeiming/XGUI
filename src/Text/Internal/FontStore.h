@@ -7,76 +7,61 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **L3 自持字体句柄表**：Core 的对象表是 Core 私有头（depscan 明文规定
- *      "Internal 私有头只在本层内可见"），L0 也没有公开的"创建对象"入口
- *      ⇒ L3 维护自己的槽位表，句柄位布局仍遵 `XgHandle_Make`
- *      （partition|slot|gen），世代号语义与 L0 一致（ABA 防护）。
+ *      **L3 自持字体句柄表**：Core 对象表是 Core 私有头（depscan 明文规定
+ *      "Internal 私有头只在本层内可见"），L0 也没有公开的"创建对象"入口 ⇒ L3
+ *      自持槽位表，句柄位布局仍遵 `XgHandle_Make`（partition|slot|gen），世代号
+ *      语义与 L0 一致（ABA 防护）。分区号取 0x0000F0：L0 对象表占 0、L7 控件表
+ *      占 1、L6 布局表占 2、平台对象自 1 起、样式/主题占 20/21、菜单/树/视图占
+ *      0xFD/0xFE ⇒ 字体取未被占用的高位分区，跨层误用必被分区检查拦下。字体
+ *      注册表是"按句柄索引的对象状态"，与 Core 对象表同类——句柄必须全局可解析
+ *      （字体句柄要交给渲染层与控件层）⇒ 全局可变状态的唯一例外：以函数内
+ *      static 持有（`fontRegistry()`），不使用可写的全局变量。
  *
- *      **分区号取 0x0000F0**：L0 对象表占 0、L7 控件表占 1、L6 布局表占 2、
- *      平台对象自 1 起、样式/主题占 20/21、菜单/树/视图占 0xFD/0xFE ⇒ 字体
- *      取一个未被占用的高位分区，跨层误用必被分区检查拦下。
- *
- *      **全局可变状态的唯一例外**：字体注册表是"按句柄索引的对象状态"，
- *      与 Core 对象表同类——句柄必须全局可解析（字体句柄要交给渲染层与
- *      控件层），故此处以**函数内 static** 持有（`fontRegistry()`），
- *      不使用可写的全局变量。
- *
- *      **字体字节来源由宿主提供，内核不读文件系统**：12 篇 §2「内核最小权限，
- *      不做文件系统 IO」。本层的字体字节有两条来路：
- *        ① **宿主注册**（`addFontSource`）：宿主把字体字节交给内核，内核解析
- *           并登记为 face。**公共 API 缺此注入点**（FontDb.h 冻结面只有
- *           `XgFontDb_Open`），故此处是**内部入口**，待负责人裁定公共形态。
- *        ② **内建兜底字体**：内核自带一份自研的位图字体（`BuiltinFont.h`），
- *           保证零配置下也有可用字体（否则 13 个控件永远没有字）。
- *      两条来路走**同一套解析器**，字节格式见下。
- *
- *      **XGBF1 字体字节格式**（小端；XGUI 自研，许可干净、无第三方二进制）：
- *        偏移  长度  字段
- *        0     4    magic = 'X','G','B','F'
- *        4     2    version = 1
- *        6     2    headerSize = 48
- *        8     2    unitsPerEm（1..16384）
- *        10    4    glyphCount（u32；**必须用 u32**：用 u16 时"65536 > 65535"
- *                     恒成立 ⇒ 限额检查形同虚设，且编译器会判"恒假比较"）
- *        14    2    ascent（字体单位，正值向上）
- *        16    2    descent（字体单位，正值向下）
- *        18    2    lineGap
- *        20    2    underlinePosition
- *        22    2    underlineThickness
- *        24    2    strikeoutPosition
- *        26    2    strikeoutThickness
- *        28    2    fsType（嵌入权限位）
- *        30    2    familyNameLen（字节数，UTF-8，不含 NUL）
- *        32    1    style（0 正体 / 1 斜体 / 2 倾斜）
- *        33    1    weight（usWeightClass / 100）
- *        34    1    stretch（usWidthClass / 100）
- *        35    1    flags（bit0 = 有 kern 段；bit1 = 有 lig 段）
- *        36    2    reserved（必须为 0）
- *        38    2    kernCount
- *        40    2    ligCount
- *        42    2    reserved2（必须为 0）
- *        44    4    bitmapBytes（位图段长度）
- *        48    …    家族名（familyNameLen 字节）
- *        …     …    字形表（glyphCount × 24 字节）
- *        …     …    位图段（bitmapBytes 字节：每字形 designWidth×designHeight）
- *        …     …    kern 段（kernCount × 12 字节：left/right/adjust）
- *        …     …    lig 段（ligCount × 10 字节：first/second/glyphIndex）
- *
- *      **字形表项（24 字节）**：
- *        0   4  codepoint（0xFFFFFFFF = 无直接码点映射，如 .notdef 与连字结果）
- *        4   4  advance（字体单位）
- *        8   4  bitmapOffset（相对位图段起点）
- *        12  2  inkWidth（字体单位）
- *        14  2  inkHeight（字体单位）
- *        16  2  left（墨迹左偏移，字体单位）
- *        18  2  top（墨迹上偏移，字体单位，正值向上）
- *        20  1  designWidth（位图像素宽）
- *        21  1  designHeight（位图像素高）
- *        22  2  reserved（必须为 0）
+ *      **字体字节来源由宿主提供，内核不读文件系统**（12 篇 §2「内核最小权限，
+ *      不做文件系统 IO」）：字体字节有两条来路——① 宿主注册（`addFontSource`）：
+ *      宿主把字体字节交给内核，解析并登记为 face；公共 API 缺此注入点
+ *      （FontDb.h 冻结面只有 `XgFontDb_Open`），故此处是内部入口，待负责人裁定
+ *      公共形态；② 内建兜底字体：内核自带一份自研的位图字体（`BuiltinFont.h`），
+ *      保证零配置下也有可用字体（否则 13 个控件永远没有字）。两条来路走同一套
+ *      解析器，字节格式为 XGUI 自研的 XGBF1（小端；许可干净、无第三方二进制），
+ *      布局如下（偏移/长度/字段），字形表项紧随其后：
+ *      偏移 长度 字段
+ *      0    4    magic = 'X','G','B','F'
+ *      4    2    version = 1
+ *      6    2    headerSize = 48
+ *      8    2    unitsPerEm（1..16384）
+ *      10   4    glyphCount（必须 u32：用 u16 时"65536 > 65535"恒成立 ⇒ 限额检查
+ *                形同虚设，且编译器会判"恒假比较"）
+ *      14/2 ascent（字体单位，正值向上）、16/2 descent（字体单位，正值向下）
+ *      18   2    lineGap
+ *      20/2 underlinePosition、22/2 underlineThickness
+ *      24/2 strikeoutPosition、26/2 strikeoutThickness
+ *      28/2 fsType（嵌入权限位）、30/2 familyNameLen（字节数，UTF-8，不含 NUL）
+ *      32/1 style（0 正体 / 1 斜体 / 2 倾斜）、33/1 weight（usWeightClass / 100）
+ *      34/1 stretch（usWidthClass / 100）、35/1 flags（bit0 = 有 kern 段；bit1 = 有 lig 段）
+ *      36   2    reserved（必须为 0）
+ *      38/2 kernCount、40/2 ligCount
+ *      42   2    reserved2（必须为 0）
+ *      44   4    bitmapBytes（位图段长度）
+ *      48   …    家族名（familyNameLen 字节）
+ *      …    …    字形表（glyphCount × 24 字节）
+ *      …    …    位图段（bitmapBytes 字节：每字形 designWidth×designHeight）
+ *      …    …    kern 段（kernCount × 12 字节：left/right/adjust）
+ *      …    …    lig 段（ligCount × 10 字节：first/second/glyphIndex）
+ *      ── 字形表项（24 字节）──
+ *      0   4  codepoint（0xFFFFFFFF = 无直接码点映射：.notdef、连字结果）
+ *      4   4  advance（字体单位）
+ *      8   4  bitmapOffset（相对位图段起点）
+ *      12  2  inkWidth（字体单位）
+ *      14  2  inkHeight（字体单位）
+ *      16  2  left（墨迹左偏移，字体单位）
+ *      18  2  top（墨迹上偏移，字体单位，正值向上）
+ *      20  1  designWidth（位图像素宽）
+ *      21  1  designHeight（位图像素高）
+ *      22  2  reserved（必须为 0）
  *
  *      **解析必须先查后用**：每一段的区间都用"offset <= size && len <= size -
- *      offset"校验（防加法溢出），**限额检查全部发生在分配之前**
- *      （12 篇 §2.3）。
+ *      offset"校验（防加法溢出），限额检查全部发生在分配之前（12 篇 §2.3）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、text/font
  *  导出:   xgui::text 的字体内部模型与解析器（内部）
@@ -85,6 +70,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L3 文本层真实实现）
+ *      2026-10-23  rev2  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
  *============================================================================*/
 #ifndef XGUI_TEXT_INTERNAL_FONTSTORE_H
 #define XGUI_TEXT_INTERNAL_FONTSTORE_H
