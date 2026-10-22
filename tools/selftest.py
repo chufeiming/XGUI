@@ -786,16 +786,28 @@ def reg_gates_ctest_consistency(root: str) -> tuple[bool, str]:
     ctest 门禁类 22 项 ⇒ 本地编排的覆盖面**小于** CI 的覆盖面 ⇒ "本地跑
     gates.py 全绿"与"CI 跑 ctest 全绿"**不是同一件事**。
     ⇒ 今后任何"新增门禁只落一处"，这条断言立刻炸。
+
+    ⚠ 还要**自证会咬**：光断言"当前相等"不证明这条断言有用——若比较器恒返回
+    相等，它也永远绿。⇒ 追加一次**人为破坏**（从 CMakeLists 文本里删掉
+    `asan_gate.py` 的登记）⇒ 两个集合必须立刻不相等（不咬 ⇒ 判据坏了）。
     """
     gates = _load_gates(root)
     with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
-        ctest = ctest_gate_scripts(f.read())
+        cmake_text = f.read()
+    ctest = ctest_gate_scripts(cmake_text)
     mine = {script for _code, script, _desc in gates.GATES}
     only_mine = sorted(mine - ctest)
     only_ctest = sorted(ctest - mine)
-    ok = not only_mine and not only_ctest
-    return ok, ("编排 %d 项 / ctest 门禁类 %d 项；只在编排=%s；只在 ctest=%s"
-                % (len(mine), len(ctest), only_mine, only_ctest))
+    # 自证会咬：抽掉一个门禁的 ctest 登记 ⇒ 必须被抓出来
+    broken = re.sub(r"list\s*\(\s*APPEND\s+XGUI_GATE_SCRIPTS\s+asan_gate\.py\s*\)",
+                    "", _strip_cmake_comments(cmake_text))
+    broken_set = ctest_gate_scripts(broken)
+    bites = ("asan_gate.py" not in broken_set) and (broken_set != mine)
+    ok = not only_mine and not only_ctest and bites
+    return ok, ("编排 %d 项 / ctest 门禁类 %d 项；只在编排=%s；只在 ctest=%s；"
+                "自证会咬=%s（抽掉 asan_gate.py 后 ctest 侧剩 %d 项）"
+                % (len(mine), len(ctest), only_mine, only_ctest, bites,
+                   len(broken_set)))
 
 
 def reg_asan_judgments(root: str) -> tuple[bool, str]:
