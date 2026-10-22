@@ -23,7 +23,6 @@
  *      **删除语义分两种**（按实现写清）：普通变量名（"brand"）删除后回读是
  *      XG_NOT_FOUND（该变量不再绑定）；内置调色板变量名（"accent"）删除后回读
  *      的是**内置默认值**（内置变量恒有值 ⇒ 这就是"回落到内置默认值"）。
- *
  *      **确定性**：同一串变量操作跑两遍 ⇒ 状态码与回读值逐位相同。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（公共头）、widget/internal/styleengine（白盒私有头）
@@ -33,6 +32,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（主题变量的覆盖式设置与删除）
+ *      2026-10-23  rev2  **主题「模式」⇒ 编译产物**（D-20）：新增四条用例钉住
+ *                      "切模式 ⇒ 产物逐分量变化"、"显式绑定优先于模式"、"装表顺序
+ *                      不再影响产物"、"主题层换表后旧规则不再残留"。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -502,6 +504,208 @@ XG_TEST(ThemeVar, DeterministicRepeatedOperations) {
     CHECK_EQ(first.unsetStatus, XG_OK);
     CHECK_EQ(first.unsetAgainStatus, XG_NOT_FOUND);
     CHECK_NEAR(first.value.color.r, 0.396078, 0.0005);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 主题「模式」⇒ 编译产物（D-20）
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+XG_TEST(ThemeVar, ModeSwitchChangesUnboundPaletteRoleInCompiledProduct) {
+    /* 公共契约（`include/XGUI/Widget/Theme.h`）："切换模式会触发主题包重载、变量
+     * 重绑定与样式增量重编译" ⇒ **切模式后编译产物必须变**。此前实现把过渡进度
+     * 置 0，而公共面**没有**推进过渡的口 ⇒ 生效色滞后一个模式 ⇒ 产物逐分量不变
+     * （违反冻结契约 ⇒ 实现缺口）。 */
+    resetEngine();
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(0, &arena), XG_OK);
+
+    XgTheme theme = XG_HANDLE_NULL;
+    CHECK_EQ(XgTheme_Create(&theme), XG_OK);
+    CHECK_EQ(XgTheme_SetMode(theme, XG_THEME_MODE_LIGHT), XG_OK);
+
+    const char* text = "Label { background: @background; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+    CHECK_EQ(XgTheme_SetStyleSheet(theme, sheet), XG_OK);
+
+    const XgHandle label = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_LABEL, nullptr, 0u);
+    XgStyleTable table;
+    XgStyleValue light;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &light));
+    /* 亮色调色板的 background = #ffffff（src/Widget/Theme.cpp:83） */
+    CHECK_NEAR(light.color.r, 1.0, 1e-3);
+    CHECK_NEAR(light.color.g, 1.0, 1e-3);
+    CHECK_NEAR(light.color.b, 1.0, 1e-3);
+    CHECK_NEAR(light.color.a, 1.0, 1e-3);
+
+    /* 切暗色 ⇒ **未被显式绑定**的角色变量 ⇒ 产物逐分量变化 */
+    CHECK_EQ(XgTheme_SetMode(theme, XG_THEME_MODE_DARK), XG_OK);
+    XgStyleValue dark;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &dark));
+    /* 暗色调色板的 background = rgb(0.118, 0.118, 0.118) */
+    CHECK_NEAR(dark.color.r, 0.118, 1e-3);
+    CHECK_NEAR(dark.color.g, 0.118, 1e-3);
+    CHECK_NEAR(dark.color.b, 0.118, 1e-3);
+    CHECK_NEAR(dark.color.a, 1.0, 1e-3);
+    /* 逐分量确实变了（不是"碰巧还是同一个数"） */
+    CHECK(dark.color.r != light.color.r);
+    CHECK(dark.color.g != light.color.g);
+    CHECK(dark.color.b != light.color.b);
+
+    resetEngine();
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(ThemeVar, ExplicitVariableBindingOutranksMode) {
+    /* **绑定优先于模式**：被显式绑定的角色变量不随模式变化。 */
+    resetEngine();
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(0, &arena), XG_OK);
+
+    XgTheme theme = XG_HANDLE_NULL;
+    CHECK_EQ(XgTheme_Create(&theme), XG_OK);
+    CHECK_EQ(XgTheme_SetMode(theme, XG_THEME_MODE_LIGHT), XG_OK);
+    /* 显式绑定内置调色板变量名 ⇒ 它不再由模式决定 */
+    CHECK_EQ(XgTheme_SetVariable(theme, "background", "#123456", XG_UNIT_DP), XG_OK);
+
+    const char* text = "Label { background: @background; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+    CHECK_EQ(XgTheme_SetStyleSheet(theme, sheet), XG_OK);
+
+    const XgHandle label = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_LABEL, nullptr, 0u);
+    XgStyleTable table;
+    XgStyleValue bound;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &bound));
+    CHECK_NEAR(bound.color.r, 0.070588, 0.0005);
+    CHECK_NEAR(bound.color.g, 0.203922, 0.0005);
+    CHECK_NEAR(bound.color.b, 0.337255, 0.0005);
+
+    /* 切模式 ⇒ 显式绑定的值**逐分量不变** */
+    CHECK_EQ(XgTheme_SetMode(theme, XG_THEME_MODE_DARK), XG_OK);
+    XgStyleValue after;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &after));
+    CHECK_NEAR(after.color.r, bound.color.r, 1e-6);
+    CHECK_NEAR(after.color.g, bound.color.g, 1e-6);
+    CHECK_NEAR(after.color.b, bound.color.b, 1e-6);
+    CHECK_NEAR(after.color.a, bound.color.a, 1e-6);
+
+    resetEngine();
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(ThemeVar, StyleSheetInstallOrderDoesNotChangeCompiledProduct) {
+    /* 顺序依赖（已钉死）：变量在**编译期**从 `eng.activeTheme` 解析，而
+     * `activeTheme` 由装表设置 ⇒ 装表期重编译时 `@var` 不可解析 ⇒ 声明被丢弃
+     * ⇒ "先装表后设变量"与"先设变量后装表"的产物不同（属缓存陈旧）。
+     * ⇒ 两种顺序的最终产物必须**逐分量相同**。 */
+    resetEngine();
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(0, &arena), XG_OK);
+    const char* text = "Label { background: @brand; }";
+
+    XgStyleValue valueA;
+    XgStyleValue valueB;
+
+    /* ── 顺序 A：装表 → 重编译 → 设变量 ── */
+    {
+        XgTheme theme = XG_HANDLE_NULL;
+        CHECK_EQ(XgTheme_Create(&theme), XG_OK);
+        XgStyleSheet sheet = XG_HANDLE_NULL;
+        CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+        const XgHandle label = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_LABEL, nullptr, 0u);
+
+        CHECK_EQ(XgTheme_SetStyleSheet(theme, sheet), XG_OK);
+        XgStyleTable table;
+        XgStyleValue value;
+        CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+        /* 变量尚未绑定 ⇒ 该声明不产出属性（未定义，不是错值） */
+        CHECK(!tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+
+        CHECK_EQ(XgTheme_SetVariable(theme, "brand", "#123456", XG_UNIT_DP), XG_OK);
+        CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+        CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+        valueA = value;
+    }
+
+    /* ── 顺序 B：设变量 → 重编译 → 装表 ── */
+    resetEngine();
+    {
+        XgTheme theme = XG_HANDLE_NULL;
+        CHECK_EQ(XgTheme_Create(&theme), XG_OK);
+        XgStyleSheet sheet = XG_HANDLE_NULL;
+        CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+        const XgHandle label = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_LABEL, nullptr, 0u);
+
+        /* 变量先于表绑定 ⇒ 此刻还没有表，依赖边也无处可建 */
+        CHECK_EQ(XgTheme_SetVariable(theme, "brand", "#123456", XG_UNIT_DP), XG_OK);
+        XgStyleTable table;
+        XgStyleValue value;
+        CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+        CHECK(!tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+
+        /* 装表 ⇒ 变量值必须直接进入产物（顺序依赖已消除） */
+        CHECK_EQ(XgTheme_SetStyleSheet(theme, sheet), XG_OK);
+        CHECK_EQ(XgStyleSheet_Compile(sheet, label, &table), XG_OK);
+        CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+        valueB = value;
+    }
+
+    /* 两种顺序的产物逐分量相同 */
+    CHECK_NEAR(valueA.color.r, valueB.color.r, 1e-6);
+    CHECK_NEAR(valueA.color.g, valueB.color.g, 1e-6);
+    CHECK_NEAR(valueA.color.b, valueB.color.b, 1e-6);
+    CHECK_NEAR(valueA.color.a, valueB.color.a, 1e-6);
+    /* 且值确实是那个变量（防"两边都是空/零值也算相同"的假绿） */
+    CHECK_NEAR(valueA.color.r, 0.070588, 0.0005);
+    CHECK_NEAR(valueA.color.g, 0.203922, 0.0005);
+    CHECK_NEAR(valueA.color.b, 0.337255, 0.0005);
+
+    resetEngine();
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(ThemeVar, ThemeSheetReplacementDropsRemovedRule) {
+    /* 主题层**换表** ⇒ 旧规则删掉后，命中过旧规则的控件必须重编译（否则产物
+     * 残留旧值）。生效链上的优先级取**层位**（主题 = 80）⇒ 命中主题层规则的
+     * 绑定能被"按表变更失效"选中（此前主题层用的是表自身的解析期优先级 0 ⇒
+     * 该判据恒不成立 ⇒ 旧属性残留）。 */
+    resetEngine();
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(0, &arena), XG_OK);
+
+    XgTheme theme = XG_HANDLE_NULL;
+    CHECK_EQ(XgTheme_Create(&theme), XG_OK);
+
+    const char* first = "Label { background: #ff0000; }";
+    XgStyleSheet sheetA = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, first, static_cast<int32_t>(strlen(first)), &sheetA), XG_OK);
+    CHECK_EQ(XgTheme_SetStyleSheet(theme, sheetA), XG_OK);
+
+    const XgHandle label = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_LABEL, nullptr, 0u);
+    XgStyleTable table;
+    XgStyleValue value;
+    CHECK_EQ(XgStyleSheet_Compile(sheetA, label, &table), XG_OK);
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+    CHECK_NEAR(value.color.r, 1.0, 1e-4);
+
+    /* 换一张**不含**该规则、且新规则不命中本控件的主题表 */
+    const char* second = "Button { color: #00ff00; }";
+    XgStyleSheet sheetB = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, second, static_cast<int32_t>(strlen(second)), &sheetB), XG_OK);
+    CHECK_EQ(XgTheme_SetStyleSheet(theme, sheetB), XG_OK);
+
+    CHECK_EQ(XgStyleSheet_Compile(sheetB, label, &table), XG_OK);
+    /* 旧规则已删 ⇒ 产物里**不得**再有那条背景色（残留即失效漏了） */
+    CHECK(!tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &value));
+    CHECK(!tableValue(table, XG_STYLE_PROP_BACKGROUND, &value));
+
+    resetEngine();
+    XgArena_Destroy(arena);
 }
 
 } // namespace

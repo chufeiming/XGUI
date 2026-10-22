@@ -17,7 +17,6 @@
  *
  *      **数值类用例给解析对照**：颜色分量、长度单位折算、层叠优先级、颜色插值
  *      全部与手算值对拍，而不是"跑通即通过"。
- *
  *      **白盒引用 Internal 私有头**：样式引擎的绑定旁表与限额接口是层内私有
  *      契约，测试直接引用（测试目标专许可见 Internal 头）。
  *------------------------------------------------------------------------------
@@ -34,6 +33,10 @@
  *                      18 条 ⇒ id 19 落在表外 ⇒ 宿主写 `row-height` 被判
  *                      `XG_WIDGET_STYLE_INVALID`）。同时钉住「像素行高与倍数
  *                      语义的 `line-height` 并存、互不覆盖」。
+ *      2026-10-23  rev3  **CSS `background` 简写语义**（D-22）：新增三条用例钉住
+ *                      "`background` 与 `background-color` 是同一个属性"——简写写出
+ *                      的背景色必须命中绘制器读的 `BACKGROUND_COLOR` 槽、两个 id 槽
+ *                      逐分量同值、批量查询口 `AskProps` 同样"在场"。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -840,6 +843,121 @@ XG_TEST(Style, PixelRowHeightPropertyIsReachable) {
     CHECK_EQ(XgStyleSheet_Compile(sheet3, button, &table), XG_OK);
     CHECK(!tableValue(table, XG_STYLE_PROP_ROW_HEIGHT_PX, &value));
 
+    XgI_StyleReset();
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * CSS `background` 简写 ⇒ 与 `background-color` 是**同一个属性**（D-22）
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 两个颜色值是否**逐分量**相同。
+ *
+ * ⚠ **不用 memcmp 比整个 `XgStyleValue`**：它是定长 tagged 联合体，未启用的字段
+ *   是填充字节 ⇒ 整块 memcmp 会给出假阳性（复核员踩过）⇒ 只比颜色分量。
+ */
+bool sameColor(const XgStyleValue& a, const XgStyleValue& b) {
+    return a.type == b.type && a.color.r == b.color.r && a.color.g == b.color.g &&
+           a.color.b == b.color.b && a.color.a == b.color.a;
+}
+
+XG_TEST(Style, BackgroundShorthandReachesBackgroundColorSlot) {
+    /* ⚠ **CSS 简写语义缺失**（本用例钉住它的修复）：`background` 是
+     *   `background-color` 的**简写** ⇒ 两者写的是同一个逻辑属性。此前实现把
+     *   `background` 当成与 `background-color` **并列的独立属性**（落到 id2），
+     *   而**所有**默认绘制器读的是 id3（`src/Widget/Controls/Basic/Panel.cpp:144`
+     *   等）⇒ 写 `background:` 的值永远到不了画刷 ⇒ **死属性**。 */
+    resetEngine();
+    XgArena* arena = testArena();
+    const char* text = "Panel { background: #ff0000; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+
+    const XgHandle panel = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_PANEL, nullptr, nullptr, 0u);
+    XgStyleTable table;
+    CHECK_EQ(XgStyleSheet_Compile(sheet, panel, &table), XG_OK);
+
+    /* ① 绘制器读的槽（BACKGROUND_COLOR = 3）必须命中，且是纯红 */
+    XgStyleValue color;
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND_COLOR, &color));
+    CHECK_EQ(color.type, XG_STYLE_VALUE_COLOR);
+    CHECK_NEAR(color.color.r, 1.0, 1e-4);
+    CHECK_NEAR(color.color.g, 0.0, 1e-4);
+    CHECK_NEAR(color.color.b, 0.0, 1e-4);
+    CHECK_NEAR(color.color.a, 1.0, 1e-4);
+
+    /* ② 历史别名槽（BACKGROUND = 2）仍必须**可读**，且与长写**同值**
+     *    （两个 id 是同一个逻辑属性 ⇒ 不得变成两个不同属性） */
+    XgStyleValue alias;
+    CHECK(tableValue(table, XG_STYLE_PROP_BACKGROUND, &alias));
+    CHECK(sameColor(alias, color));
+}
+
+XG_TEST(Style, BackgroundLonghandAndShorthandAgree) {
+    resetEngine();
+    XgArena* arena = testArena();
+    const XgHandle panel = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_PANEL, nullptr, nullptr, 0u);
+
+    /* ① 长写：写 `background-color` ⇒ 绘制器读的槽命中 */
+    const char* longhand = "Panel { background-color: #ff0000; }";
+    XgStyleSheet sheetLong = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, longhand, static_cast<int32_t>(strlen(longhand)), &sheetLong),
+             XG_OK);
+    XgStyleTable tableLong;
+    CHECK_EQ(XgStyleSheet_Compile(sheetLong, panel, &tableLong), XG_OK);
+    XgStyleValue longColor;
+    CHECK(tableValue(tableLong, XG_STYLE_PROP_BACKGROUND_COLOR, &longColor));
+    CHECK_EQ(longColor.type, XG_STYLE_VALUE_COLOR);
+    CHECK_NEAR(longColor.color.r, 1.0, 1e-4);
+
+    /* ② 简写：写 `background` ⇒ **同样**命中绘制器读的槽，且值相同 */
+    const char* shorthand = "Panel { background: #ff0000; }";
+    XgStyleSheet sheetShort = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, shorthand, static_cast<int32_t>(strlen(shorthand)), &sheetShort),
+             XG_OK);
+    XgStyleTable tableShort;
+    CHECK_EQ(XgStyleSheet_Compile(sheetShort, panel, &tableShort), XG_OK);
+    XgStyleValue shortColor;
+    CHECK(tableValue(tableShort, XG_STYLE_PROP_BACKGROUND_COLOR, &shortColor));
+    CHECK(sameColor(shortColor, longColor));
+
+    /* ③ 两者**同写** ⇒ 仍是**一个**属性（简写不得与长写互相覆盖成两个不同属性） */
+    const char* both = "Panel { background: #ff0000; background-color: #ff0000; }";
+    XgStyleSheet sheetBoth = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_Parse(arena, both, static_cast<int32_t>(strlen(both)), &sheetBoth), XG_OK);
+    XgStyleTable tableBoth;
+    CHECK_EQ(XgStyleSheet_Compile(sheetBoth, panel, &tableBoth), XG_OK);
+    XgStyleValue bothColor;
+    XgStyleValue bothAlias;
+    CHECK(tableValue(tableBoth, XG_STYLE_PROP_BACKGROUND_COLOR, &bothColor));
+    CHECK(tableValue(tableBoth, XG_STYLE_PROP_BACKGROUND, &bothAlias));
+    CHECK(sameColor(bothColor, longColor));
+    CHECK(sameColor(bothAlias, bothColor));
+}
+
+XG_TEST(Style, AskPropsSeesBackgroundColorWrittenAsShorthand) {
+    /* 控件层用 `XgI_StyleAskProps` 一次取回 N 个属性的生效值（绘制期不再逐个
+     * 查表）⇒ 简写写出的背景色必须在**批量查询口**上同样"在场"
+     * （此前 present 恒为 false ⇒ 简写在绘制链路上是死的）。 */
+    resetEngine();
+    XgArena* arena = testArena();
+    const char* text = "Panel { background: #ff0000; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    /* 用 LoadApp ⇒ 表进入生效链（AskProps 只看生效链上的表） */
+    CHECK_EQ(XgStyleSheet_LoadApp(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+    const XgHandle panel = bindWidget(XG_HANDLE_NULL, XG_WIDGET_KIND_PANEL, nullptr, nullptr, 0u);
+
+    const XgStylePropId props[1] = { XG_STYLE_PROP_BACKGROUND_COLOR };
+    XgStyleValue values[1];
+    bool present[1] = { false };
+    uint64_t generation = 0u;
+    CHECK_EQ(XgI_StyleAskProps(panel, props, 1, values, present, &generation), XG_OK);
+    CHECK(present[0]);
+    CHECK_EQ(values[0].type, XG_STYLE_VALUE_COLOR);
+    CHECK_NEAR(values[0].color.r, 1.0, 1e-4);
+    CHECK_NEAR(values[0].color.g, 0.0, 1e-4);
+    CHECK_NEAR(values[0].color.b, 0.0, 1e-4);
+    CHECK_NEAR(values[0].color.a, 1.0, 1e-4);
     XgI_StyleReset();
 }
 

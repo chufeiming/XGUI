@@ -20,7 +20,6 @@
  *
  *      **属性表值定长且逐字段可比**：Diff 逐字段比较而不是比较指针——指针比较
  *      会把"内容换了但地址相同"误判成未变化，静默漏掉失效（09 篇 §12 Q8）。
- *
  *      **选择器匹配用显式栈**：后代/子代/兄弟选择器需要回溯，用递归会在深树上
  *      爆栈（17 篇 L018）；本实现用固定 64 层的显式帧栈，深度超限即不匹配。
  *------------------------------------------------------------------------------
@@ -57,6 +56,11 @@
  *                      `XG_NOT_FOUND`）。语义按 09 篇 §1721 裁定：**像素**行高，
  *                      与 `LINE_HEIGHT` 的**倍数**语义**并存**（不改既有语义——
  *                      改语义即 ABI 破坏）。
+ *      2026-10-23  rev5  **CSS `background` 简写语义**（D-22）：`background` 改为
+ *                      `background-color` 的**简写展开**（两条声明同写 id2 与 id3，
+ *                      值与元数据相同 ⇒ 两槽恒等）⇒ 写 `background:` 的值能到绘制器
+ *                      读的 `BACKGROUND_COLOR` 槽（此前是**死属性**）。另：生效链
+ *                      优先级改取**层位**（主题层 = 80）⇒ 主题层换表能正确失效。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
@@ -82,6 +86,11 @@ struct PropDef {
 
 const PropDef kProps[] = {
     {"color", XG_STYLE_PROP_COLOR, kValueColor, true, false},
+    /* ⚠ **`background` 是 `background-color` 的简写**（CSS 语义）：本引擎的背景色
+     *   只有一个 ⇒ 两条声明写**同一个**逻辑属性。id 2 与 id 3 都已冻结（枚举即
+     *   ABI）⇒ 两个 id 都保留；但"各写各的"就是死属性的根因（`background` 落到
+     *   id2，而**所有**默认绘制器读 id3）⇒ 简写展开在**级联**里做
+     *   （`evaluateNode`：两条声明都写 id2 与 id3，值与元数据相同 ⇒ 两槽恒等）。 */
     {"background", XG_STYLE_PROP_BACKGROUND, kValueColor, false, false},
     {"background-color", XG_STYLE_PROP_BACKGROUND_COLOR, kValueColor, false, false},
     {"border", XG_STYLE_PROP_BORDER, kValueColor, false, false},
@@ -1463,7 +1472,14 @@ int32_t chainSources(StyleEngine& eng, CascadeSource* out, int32_t max) {
             continue;
         }
         out[count].data = data;
-        out[count].priority = data->priority;
+        /* ⚠ **层位优先级**，不是表自身的**解析期优先级**：主题层的表是宿主用
+         *   `XgStyleSheet_Parse` 解析的（解析期优先级 = 0 = 独立表），若沿用解析期
+         *   优先级，主题层的规则在级联里等于"控件默认"级 ⇒ ① 主题失效路径的
+         *   "命中了主题层规则"判据（优先级 == 80）**恒不成立**；② 主题层换表时
+         *   按表变更失效找不到候选（旧规则删不掉 ⇒ 产物残留旧值）。
+         *   ⇒ 生效链上的优先级一律取**层位**（应用 100 > 用户 90 > 主题 80，
+         *   见公共头 `XGUI/Widget/Style.h` 的优先级链契约）。 */
+        out[count].priority = levelPriority(level);
         count++;
     }
     return count;
@@ -1500,20 +1516,42 @@ void evaluateNode(StyleEngine& eng, const CascadeSource* sources, int32_t source
                 if (index <= 0 || index >= XG_STYLE_PROP_COUNT) {
                     continue;
                 }
-                if (!declBeats(*out, decl.prop, decl.important != 0u, priority, rule.selector,
-                               rule.order)) {
-                    continue;
+                /* ⚠ **背景色简写展开**（CSS 语义）：`background` 是
+                 *   `background-color` 的**简写** ⇒ 两者写的是**同一个**逻辑属性。
+                 *   两个 id（2 / 3）都已在公共头冻结（枚举即 ABI）⇒ 都得留着；
+                 *   但"各写各的"正是死属性的根因：`background` 落到 id2，而**所有**
+                 *   默认绘制器读的是 id3 ⇒ 写 `background:` 的值永远到不了画刷。
+                 *   ⇒ 两条声明都写 id2 与 id3 两个槽，且**值与级联元数据完全相同**
+                 *   ⇒ 两个槽永远同值 ⇒ 简写与长写**不可能**互相覆盖成两个不同的
+                 *   属性；绘制器读 id3 一定拿得到简写的值。
+                 *   其余属性只有一个槽（原路径不变）。 */
+                int32_t slots[2];
+                int32_t slotCount = 1;
+                slots[0] = index;
+                if (index == static_cast<int32_t>(XG_STYLE_PROP_BACKGROUND) ||
+                    index == static_cast<int32_t>(XG_STYLE_PROP_BACKGROUND_COLOR)) {
+                    slots[1] = (index == static_cast<int32_t>(XG_STYLE_PROP_BACKGROUND))
+                                   ? static_cast<int32_t>(XG_STYLE_PROP_BACKGROUND_COLOR)
+                                   : static_cast<int32_t>(XG_STYLE_PROP_BACKGROUND);
+                    slotCount = 2;
                 }
-                out->set[index] = true;
-                out->value[index] = value;
-                out->important[index] = decl.important != 0u;
-                out->priority[index] = priority;
-                out->specId[index] = rule.selector.specId;
-                out->specClass[index] = rule.selector.specClass;
-                out->specType[index] = rule.selector.specType;
-                out->order[index] = rule.order;
-                out->ruleHash[index] = rule.hash;
-                copyText(out->varName[index], kNameLen, decl.varRef);
+                for (int32_t k = 0; k < slotCount; ++k) {
+                    const int32_t slot = slots[k];
+                    if (!declBeats(*out, static_cast<XgStylePropId>(slot), decl.important != 0u,
+                                   priority, rule.selector, rule.order)) {
+                        continue;
+                    }
+                    out->set[slot] = true;
+                    out->value[slot] = value;
+                    out->important[slot] = decl.important != 0u;
+                    out->priority[slot] = priority;
+                    out->specId[slot] = rule.selector.specId;
+                    out->specClass[slot] = rule.selector.specClass;
+                    out->specType[slot] = rule.selector.specType;
+                    out->order[slot] = rule.order;
+                    out->ruleHash[slot] = rule.hash;
+                    copyText(out->varName[slot], kNameLen, decl.varRef);
+                }
             }
         }
     }
@@ -1612,7 +1650,15 @@ void compileNode(StyleEngine& eng, const CascadeSource* sources, int32_t sourceC
         out->count++;
         const char* varName = hasOwn ? own.varName[p] : inherited.varName[p];
         if (varName[0] != '\0') {
-            out->varUsed.push_back(std::string(varName));
+            /* 依赖集合按**集合**语义记：同一变量被多个属性引用只记一次
+             * （背景色简写展开 ⇒ id2 与 id3 引用的是同一个变量）。 */
+            bool known = false;
+            for (size_t v = 0; v < out->varUsed.size() && !known; ++v) {
+                known = (out->varUsed[v] == varName);
+            }
+            if (!known) {
+                out->varUsed.push_back(std::string(varName));
+            }
         }
     }
 }
@@ -1934,6 +1980,11 @@ void invalidateThemeScope(StyleEngine& eng) {
         if (!binding.live) {
             continue;
         }
+        /* 候选判据：① 生效值引用过变量（变量轴 ⇒ 主题模式一变就可能变）；
+         * ② 命中过**主题层**的规则（样式表轴 ⇒ 主题包重载要重算）。
+         * ⚠ ② 的优先级取**层位**优先级（`levelPriority(kLevelTheme)` = 80）：
+         *   生效链记录的优先级已是层位优先级（`chainSources`）⇒ 主题层安装的
+         *   表（宿主用 `XgStyleSheet_Parse` 解析 ⇒ 解析期优先级 0）也能被选中。 */
         bool candidate = !binding.compiled.varUsed.empty();
         for (size_t m = 0; m < binding.compiled.matched.size() && !candidate; ++m) {
             candidate = binding.compiled.matched[m].priority == kPriorityTheme;

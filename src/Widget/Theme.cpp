@@ -11,7 +11,6 @@
  *      "当前该用亮还是暗"是 L7 的语义判断（09 篇 §6.2）。故本文件消费 L1 的
  *      `XgPlatformTheme_AskPalette` / `XgPlatformTheme_AskGeneration`，自行把快照解释为
  *      `XgThemeMode`——这是**向下**依赖（L7 → L1），方向合规。
- *
  *      **变量是编译期的间接层**：变量引用（`@accent`）在**编译期**展开为具体
  *      值，并记录"该值来自变量 @accent"；于是变量改值时只需重编译**引用了该
  *      变量**的控件，而不是整张样式表（09 篇 §5.6）。
@@ -19,7 +18,6 @@
  *      **主题变量与样式表是两条正交的来源轴**：变量按"平台 > 应用 > 默认"消解
  *      （09 篇 §6.3），样式表按"应用 > 用户 > 主题 > 默认"层叠（§5.2）。本实现
  *      把两条轴分开：高对比等平台事实走变量轴，应用样式表走样式表轴。
- *
  *      **高对比是一等模式而不是另一套皮肤**：切换模式会递增主题代次，并只把
  *      **真正受影响的控件**标脏（经样式引擎的规则级依赖），不做全量重排。
  *
@@ -28,7 +26,6 @@
  *      `SetVariableOverwrite`（**显式覆盖**）、`UnsetVariable`（**删除**）。三者
  *      走同一条失效路径：先按"变量→规则反向索引"补齐**规则级依赖**，再交给样式
  *      引擎的变量失效（重编译 → 差异比对 → 标脏）。
- *
  *      **为什么依赖要按"规则级"补**：引擎挑候选时看的是**生效值**引用了哪些变量；
  *      而规则里写下的 `@name` 是**规则级依赖**——变量尚未绑定时那条声明被丢弃
  *      （属性不生效），依赖边随之消失，此后变量**新建/重建**就再也选不到该绑定
@@ -49,6 +46,12 @@
  *                       `SetVariable` 同名即已存在 ⇒ 用户改设置没有入口），
  *                       并补"变量→规则反向索引"（规则级依赖 ⇒ 变量新建/重建后
  *                       引用它的规则同样会被重编译）
+ *      2026-10-23  rev3  **主题「模式」到得了编译产物**（D-20）：① `SetMode` 在
+ *                       公共面没有可推进的过渡时**立即生效**（过渡落到 1）⇒ 切模式
+ *                       后编译产物逐分量变化（兑现 `Theme.h` 的冻结契约）；② 装表
+ *                       改为**先切 `activeTheme` 再装表**（变量在编译期从
+ *                       `activeTheme` 解析 ⇒ 原顺序让 `@var` 声明被丢弃 ⇒ 装表
+ *                       顺序依赖）；③ 装表时按规则级依赖**补建变量依赖边**。
  *============================================================================*/
 #include "Widget/Internal/StyleEngine.h"
 
@@ -436,6 +439,26 @@ static void widenVariableDependencyLocked(StyleEngine& eng, const char* name) {
     }
 }
 
+/// 装表时按**规则级依赖**给这张表补建变量依赖边。
+///
+/// **为什么需要**：`widenVariableDependencyLocked` 是"变量**改值**那一刻"才跑的
+/// 扫描，而它只扫**已装表**的规则 ⇒ 变量**先于**表被绑定时，那次扫描扫不到这张
+/// 表 ⇒ 依赖边建不出来 ⇒ 变量值永远进不了产物（表里那条 `@var` 声明在编译期被
+/// 丢弃 ⇒ 连"生效值引用了哪些变量"的记录都没有）。
+/// ⇒ 装表这一刻按 `StyleRule::varRefs`（解析期采集，与值能否解析无关）补建。
+static void widenVariableDependencyForSheetLocked(StyleEngine& eng, XgStyleSheet sheet) {
+    StyleSheetData* data = resolveSheetDataLocked(eng, sheet);
+    if (data == nullptr) {
+        return;
+    }
+    for (int32_t r = 0; r < data->ruleCount; ++r) {
+        const StyleRule& rule = data->rules[static_cast<size_t>(r)];
+        for (int32_t v = 0; v < rule.varRefCount; ++v) {
+            widenVariableDependencyLocked(eng, rule.varRefs[v]);
+        }
+    }
+}
+
 /// 变量改值/删除后的增量失效：只重编译**引用了该变量**的规则（09 篇 §5.6）。
 ///
 /// ① 先按"变量→规则反向索引"补齐规则级依赖；② 再交给引擎的变量失效路径，由它
@@ -559,7 +582,14 @@ XgStatus XgTheme_SetMode(XgTheme theme, XgThemeMode mode) {
     }
     obj->fromMode = obj->mode;
     obj->mode = mode;
-    obj->transition = 0.0f;
+    /* ⚠ **模式立即生效**（过渡落到 1）：公共面**没有**推进过渡的入口
+     *   （`XgI_ThemeSetTransition` 是层内私有接口，宿主无从调用）⇒ 若把
+     *   transition 留在 0，生效色 = **旧模式**调色板 ⇒ "切模式 ⇒ 编译产物变化"
+     *   在公共面**不可构造** ⇒ 违反 `include/XGUI/Widget/Theme.h` 的冻结契约
+     *   （"切换模式会触发主题包重载、变量重绑定与样式增量重编译"）。
+     *   ⇒ 没有可推进的过渡时，模式立即生效；过渡动画待公共面开出推进口后
+     *   再恢复（登记项，本批不公开推进口）。 */
+    obj->transition = 1.0f;
     obj->explicitMode = (mode != XG_THEME_MODE_SYSTEM);
     obj->generation++;
     /* 主题模式变化 ⇒ 只把真正受影响的控件标脏（变量轴 + 主题层规则） */
@@ -791,14 +821,29 @@ XgStatus XgTheme_SetStyleSheet(XgTheme theme, XgStyleSheet sheet) {
         obj->generation++;
         return XG_OK;
     }
+    /* ⚠ **先切 `activeTheme` 再装表**：变量在**编译期**从 `eng.activeTheme` 解析
+     * （`resolveDeclValue`）⇒ 若装表触发的重编译发生在 `activeTheme` 切换**之前**，
+     * 表里那条 `@var` 声明解析不出来 ⇒ 声明被丢弃 ⇒ 产物停在旧值 ⇒ **装表顺序
+     * 依赖**（先装表后设变量 与 先设变量后装表 产物不同）。
+     * ⇒ 先切 `activeTheme`；装表失败则回滚（不留下半切换状态）。 */
+    const XgTheme previous = eng.activeTheme;
+    XgI_StyleSetActiveThemeLocked(eng, theme);
     const XgStatus sta = XgI_StyleInstallSheetLocked(eng, sheet, kLevelTheme);
     if (sta != XG_OK) {
+        XgI_StyleSetActiveThemeLocked(eng, previous);
         return sta;
     }
     obj->sheet = sheet;
-    XgI_StyleSetActiveThemeLocked(eng, theme);
     obj->generation++;
     XgI_StyleInvalidateThemeLocked(eng, theme);
+    /* 装表时给"引用了变量"的规则**补建依赖边**：变量若**尚未绑定**，那条声明在
+     * 编译期被丢弃（属性不生效）⇒ 依赖边随声明一起消失；而
+     * `widenVariableDependencyLocked` 只在**变量改值那一刻**扫描**已装表**的规则
+     * ⇒ 变量**先于**表绑定时那次扫描什么也扫不到 ⇒ 此后变量即使被绑定也选不到
+     * 这个绑定 ⇒ 变量值永远进不了产物。
+     * ⇒ 装表这一刻按**规则级依赖**（`StyleRule::varRefs`，解析期采集、与值能否
+     * 解析无关）把依赖边补回来。 */
+    widenVariableDependencyForSheetLocked(eng, sheet);
     return XG_OK;
 }
 
