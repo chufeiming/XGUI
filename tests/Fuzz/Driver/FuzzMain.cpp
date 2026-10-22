@@ -25,6 +25,15 @@
  *          ③ 变异自证（每种变异的"已应用"模式在变异后命中、变异前不命中）。
  *        · 默认：**语料模式**——跑种子集 + 固定迭代数的确定性变异。
  *
+ *      **语料模式也做双向变异自证**：每轮变异除"变异后必须命中"外，还对
+ *      **未变异**的同一份字节再判一次 ⇒ 必须是 false（命中即**量具坏了**
+ *      ⇒ 响亮地红，不是被测行为坏了）。
+ *
+ *      **"输入变了"与"语义变了"是两件事**：`input` 数的是**输入字节**的变化，
+ *      `semantic` 数的是**引擎观测量**的变化（靶子的语义指纹里**不含**任何
+ *      输入派生的量）⇒ 否则 `semantic` 会退化成"变异次数"，证明不了引擎行为
+ *      变过。**样本没进引擎（解码失败）⇒ 不参与语义比较**（另有 `decodeFail` 计数）。
+ *
  *      **退出码即门禁依据**：0 = 全绿；非 0 = 有失败（与本仓其它测试一致）。
  *------------------------------------------------------------------------------
  *  依赖:   Targets/FuzzTarget.h、Common/FuzzCommon.h
@@ -34,12 +43,20 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-22  rev2  **自证补强 + 口径拆分**（F-3 / F-7 / F-9 / F-10）：
+ *                      · 语料模式补**反向**自证（未变异的字节必须判 false）。
+ *                      · 新增 `buildTampered`：造「改错地方」的样本 ⇒ 证明「已应用」
+ *                        判据咬的是**位置与内容**（只比长度差 ⇒ 量具是坏的）。
+ *                      · `semanticChanged` 只由**引擎观测量**决定；输入派生的
+ *                        `payloadHash` 另计 `inputChanged`；解码失败不参与语义比较。
+ *                      · 语料装载失败时只输出**目录 basename**（绝对路径跨机器不一致）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -101,10 +118,100 @@ const char* mutationName(fuzz::Mutation kind) {
     return "unknown";
 }
 
-/// 变异自证：每种变异的"已应用"模式必须**变异后命中、变异前不命中**。
+/// 造一份"**改错了地方**"的字节序列（长度变化与 mark 一致，但**位置/内容**不同）。
+///
+/// @param[in]  before 变异前的字节序列。
+/// @param[in]  after  正确变异后的字节序列。
+/// @param[in]  mark   变异留痕。
+/// @param[out] out    造出来的"错误变异"字节序列。
+/// @return true 表示造得出这样的样本。
+/// @note 用途：证明"已应用"判据咬的是**位置与内容**，不是"长度差"
+///       （只比长度差 ⇒ 删错位置、重复错内容都判 true ⇒ 量具是坏的）。
+bool buildTampered(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after,
+                   const fuzz::MutationMark& mark, std::vector<uint8_t>* out) {
+    if (out == nullptr || before.empty()) {
+        return false;
+    }
+    switch (mark.kind) {
+        case fuzz::Mutation::kBitFlip:
+        case fuzz::Mutation::kByteSet:
+        case fuzz::Mutation::kDigitShift:
+        case fuzz::Mutation::kPayloadFlip: {
+            *out = after;
+            if (before.size() > 1u) {
+                /* 改**别的**位置 ⇒ 被改的那一处仍"看着对"，但其余字节变了。 */
+                for (size_t i = 0u; i < out->size(); ++i) {
+                    if (i != mark.offset) {
+                        (*out)[i] = static_cast<uint8_t>((*out)[i] ^ 0xFFu);
+                        return true;
+                    }
+                }
+            }
+            /* 只有一个字节 ⇒ 改"值"（位置对、内容错）。 */
+            if (!out->empty()) {
+                (*out)[0] = static_cast<uint8_t>((*out)[0] ^ 0xFFu);
+                return true;
+            }
+            return false;
+        }
+        case fuzz::Mutation::kByteInsert: {
+            *out = after;
+            if (mark.offset < out->size()) {
+                /* 插入的**内容**错（长度对、内容错）。 */
+                (*out)[mark.offset] = static_cast<uint8_t>((*out)[mark.offset] ^ 0xFFu);
+                return true;
+            }
+            if (out->size() > 1u) {
+                /* 插入点在末尾 ⇒ 改"其余字节"（位置错）。 */
+                (*out)[0] = static_cast<uint8_t>((*out)[0] ^ 0xFFu);
+                return true;
+            }
+            return false;
+        }
+        case fuzz::Mutation::kByteDelete: {
+            /* 删**别的**位置（且那一字节与被删的不同 ⇒ 删出来的序列真的不同）。 */
+            for (size_t p = 0u; p < before.size(); ++p) {
+                if (p == mark.offset || before[p] == before[mark.offset]) {
+                    continue;
+                }
+                out->assign(before.begin(), before.end());
+                out->erase(out->begin() + static_cast<std::ptrdiff_t>(p));
+                return true;
+            }
+            /* 所有字节都一样 ⇒ 换个方式：改"其余字节"。 */
+            *out = after;
+            if (!out->empty()) {
+                (*out)[0] = static_cast<uint8_t>((*out)[0] ^ 0xFFu);
+                return true;
+            }
+            return false;
+        }
+        case fuzz::Mutation::kChunkRepeat: {
+            *out = after;
+            /* 破坏**被重复的那一份**（长度对、内容错）。 */
+            const size_t at = mark.offset + mark.length;
+            if (at < out->size()) {
+                (*out)[at] = static_cast<uint8_t>((*out)[at] ^ 0xFFu);
+                return true;
+            }
+            if (!out->empty()) {
+                (*out)[0] = static_cast<uint8_t>((*out)[0] ^ 0xFFu);
+                return true;
+            }
+            return false;
+        }
+        default:
+            break;
+    }
+    return false;
+}
+
+/// 变异自证：每种变异的"已应用"模式必须**变异后命中、变异前不命中**，
+/// 且**改错了地方**的样本必须**判 false**（证明判据咬的是位置与内容）。
 bool proveMutations(char* report, size_t reportCap) {
     const uint8_t sample[] = {'a', '1', 'b', '2', 'c', '3', 'd', '4'};
     bool ok = true;
+    int32_t tamperedRejected = 0;
     for (int32_t k = 0; k < static_cast<int32_t>(fuzz::Mutation::kKindCount); ++k) {
         const fuzz::Mutation kind = static_cast<fuzz::Mutation>(k);
         std::vector<uint8_t> before(sample, sample + sizeof(sample));
@@ -126,9 +233,21 @@ bool proveMutations(char* report, size_t reportCap) {
                                 applied ? 1 : 0, detects ? 1 : 0, falsePositive ? 1 : 0);
             return ok;
         }
+        /* **"改错了地方"的样本必须判 false**（判据的位置/内容核对会咬）。 */
+        std::vector<uint8_t> tampered;
+        if (buildTampered(before, after, mark, &tampered)) {
+            if (fuzz::MarkDetects(before, tampered, mark)) {
+                ok = false;
+                (void)std::snprintf(report, reportCap,
+                                    "kind=%s tamperedStillDetected=1（判据只看长度差 ⇒ 量具是坏的）",
+                                    mutationName(kind));
+                return ok;
+            }
+            tamperedRejected += 1;
+        }
     }
-    (void)std::snprintf(report, reportCap, "kinds=%d allBiDirectional=1",
-                        static_cast<int32_t>(fuzz::Mutation::kKindCount));
+    (void)std::snprintf(report, reportCap, "kinds=%d allBiDirectional=1 tamperedRejected=%d",
+                        static_cast<int32_t>(fuzz::Mutation::kKindCount), tamperedRejected);
     return ok;
 }
 
@@ -140,6 +259,7 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
     int64_t totalCases = 0;
     int64_t totalMutations = 0;
     int64_t totalApplied = 0;
+    int64_t totalInput = 0;
     int64_t totalSemantic = 0;
     int64_t totalViolations = 0;
     int64_t totalDecodeFail = 0;
@@ -151,7 +271,11 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
         std::vector<fuzz::Seed> seeds;
         std::string err;
         if (!fuzz::LoadSeeds(dir, target->seedSuffix, &seeds, &err)) {
-            (void)std::printf("%s target=%s ERROR corpus=%s\n", kTag, target->name, err.c_str());
+            /* ⚠ **只打印目录 basename**：绝对路径进输出 ⇒ 失败输出跨机器不一致
+             *   （与 README「确定性的口径」承诺的"输出里不含绝对路径"相悖）。 */
+            const std::string base = std::filesystem::path(dir).filename().string();
+            (void)std::printf("%s target=%s ERROR corpus=%s reason=%s\n", kTag, target->name,
+                              base.c_str(), err.c_str());
             failures += 1;
             continue;
         }
@@ -182,6 +306,8 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
                                   target->name, seed.name.c_str(), violation.code, violation.note);
                 failures += 1;
             }
+            /* 基线**有没有进引擎**：没进 ⇒ 语义比较无从谈起（没有可比的基线）。 */
+            const bool baseReachedEngine = (seedStats.decodeRejected == 0);
             /* ② 固定迭代数的确定性变异。 */
             for (int32_t i = 1; i <= iterations; ++i) {
                 std::vector<uint8_t> mutated = payload;
@@ -195,6 +321,18 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
                     applied = fuzz::Mutate(&mutated, &rng, &kind, &mark);
                 }
                 seedStats.mutations += 1;
+                /* **反向自证（双向）**：同一份**未变异**的字节再判一次 ⇒ 必须
+                 * 是 false。⚠ 命中即说明**量具坏了**（不是被测行为坏了）⇒ 必须
+                 * 响亮地红（原先这条反向只在 `--selfcheck` 里做 ⇒ 语料模式的
+                 * "已应用"只是**单向**的）。 */
+                if (fuzz::MarkDetects(payload, payload, mark)) {
+                    (void)std::printf(
+                        "%s MARK_FALSE_POSITIVE target=%s seed=%s iter=%d kind=%s "
+                        "(未变异的字节竟被判为'已变异' ⇒ 量具坏了)\n",
+                        kTag, target->name, seed.name.c_str(), static_cast<int>(i),
+                        mutationName(kind));
+                    failures += 1;
+                }
                 if (!applied || !fuzz::MarkDetects(payload, mutated, mark)) {
                     (void)std::printf(
                         "%s MUTATION_NOT_APPLIED target=%s seed=%s iter=%d kind=%s\n", kTag,
@@ -203,8 +341,13 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
                     continue;
                 }
                 seedStats.appliedVerified += 1;
+                /* **输入变了**（与"引擎行为变了"是两件事 ⇒ 分开计）。 */
+                if (mutated != payload) {
+                    seedStats.inputChanged += 1;
+                }
                 uint64_t fingerprint = 0u;
                 fuzz::Violation mutatedViolation;
+                const int64_t decodeBefore = seedStats.decodeRejected;
                 target->run(ctx, mutated.data(), mutated.size(), &seedStats, &mutatedViolation,
                             &fingerprint);
                 if (mutatedViolation.hit) {
@@ -213,20 +356,26 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
                                       mutatedViolation.code, mutatedViolation.note);
                     failures += 1;
                 }
-                if (fingerprint != baseFingerprint) {
+                /* **语义比较**：只由**引擎观测量**决定（指纹里没有输入派生的量），
+                 * 且**只在基线与变异样本都进了引擎时**才做
+                 * （解码失败 ⇒ 样本没进引擎 ⇒ 不是"语义变化"，F-7）。 */
+                const bool reachedEngine = (seedStats.decodeRejected == decodeBefore);
+                if (baseReachedEngine && reachedEngine && fingerprint != baseFingerprint) {
                     seedStats.semanticChanged += 1;
                 }
             }
             (void)std::printf(
-                "%s target=%s seed=%s cases=%lld mutations=%lld applied=%lld semantic=%lld "
-                "violations=%lld decodeFail=%lld unexpected=%lld\n",
+                "%s target=%s seed=%s cases=%lld mutations=%lld applied=%lld input=%lld "
+                "semantic=%lld violations=%lld decodeFail=%lld unexpected=%lld\n",
                 kTag, target->name, seed.name.c_str(), (long long)seedStats.cases,
                 (long long)seedStats.mutations, (long long)seedStats.appliedVerified,
-                (long long)seedStats.semanticChanged, (long long)seedStats.violations,
-                (long long)seedStats.decodeRejected, (long long)seedStats.unexpectedStatus);
+                (long long)seedStats.inputChanged, (long long)seedStats.semanticChanged,
+                (long long)seedStats.violations, (long long)seedStats.decodeRejected,
+                (long long)seedStats.unexpectedStatus);
             total.cases += seedStats.cases;
             total.mutations += seedStats.mutations;
             total.appliedVerified += seedStats.appliedVerified;
+            total.inputChanged += seedStats.inputChanged;
             total.semanticChanged += seedStats.semanticChanged;
             total.violations += seedStats.violations;
             total.decodeRejected += seedStats.decodeRejected;
@@ -235,28 +384,30 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
             total.engineFail += seedStats.engineFail;
         }
         (void)std::printf(
-            "%s target=%s TOTAL seeds=%lld cases=%lld mutations=%lld applied=%lld semantic=%lld "
-            "violations=%lld decodeFail=%lld unexpected=%lld\n",
+            "%s target=%s TOTAL seeds=%lld cases=%lld mutations=%lld applied=%lld input=%lld "
+            "semantic=%lld violations=%lld decodeFail=%lld unexpected=%lld\n",
             kTag, target->name, (long long)seeds.size(), (long long)total.cases,
             (long long)total.mutations, (long long)total.appliedVerified,
-            (long long)total.semanticChanged, (long long)total.violations,
-            (long long)total.decodeRejected, (long long)total.unexpectedStatus);
+            (long long)total.inputChanged, (long long)total.semanticChanged,
+            (long long)total.violations, (long long)total.decodeRejected,
+            (long long)total.unexpectedStatus);
         totalSeeds += static_cast<int64_t>(seeds.size());
         totalCases += total.cases;
         totalMutations += total.mutations;
         totalApplied += total.appliedVerified;
+        totalInput += total.inputChanged;
         totalSemantic += total.semanticChanged;
         totalViolations += total.violations;
         totalDecodeFail += total.decodeRejected;
         totalUnexpected += total.unexpectedStatus;
     }
     (void)std::printf(
-        "%s TOTAL targets=%d seeds=%lld cases=%lld mutations=%lld applied=%lld semantic=%lld "
-        "violations=%lld decodeFail=%lld unexpected=%lld failures=%lld\n",
+        "%s TOTAL targets=%d seeds=%lld cases=%lld mutations=%lld applied=%lld input=%lld "
+        "semantic=%lld violations=%lld decodeFail=%lld unexpected=%lld failures=%lld\n",
         kTag, static_cast<int>(kTargetCount), (long long)totalSeeds, (long long)totalCases,
-        (long long)totalMutations, (long long)totalApplied, (long long)totalSemantic,
-        (long long)totalViolations, (long long)totalDecodeFail, (long long)totalUnexpected,
-        (long long)failures);
+        (long long)totalMutations, (long long)totalApplied, (long long)totalInput,
+        (long long)totalSemantic, (long long)totalViolations, (long long)totalDecodeFail,
+        (long long)totalUnexpected, (long long)failures);
     return (failures == 0) ? 0 : 1;
 }
 

@@ -22,8 +22,25 @@
  *           （求解器自述的"被放弃的软约束数"与出参口径一致）；
  *        L4 **无无限迭代**：传播步数必须 ≤ 变量数（步数有界 ⇒ 不会打转）；
  *        L5 变量数必须 ≤ 2×(节点数+1)（图的规模有界 ⇒ 不会爆）；
- *        L6 求解失败（成环/互斥/深度超限）⇒ 传播步数必须为 0
- *           （失败发生在传播之前 ⇒ 没有"半途无限迭代"）。
+ *        L6 **成环**（`XG_LAYOUT_CYCLE`）⇒ 传播步数必须为 0
+ *           （成环在**拓扑排序**阶段被判定 ⇒ 那时还没进传播）。
+ *           ⚠ **互斥（`XG_LAYOUT_INFEASIBLE`）不设步数判据**：公共契约
+ *           （`include/XGUI/Layout/Layout.h` 的 `XgLayout_AskTrace`「失败路径
+ *           的口径」）明写"求解失败时**已发生的部分保留**——`propagationSteps`
+ *           = 中断前已完成的步数"⇒ 互斥失败时步数**可以** ≥ 1（求解器先确定
+ *           了一个变量、再发现两条硬约束互斥）⇒ 对它断言"步数 == 0"必误报。
+ *        L7 **约束不许被静默丢弃**：引擎**实际接受**的约束数必须等于按公共
+ *           契约口径**应当**被接受的条数（`XgConstraint_Add` 的拒收必须与
+ *           `constraintFieldsValid` / 判重的口径一致）。
+ *
+ *      **不成环 / 深度受限（真实引擎证据）**：自检里做**同形正负例**——
+ *        ① 造一个两节点环 ⇒ 必须报 `XG_LAYOUT_CYCLE`；删掉环上一条边 ⇒
+ *           必须报 `XG_OK`（证明"成环"这条判据真的会咬，且不是"一律报错"）；
+ *        ② 造一条超过 `XG_LAYOUT_DEPTH_MAX` 的链 ⇒ 必须报
+ *           `XG_LAYOUT_DEPTH_LIMIT`（**不静默截断**）；
+ *        ③ 造一个**真互斥**样本（两条硬约束给同一变量不同值）⇒ 必须报
+ *           `XG_LAYOUT_INFEASIBLE`，且**步数判据不得报红**（失败保留已发生的
+ *           部分 ⇒ 步数 ≥ 1 是合法的）。
  *
  *      **不成环 / 深度受限（真实引擎证据）**：自检里做**同形正负例**——
  *        ① 造一个两节点环 ⇒ 必须报 `XG_LAYOUT_CYCLE`；删掉环上一条边 ⇒
@@ -42,6 +59,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-22  rev2  **与冻结契约对齐 + 补判据**（F-1 / F-13）：
+ *                      · L6 收窄为**只对 `XG_LAYOUT_CYCLE`** 断言传播步数为 0（成环在
+ *                        拓扑排序阶段判定）；`XG_LAYOUT_INFEASIBLE` **不再**对步数设判据
+ *                        ——公共契约（`Layout.h` 的 `XgLayout_AskTrace`「失败路径的
+ *                        口径」）明写「求解失败时已发生的部分保留」，原先的判据与之
+ *                        **直接矛盾且必误报**。
+ *                      · 补 L7：引擎**实际接受**的约束数与预期不符 ⇒ 报
+ *                        `LAYOUT_CONSTRAINT_COUNT_MISMATCH`（非法字段被静默丢弃时不再无告警）。
+ *                      · `flags` 夹到 0..3（与 `constraintFieldsValid` 的真实规则一致）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -75,7 +101,65 @@ struct LayoutObservation {
     int32_t  propagationSteps = 0;    ///< 轨迹：传播步数
     int32_t  droppedSoftCount = 0;    ///< 轨迹：被放弃的软约束数
     int32_t  nodeCount = 0;           ///< 本次建图的节点数（含容器锚点）
+    int32_t  constraintsAdded = 0;    ///< 引擎**实际接受**的约束数
+    int32_t  constraintsExpected = 0; ///< 按契约口径**应当**被接受的约束数
 };
+
+/// 约束字段是否合法（**镜像** `src/Layout/Internal/ConstraintStore.h` 的
+/// `constraintFieldsValid` 口径——公共头没有这个函数，模糊层不许引用 Internal
+/// 私有头 ⇒ 只能镜像）。
+///
+/// @param[in] c 约束描述。
+/// @return true 表示字段合法（引擎会接受）。
+/// @note ⚠ **引擎改了校验规则 ⇒ 这里必须同步改**，否则 L7 判据会与引擎分家。
+bool constraintFieldsValidMirror(const XgConstraint& c) {
+    if (XgHandle_IsNull(c.from)) {
+        return false;
+    }
+    if (c.axis != XG_AXIS_H && c.axis != XG_AXIS_V) {
+        return false;
+    }
+    if (c.fromEdge != XG_EDGE_START && c.fromEdge != XG_EDGE_END &&
+        c.fromEdge != XG_EDGE_CENTER && c.fromEdge != XG_EDGE_BASELINE) {
+        return false;
+    }
+    if (c.toEdge != XG_EDGE_START && c.toEdge != XG_EDGE_END && c.toEdge != XG_EDGE_CENTER &&
+        c.toEdge != XG_EDGE_BASELINE) {
+        return false;
+    }
+    if (c.kind != XG_CONSTRAINT_EQUAL && c.kind != XG_CONSTRAINT_LESS &&
+        c.kind != XG_CONSTRAINT_GREATER && c.kind != XG_CONSTRAINT_ADD &&
+        c.kind != XG_CONSTRAINT_PERCENT) {
+        return false;
+    }
+    /* 强度 ∈ [0,1]（否定式写法 ⇒ NaN 也被判非法）。 */
+    if (!(c.strength >= 0.0f && c.strength <= 1.0f)) {
+        return false;
+    }
+    /* delta / ratio 必须是有限值（NaN / Inf 判非法）。 */
+    const auto finite = [](float v) { return (v == v) && (v <= 3.402823466e+38f) && (v >= -3.402823466e+38f); };
+    if (!finite(c.delta) || !finite(c.ratio)) {
+        return false;
+    }
+    /* flags 只能是已登记位（SOLVE | BREAKABLE）。 */
+    const uint32_t known = XG_CONSTRAINT_FLAG_SOLVE | XG_CONSTRAINT_FLAG_BREAKABLE;
+    if ((c.flags & ~known) != 0u) {
+        return false;
+    }
+    /* 基线边只在垂直轴有效。 */
+    if (c.axis == XG_AXIS_H &&
+        (c.fromEdge == XG_EDGE_BASELINE || c.toEdge == XG_EDGE_BASELINE)) {
+        return false;
+    }
+    return true;
+}
+
+/// 两条约束是否等价（**镜像** `constraintSame` 的口径：flags 不参与比较）。
+bool constraintSameMirror(const XgConstraint& a, const XgConstraint& b) {
+    return a.from == b.from && a.axis == b.axis && a.fromEdge == b.fromEdge && a.to == b.to &&
+           a.toEdge == b.toEdge && a.kind == b.kind && a.delta == b.delta && a.ratio == b.ratio &&
+           a.strength == b.strength;
+}
 
 /// 填违规记录。
 void report(Violation* v, const char* code, const char* note, int64_t detail) {
@@ -127,13 +211,26 @@ bool layoutCheck(const LayoutObservation& o, Violation* v) {
                        static_cast<int64_t>(o.unsatisfied));
             return false;
         }
-    } else {
-        /* L6：失败发生在传播之前。 */
+    } else if (o.status == XG_LAYOUT_CYCLE) {
+        /* L6（**只对成环**）：成环在**拓扑排序**阶段被判定 ⇒ 那时还没进传播
+         * ⇒ 传播步数必须是 0。
+         * ⚠ **XG_LAYOUT_INFEASIBLE 不在此列**：公共契约（Layout.h 的
+         *   XgLayout_AskTrace「失败路径的口径」）明写"求解失败时**已发生的部分
+         *   保留**——propagationSteps = 中断前已完成的步数"⇒ 互斥失败时步数
+         *   可以 ≥ 1 ⇒ 对它断言"步数 == 0"必误报（且与冻结契约直接矛盾）。 */
         if (o.propagationSteps != 0) {
-            report(v, "LAYOUT_STEPS_AFTER_FAILURE", "求解失败却已传播了若干步",
+            report(v, "LAYOUT_STEPS_AFTER_CYCLE", "约束图成环却已传播了若干步（成环不在传播之前）",
                    static_cast<int64_t>(o.propagationSteps));
             return false;
         }
+    }
+    /* L7：约束不许被静默丢弃（引擎实际接受的条数必须与契约口径一致）。 */
+    if (o.constraintsAdded != o.constraintsExpected) {
+        report(v, "LAYOUT_CONSTRAINT_COUNT_MISMATCH",
+               "引擎接受的约束数与契约口径不符（约束被静默丢弃或超额接受）",
+               static_cast<int64_t>(o.constraintsAdded) * 1000000ll +
+                   static_cast<int64_t>(o.constraintsExpected));
+        return false;
     }
     return true;
 }
@@ -361,6 +458,8 @@ void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
     (void)XgLayoutMgr_SetLayout(container, layout);
 
     int32_t added = 0;
+    int32_t expected = 0;
+    std::vector<XgConstraint> accepted;  /* 引擎**实际接受**的约束（判重口径用） */
     for (size_t i = 0u; i < graph.edges.size(); ++i) {
         const Edge& e = graph.edges[i];
         if (e.from < 1 || e.from > graph.nodeCount) {
@@ -399,9 +498,28 @@ void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
         c.delta = static_cast<float>(deltaQ) / 1000.0f;
         c.ratio = 0.0f;
         c.strength = static_cast<float>(strengthQ) / 1000.0f;
-        c.flags = static_cast<uint32_t>(e.flags);
+        /* ⚠ **flags 必须夹到已登记位（0..3）**：`XgConstraint_Add` 会用
+         *   `constraintFieldsValid` 校验 flags ⇒ 未登记位 ⇒ 整条约束被**静默
+         *   丢弃**（返回 XG_BAD_PARAM）⇒ 图变空 ⇒ 求解器根本没被走到。
+         *   掩码保留低 2 位（SOLVE | BREAKABLE）⇒ 非法值退化成合法行为位。 */
+        c.flags = static_cast<uint32_t>(e.flags) & 0x3u;
+        /* L7 的"应当被接受"口径（**按实现的契约**算 ⇒ 与引擎解耦 ⇒ 引擎行为
+         * 一变，判据就会咬）。判重口径与 `constraintSame` 一致（flags 不参与）。 */
+        bool shouldAccept = constraintFieldsValidMirror(c);
+        if (shouldAccept) {
+            for (size_t k = 0u; k < accepted.size(); ++k) {
+                if (constraintSameMirror(accepted[k], c)) {
+                    shouldAccept = false;
+                    break;
+                }
+            }
+        }
+        if (shouldAccept) {
+            expected += 1;
+        }
         if (XgConstraint_Add(container, &c) == XG_OK) {
             added += 1;
+            accepted.push_back(c);
         }
     }
 
@@ -439,6 +557,8 @@ void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
     obs.propagationSteps = trace.propagationSteps;
     obs.droppedSoftCount = trace.droppedSoftCount;
     obs.nodeCount = graph.nodeCount;
+    obs.constraintsAdded = added;
+    obs.constraintsExpected = expected;
 
     (void)XgConstraint_Clear(container);
     (void)XgLayoutMgr_Release(layout);
@@ -519,7 +639,7 @@ bool layoutNegativeControl(Violation* v) {
     if (!hitVars.hit) {
         return false;
     }
-    /* 负例 D：失败却已传播了若干步。 */
+    /* 负例 D：成环却已传播了若干步（成环在拓扑排序阶段判定 ⇒ 步数必须是 0）。 */
     LayoutObservation badFail;
     badFail.status = XG_LAYOUT_CYCLE;
     badFail.variableCount = 6;
@@ -528,6 +648,35 @@ bool layoutNegativeControl(Violation* v) {
     Violation hitFail;
     layoutCheck(badFail, &hitFail);
     if (!hitFail.hit) {
+        return false;
+    }
+    /* 负例 E：约束被静默丢弃（引擎实际接受的条数少于契约口径）。 */
+    LayoutObservation badCount;
+    badCount.status = XG_OK;
+    badCount.unsatisfied = 0;
+    badCount.variableCount = 4;
+    badCount.propagationSteps = 1;
+    badCount.droppedSoftCount = 0;
+    badCount.nodeCount = 2;
+    badCount.constraintsAdded = 2;
+    badCount.constraintsExpected = 5;
+    Violation hitCount;
+    layoutCheck(badCount, &hitCount);
+    if (!hitCount.hit) {
+        return false;
+    }
+    /* **反负例**（钉住新口径）：互斥失败时**已发生的部分保留** ⇒ 步数可以 ≥ 1
+     * ⇒ 判据**不得**报红（公共契约：Layout.h 的 XgLayout_AskTrace「失败路径
+     * 的口径」；求解器实现：Engine.cpp 的阶段 H 先确定变量、再判互斥）。
+     * 若这条将来报红 ⇒ 判据又退回了"失败 ⇒ 步数必须为 0"的错误契约。 */
+    LayoutObservation infeasibleOk;
+    infeasibleOk.status = XG_LAYOUT_INFEASIBLE;
+    infeasibleOk.variableCount = 6;
+    infeasibleOk.propagationSteps = 2;
+    infeasibleOk.nodeCount = 3;
+    Violation hitInfeasible;
+    layoutCheck(infeasibleOk, &hitInfeasible);
+    if (hitInfeasible.hit) {
         return false;
     }
     /* 正例：合法观测 ⇒ 判定不得报红。 */
@@ -598,6 +747,30 @@ bool layoutSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
         (void)XgLayoutMgr_Release(layout);
         return false;
     }
+    /* 成环在**拓扑排序**阶段被判定 ⇒ 传播步数必须是 0 ⇒ 步数判据在成环上
+     * **仍然成立**（L6 只对 CYCLE 生效，不是把这条判据整体废掉）。 */
+    XgLayoutTrace cycleTrace;
+    memset(&cycleTrace, 0, sizeof(cycleTrace));
+    (void)XgLayout_AskTrace(layout, &cycleTrace);
+    {
+        LayoutObservation cycleObs;
+        cycleObs.status = cycleStatus;
+        cycleObs.variableCount = cycleTrace.variableCount;
+        cycleObs.propagationSteps = cycleTrace.propagationSteps;
+        cycleObs.droppedSoftCount = cycleTrace.droppedSoftCount;
+        cycleObs.nodeCount = 3;
+        cycleObs.constraintsAdded = 4;
+        cycleObs.constraintsExpected = 4;
+        Violation hitCycle;
+        layoutCheck(cycleObs, &hitCycle);
+        if (hitCycle.hit || cycleTrace.propagationSteps != 0) {
+            (void)std::snprintf(report, reportCap,
+                                "cycleStepsExpect0 got=%d code=%s",
+                                static_cast<int>(cycleTrace.propagationSteps), hitCycle.code);
+            (void)XgLayoutMgr_Release(layout);
+            return false;
+        }
+    }
     /* 同形正例：删掉环上一条边 ⇒ 无环 ⇒ 求解成功。 */
     if (XgConstraint_Remove(container, &sibling) != XG_OK) {
         (void)std::snprintf(report, reportCap, "constraintRemoveFailed");
@@ -667,8 +840,81 @@ bool layoutSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
         return false;
     }
 
+    /* ③ 互斥（**真样本**）：两条硬约束给同一变量不同值 ⇒ 必须报
+     *    XG_LAYOUT_INFEASIBLE；且**步数判据不得报红**（失败保留已发生的部分
+     *    ⇒ 步数 ≥ 1 是合法的 ⇒ 老口径"失败 ⇒ 步数 == 0"在这里必误报）。 */
+    const XgHandle infContainer = fakeHandle(ctx);
+    const XgHandle infA = fakeHandle(ctx);
+    const XgHandle infB = fakeHandle(ctx);
+    XgLayout infLayout = XG_HANDLE_NULL;
+    if (XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &infLayout) != XG_OK) {
+        (void)std::snprintf(report, reportCap, "layoutCreateFailed");
+        return false;
+    }
+    (void)XgLayoutMgr_SetLayout(infContainer, infLayout);
+
+    XgConstraint toParent;  /* A 的起点 = 父容器起点（⇒ A = 0） */
+    memset(&toParent, 0, sizeof(toParent));
+    toParent.axis = XG_AXIS_H;
+    toParent.fromEdge = XG_EDGE_START;
+    toParent.toEdge = XG_EDGE_START;
+    toParent.kind = XG_CONSTRAINT_EQUAL;
+    toParent.strength = 1.0f;
+    toParent.flags = XG_CONSTRAINT_FLAG_SOLVE;
+    toParent.from = infA;
+    (void)XgConstraint_Add(infContainer, &toParent);
+
+    XgConstraint bToParent = toParent;  /* B 的起点 = 父容器起点（⇒ B = 0） */
+    bToParent.from = infB;
+    (void)XgConstraint_Add(infContainer, &bToParent);
+
+    XgConstraint bFromA;  /* B = A + 10 ⇒ 与 B = 0 **互斥** */
+    memset(&bFromA, 0, sizeof(bFromA));
+    bFromA.axis = XG_AXIS_H;
+    bFromA.fromEdge = XG_EDGE_START;
+    bFromA.toEdge = XG_EDGE_START;
+    bFromA.kind = XG_CONSTRAINT_ADD;
+    bFromA.delta = 10.0f;
+    bFromA.strength = 1.0f;
+    bFromA.flags = XG_CONSTRAINT_FLAG_SOLVE;
+    bFromA.from = infB;
+    bFromA.to = infA;
+    (void)XgConstraint_Add(infContainer, &bFromA);
+
+    XgRectF infRect = {{0.0f, 0.0f}, {200.0f, 100.0f}};
+    (void)XgLayout_Arrange(infLayout, infContainer, &infRect);
+    int32_t infUnsatisfied = -1;
+    const XgStatus infStatus = XgLayout_Solve(infLayout, infContainer, &infUnsatisfied);
+    XgLayoutTrace infTrace;
+    memset(&infTrace, 0, sizeof(infTrace));
+    (void)XgLayout_AskTrace(infLayout, &infTrace);
+    (void)XgLayoutMgr_Release(infLayout);
+    if (infStatus != XG_LAYOUT_INFEASIBLE) {
+        (void)std::snprintf(report, reportCap, "infeasibleExpectInfeasible got=%d",
+                            static_cast<int>(infStatus));
+        return false;
+    }
+    {
+        LayoutObservation infObs;
+        infObs.status = infStatus;
+        infObs.variableCount = infTrace.variableCount;
+        infObs.propagationSteps = infTrace.propagationSteps;
+        infObs.droppedSoftCount = infTrace.droppedSoftCount;
+        infObs.nodeCount = 3;
+        infObs.constraintsAdded = 3;
+        infObs.constraintsExpected = 3;
+        Violation hitInf;
+        layoutCheck(infObs, &hitInf);
+        if (hitInf.hit) {
+            (void)std::snprintf(report, reportCap, "infeasibleFalsePositive code=%s", hitInf.code);
+            return false;
+        }
+    }
+
     (void)std::snprintf(report, reportCap,
-                        "cycle=Cycle acyclic=Ok deepChain=DepthLimit shallowChain=Ok");
+                        "cycle=Cycle acyclic=Ok deepChain=DepthLimit shallowChain=Ok "
+                        "infeasible=Infeasible cycleSteps=0 infeasibleSteps=%d",
+                        static_cast<int>(infTrace.propagationSteps));
     return true;
 }
 

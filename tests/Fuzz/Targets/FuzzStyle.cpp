@@ -22,7 +22,9 @@
  *        S4 解析失败 ⇒ 样式表句柄必须为空（**拒绝而非截断**，12 篇 §3）；
  *        S5 解析失败 ⇒ Arena 用量必须**零增长**（**拒绝发生在分配之前**，
  *           12 篇 §2.2；这是"不超限"的可观测形式）；
- *        S6 编译产物：条目数不超过属性总数（无重复属性），且 prop 严格升序。
+ *        S6 编译产物：条目数不超过**真正能进属性表的属性数**
+ *           （`XG_STYLE_PROP_COUNT - 1` = 19；`XG_STYLE_PROP_NONE` 是零值哨兵、
+ *           不是属性），且 prop 严格升序。
  *
  *      **深度限额（不成环 / 深度受限）**：选择器段数超过 64 必须被
  *      `XG_RANGE` 拒绝（实测：64 段通过、65 段被拒）⇒ 自检里做成
@@ -38,6 +40,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-22  rev2  条目数上界改用**公共属性总数**（原先 32 > 20 ⇒
+ *                      `TABLE_COUNT_OUT_OF_RANGE` 是永远不触发的死分支）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -52,8 +56,14 @@
 namespace fuzz {
 namespace {
 
-/// 属性表条目观测上限（公共属性总数是 20 ⇒ 超过即"重复属性"嫌疑）。
-constexpr int32_t kMaxObservedEntries = 32;
+/// 公共属性总数（`include/XGUI/Widget/Style.h` 的 `XG_STYLE_PROP_COUNT = 20`）。
+/// ⚠ **上界用"真正能进属性表的属性数" = COUNT - 1**（`XG_STYLE_PROP_NONE = 0`
+///   是零值哨兵、不是属性）——这与引擎自己的口径一致（`XgStyleTable_Get` 的
+///   容量闸门：`count > XG_STYLE_PROP_COUNT - 1` 即拒收）。
+///   ⇒ 用 20/32 这类"更大的数"当上界 ⇒ `TABLE_COUNT_OUT_OF_RANGE` **永不触发**
+///   （空判据）；用 19 ⇒ 该分支才真正有意义。
+constexpr int32_t kStylePropCount = 20;
+constexpr int32_t kMaxStyleEntries = kStylePropCount - 1;
 
 /// 样式表靶子的观测（引擎读回的事实）。
 struct StyleObservation {
@@ -62,7 +72,7 @@ struct StyleObservation {
     size_t   arenaUsedBefore = 0u;                  ///< 解析前 Arena 用量
     size_t   arenaUsedAfter = 0u;                   ///< 解析后 Arena 用量
     int32_t  entryCount = 0;                        ///< 编译产物条目数
-    int32_t  entryProps[kMaxObservedEntries] = {0}; ///< 编译产物的 prop 序列
+    int32_t  entryProps[kMaxStyleEntries] = {0};    ///< 编译产物的 prop 序列
     uint64_t entryHash = 0u;                        ///< 编译产物**逐字段**指纹（含值）
 };
 
@@ -95,7 +105,7 @@ bool styleCheck(const StyleObservation& o, Violation* v) {
             return false;
         }
         /* S6：条目数有界 + prop 严格升序（无重复）。 */
-        if (o.entryCount < 0 || o.entryCount > kMaxObservedEntries) {
+        if (o.entryCount < 0 || o.entryCount > kMaxStyleEntries) {
             report(v, "STYLE_TABLE_COUNT_OUT_OF_RANGE", "编译产物条目数越界（属性表异常）",
                    static_cast<int64_t>(o.entryCount));
             return false;
@@ -159,7 +169,7 @@ void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
         table.entries = nullptr;
         if (XgStyleSheet_Compile(sheet, ctx->widget, &table) == XG_OK) {
             obs.entryCount = table.count;
-            if (table.count > 0 && table.count <= kMaxObservedEntries && table.entries != nullptr) {
+            if (table.count > 0 && table.count <= kMaxStyleEntries && table.entries != nullptr) {
                 for (int32_t i = 0; i < table.count; ++i) {
                     obs.entryProps[i] = static_cast<int32_t>(table.entries[i].prop);
                 }
@@ -257,7 +267,19 @@ bool styleNegativeControl(Violation* v) {
     if (!hitTable.hit) {
         return false;
     }
-    /* 正例：合法观测 ⇒ 判定不得报红（证明上面四条不是"恒红"）。 */
+    /* 负例 E：编译产物条目数越界（上界 = 真正能进属性表的属性数 = COUNT - 1）。 */
+    StyleObservation badCount;
+    badCount.status = XG_OK;
+    badCount.sheetIsNull = false;
+    badCount.arenaUsedBefore = 0u;
+    badCount.arenaUsedAfter = 65536u;
+    badCount.entryCount = kMaxStyleEntries + 1;
+    Violation hitCount;
+    styleCheck(badCount, &hitCount);
+    if (!hitCount.hit) {
+        return false;
+    }
+    /* 正例：合法观测 ⇒ 判定不得报红（证明上面几条不是"恒红"）。 */
     StyleObservation good;
     good.status = XG_OK;
     good.sheetIsNull = false;

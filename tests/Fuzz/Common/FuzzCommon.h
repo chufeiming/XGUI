@@ -17,6 +17,8 @@
  *      ⇒ 每种变异都留 `MutationMark`（位置 + 改前 + 改后 + 长度），
  *        `MarkDetects()` 用**变异后独有、变异前不命中**的模式判定它是否生效；
  *        驱动层对**未变异**的同一份字节再判一次 ⇒ 必须是 false（双向）。
+ *      ⚠ **双向判定在两条模式里都做**（语料模式 + `--selfcheck`）：反向命中
+ *        说明**量具坏了**（不是被测行为坏了）⇒ 必须响亮地红，不能吞掉。
  *
  *      **无静态可变状态**：所有需要跨用例复用的引擎对象由驱动层创建并通过
  *      `FuzzContext` 显式传入（禁静态全局可变状态，见 17 篇）。
@@ -30,6 +32,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（模糊测试层落地：确定性 PRNG / 语料装载 / 变异器）
+ *      2026-10-22  rev2  同步 `MarkDetects` 的契约：**核对位置与内容**，不再只看
+ *                      长度差（否则「删错位置也判已应用」⇒ 整个模糊层退化成重跑种子）。
  *============================================================================*/
 #ifndef XGUI_TESTS_FUZZ_COMMON_FUZZCOMMON_H
 #define XGUI_TESTS_FUZZ_COMMON_FUZZCOMMON_H
@@ -135,6 +139,8 @@ bool MutatePayloadFlip(std::vector<uint8_t>* buf, Rng* rng, size_t begin, Mutati
 /// @param[in] after  变异后的字节序列。
 /// @param[in] mark   变异留痕。
 /// @return true 表示"变异确实生效"这一事实可由字节序列本身证实。
+/// @note **判据是"真校验"**（不只看长度差）：逐字节核对**被改的那一处**，
+///       并核对**其余字节逐字节未变** ⇒ "删错位置 / 重复错内容"判不出来。
 bool MarkDetects(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after,
                  const MutationMark& mark);
 /// 违规记录（判据咬人时的证据）。
@@ -150,7 +156,8 @@ struct CaseStats {
     int64_t cases = 0;            ///< 执行的样本数（含种子本身）
     int64_t mutations = 0;        ///< 变异次数
     int64_t appliedVerified = 0;  ///< 通过"已应用"自检的变异数
-    int64_t semanticChanged = 0;  ///< 语义确实变化的变异数
+    int64_t inputChanged = 0;     ///< **输入字节确实变了**的变异数（≠ 语义变化）
+    int64_t semanticChanged = 0;  ///< 语义确实变化的变异数（**只由引擎观测量决定**）
     int64_t violations = 0;       ///< 判据报红次数
     int64_t unexpectedStatus = 0; ///< 引擎返回了白名单外状态码的次数
     int64_t decodeRejected = 0;   ///< 种子解码失败（未送入引擎）的次数

@@ -23,6 +23,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-22  rev2  **判据收紧**（F-2 / F-5 / F-8）：
+ *                      · `MarkDetects` 改为核对**位置与内容**：同长度类变异
+ *                        逐字节核对「其余字节未变」，`kByteDelete` 核对**删掉的
+ *                        正是 `mark.offset` 那一字节**，`kChunkRepeat` 核对**重复
+ *                        的内容**（原先只看长度差 ⇒ 删错位置、重复错内容都判 true）。
+ *                      · `IsKnownStatus` 的白名单按 `include/XGUI/Core/Status.h`
+ *                        **全量重生成**（含 Platform 段 15 码）⇒ 改 Status.h 时须同步。
  *============================================================================*/
 #include "FuzzCommon.h"
 
@@ -85,7 +92,9 @@ bool LoadSeeds(const std::string& dir, const char* suffix, std::vector<Seed>* ou
     namespace fs = std::filesystem;
     if (!fs::exists(fs::path(dir), ec) || ec) {
         if (err != nullptr) {
-            *err = "语料目录不存在：" + dir;
+            /* ⚠ **只报目录名（basename）**，不报绝对路径 ⇒ 失败输出跨机器一致
+             *   （README「确定性的口径」承诺"输出里不含绝对路径"）。 */
+            *err = "语料目录不存在：" + fs::path(dir).filename().string();
         }
         return false;
     }
@@ -281,19 +290,90 @@ bool MarkDetects(const std::vector<uint8_t>& before, const std::vector<uint8_t>&
         case Mutation::kBitFlip:
         case Mutation::kByteSet:
         case Mutation::kDigitShift:
-        case Mutation::kPayloadFlip:
-            /* 模式：该位置现在持有"改前没有"的字节值 ⇒ 变异前不命中。 */
-            return mark.applied && mark.before != mark.after && before.size() == after.size() &&
-                   mark.offset < after.size() && after[mark.offset] == mark.after;
-        case Mutation::kByteInsert:
-        case Mutation::kChunkRepeat:
-            /* 模式：长度恰好增加了 mark.length 字节 ⇒ 变异前不命中。 */
-            return mark.applied && mark.length > 0u &&
-                   after.size() == before.size() + mark.length && mark.offset < after.size() &&
-                   after[mark.offset] == mark.after;
-        case Mutation::kByteDelete:
-            /* 模式：长度恰好少了一个字节 ⇒ 变异前不命中。 */
-            return mark.applied && mark.length == 1u && after.size() + 1u == before.size();
+        case Mutation::kPayloadFlip: {
+            /* 模式：改的是 `mark.offset` **那一处**，且**其余字节逐字节未变**
+             * ⇒ 改错位置判不出来（原先只看那一处 ⇒ 同长度下无法分辨"改对了位置"）。 */
+            if (!mark.applied || mark.before == mark.after) {
+                return false;
+            }
+            if (before.size() != after.size() || mark.offset >= after.size()) {
+                return false;
+            }
+            if (before[mark.offset] != mark.before || after[mark.offset] != mark.after) {
+                return false;
+            }
+            for (size_t i = 0u; i < before.size(); ++i) {
+                if (i != mark.offset && before[i] != after[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case Mutation::kByteInsert: {
+            /* 模式：插入的**那一字节**在 `mark.offset`，且**其余字节逐字节未变**
+             * （⇒ 插入点与插入内容都被核对，不只看长度差）。 */
+            if (!mark.applied || mark.length != 1u || mark.offset > after.size()) {
+                return false;
+            }
+            if (after.size() != before.size() + 1u) {
+                return false;
+            }
+            if (mark.offset < after.size() && after[mark.offset] != mark.after) {
+                return false;
+            }
+            for (size_t i = mark.offset; i < before.size(); ++i) {
+                if (after[i + 1u] != before[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case Mutation::kChunkRepeat: {
+            /* 模式：① 原位置的那一段**原样保留**；② 插入的那一段**逐字节等于**
+             * 被重复的那一段（原先只比长度差 ⇒ **重复内容从未被验证**）。 */
+            if (!mark.applied || mark.length == 0u) {
+                return false;
+            }
+            if (after.size() != before.size() + mark.length) {
+                return false;
+            }
+            const size_t at = mark.offset;
+            if (at + mark.length > before.size() || at + 2u * mark.length > after.size()) {
+                return false;
+            }
+            if (std::memcmp(&after[at], &before[at], mark.length) != 0) {
+                return false;
+            }
+            if (std::memcmp(&after[at + mark.length], &before[at], mark.length) != 0) {
+                return false;
+            }
+            return true;
+        }
+        case Mutation::kByteDelete: {
+            /* 模式：删掉的**正是** `mark.offset` 那一字节（且改前内容一致），
+             * 且**其余字节逐字节未变**
+             * （原先只判"长度少 1" ⇒ **删错位置也判 true**）。 */
+            if (!mark.applied || mark.length != 1u) {
+                return false;
+            }
+            if (after.size() + 1u != before.size() || mark.offset >= before.size()) {
+                return false;
+            }
+            if (before[mark.offset] != mark.before) {
+                return false;
+            }
+            size_t j = 0u;
+            for (size_t i = 0u; i < before.size(); ++i) {
+                if (i == mark.offset) {
+                    continue;
+                }
+                if (j >= after.size() || after[j] != before[i]) {
+                    return false;
+                }
+                ++j;
+            }
+            return j == after.size();
+        }
         default:
             break;
     }
@@ -311,6 +391,13 @@ uint64_t Hash64(const void* data, size_t size, uint64_t seed) {
 }
 
 bool IsKnownStatus(XgStatus st) {
+    /* ⚠ **本白名单由 `include/XGUI/Core/Status.h` 枚举生成**（一次性脚本：
+     *   `build/wFx/gen_status.py`，枚举 Status.h 里的全部书写形态——字面量、
+     *   段+序号、别名——并与本表做差集）。
+     *   ⇒ **改 Status.h 时必须同步改本表**（新增状态码 ⇒ 本表缺一个 ⇒ 引擎一旦
+     *   返回它即误报 `*_UNKNOWN_STATUS`）。此前本表**漏了 Platform 段的 15 个码**
+     *   ⇒ 引擎返回 Platform 码会被误判成"契约外的码"。
+     *   顺序与 Status.h 的声明顺序一致（便于逐条比对）。 */
     switch (st) {
         case XG_OK:
         case XG_BAD_PARAM:
@@ -330,6 +417,21 @@ bool IsKnownStatus(XgStatus st) {
         case XG_READONLY:
         case XG_RANGE:
         case XG_BUSY:
+        case XG_PLATFORM_NO_DISPLAY:
+        case XG_PLATFORM_WINDOW_LOST:
+        case XG_PLATFORM_BACKEND_FAIL:
+        case XG_PLATFORM_NO_SURFACE:
+        case XG_PLATFORM_WINDOW_CREATE_FAIL:
+        case XG_PLATFORM_SURFACE_LOST:
+        case XG_PLATFORM_SCALE_UNSUPPORTED:
+        case XG_PLATFORM_THEME_UNAVAILABLE:
+        case XG_PLATFORM_CURSOR_UNAVAILABLE:
+        case XG_PLATFORM_CLIPBOARD_UNAVAILABLE:
+        case XG_PLATFORM_BACKEND_MISMATCH:
+        case XG_PLATFORM_DISPLAY_CHANGED:
+        case XG_PLATFORM_NO_BACKEND:
+        case XG_PLATFORM_VSYNC_UNAVAILABLE:
+        case XG_PLATFORM_INPUT_CONTEXT_FAIL:
         case XG_DRAW_EMPTY_PATH:
         case XG_DRAW_UNSUPPORTED_BLEND:
         case XG_DRAW_IMAGE_DECODE:

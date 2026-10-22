@@ -34,6 +34,9 @@
  *           （"拒绝发生在分配之前"——这是"不超限"的可观测形式）；
  *        I7 解码成功 ⇒ 像素内容恒为**预乘 alpha**（L2 不变量：alpha=255
  *           时 RGB 不变；alpha=0 时 RGB 必为 0）。
+ *           ⚠ "alpha=255 ⇒ RGB 不变"这一半必须拿**源像素**对照
+ *           （只看解码结果判不出"RGB 被抹成了黑"）⇒ 本靶子**保留源像素缓冲**
+ *           并逐字节比对。
  *
  *      **负例（合成对照）**：伪造"超限额尺寸"与"stride 过小"的观测 ⇒ 判定
  *      必须报红；合法观测 ⇒ 不得报红。
@@ -45,6 +48,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-22  rev2  I7 补齐另一半：**alpha == 255 ⇒ RGB 与源像素一致**
+ *                      （原先只查「alpha==0 ⇒ RGB==0」⇒ 不透明像素被抹成黑不会被抓）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -70,9 +75,87 @@ struct ImageObservation {
     uint32_t  width = 0u;             ///< 解码宽度
     uint32_t  height = 0u;            ///< 解码高度
     int32_t   stride = 0;             ///< 行跨度（字节）
-    bool      premultiplyOk = true;   ///< 像素是否满足预乘 alpha
+    bool      premultiplyOk = true;   ///< 像素是否满足"alpha==0 ⇒ RGB==0"
+    bool      opaqueOk = true;        ///< 不透明像素的 RGB 是否与**源像素**一致
     uint64_t  pixelHash = 0u;         ///< 像素内容指纹
 };
+
+/// 源 BMP 的像素参照（**保留源像素缓冲** ⇒ 才能核对"解码不许改源像素的值"）。
+///
+/// @note 口径**镜像** `src/Draw/Image.cpp` 的 `bmpDecode`（行跨度按位对齐、
+///       高度为负 ⇒ 行序自上而下、BGR(A) 排列、24 位时 alpha 恒 255）。
+struct BmpSource {
+    const uint8_t* pixels = nullptr;  ///< 像素载荷起点（= 文件字节 + offset）
+    uint32_t width = 0u;              ///< 宽
+    uint32_t height = 0u;             ///< 绝对高度
+    uint32_t bits = 0u;               ///< 24 / 32
+    bool     topDown = false;         ///< 高度为负 ⇒ 行序自上而下
+    uint32_t rowBytes = 0u;           ///< 源行跨度
+};
+
+/// 读 32 位小端整数。
+uint32_t readU32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+/// 读 32 位小端**有符号**整数。
+int32_t readS32(const uint8_t* p) {
+    const uint32_t v = readU32(p);
+    return static_cast<int32_t>(v);
+}
+
+/// 读 16 位小端整数。
+uint16_t readU16(const uint8_t* p) {
+    return static_cast<uint16_t>(static_cast<uint32_t>(p[0]) |
+                                 (static_cast<uint32_t>(p[1]) << 8));
+}
+
+/// 解析源 BMP 的像素参照（**只认内建解码器会接受的形态**）。
+///
+/// @param[in]  data 文件字节。
+/// @param[in]  size 字节数。
+/// @param[out] out  参照（失败时不改）。
+/// @return true 表示这份输入是一份可逐像素比对的 BMP。
+bool parseBmpSource(const uint8_t* data, size_t size, BmpSource* out) {
+    if (data == nullptr || out == nullptr || size < 54u) {
+        return false;
+    }
+    if (data[0] != 0x42u || data[1] != 0x4Du) {
+        return false;  /* 非 BMP（PNG/JPEG 魔数走格式探测路径，无像素可对照） */
+    }
+    const uint32_t infoSize = readU32(data + 14);
+    if (infoSize < 40u) {
+        return false;
+    }
+    const int32_t width = readS32(data + 18);
+    const int32_t height = readS32(data + 22);
+    const uint16_t planes = readU16(data + 26);
+    const uint16_t bits = readU16(data + 28);
+    const uint32_t compression = readU32(data + 30);
+    if (planes != 1u || compression != 0u || (bits != 24u && bits != 32u)) {
+        return false;  /* 只支持未压缩的真彩色（与内建解码器同口径） */
+    }
+    if (width <= 0 || height == 0) {
+        return false;
+    }
+    const uint32_t absHeight =
+        (height < 0) ? static_cast<uint32_t>(-height) : static_cast<uint32_t>(height);
+    const uint32_t rowBytes = ((static_cast<uint32_t>(width) * static_cast<uint32_t>(bits) + 31u) /
+                                32u) * 4u;
+    const uint32_t offset = readU32(data + 10);
+    if (static_cast<uint64_t>(offset) + static_cast<uint64_t>(rowBytes) * absHeight >
+        static_cast<uint64_t>(size)) {
+        return false;
+    }
+    out->pixels = data + offset;
+    out->width = static_cast<uint32_t>(width);
+    out->height = absHeight;
+    out->bits = bits;
+    out->topDown = (height < 0);
+    out->rowBytes = rowBytes;
+    return true;
+}
 
 /// 填违规记录。
 void report(Violation* v, const char* code, const char* note, int64_t detail) {
@@ -137,6 +220,12 @@ bool imageCheck(const ImageObservation& o, Violation* v) {
         report(v, "IMAGE_NOT_PREMULTIPLIED", "像素未满足预乘 alpha（alpha=0 时 RGB 非零）", 0);
         return false;
     }
+    /* I7 的另一半：**不透明**像素（源 alpha == 255）的 RGB 必须与**源像素**逐字节
+     * 一致（预乘在 alpha=255 时是恒等 ⇒ 解码不许改动源值）。 */
+    if (!o.opaqueOk) {
+        report(v, "IMAGE_OPAQUE_RGB_MISMATCH", "不透明像素的 RGB 与源像素不一致（解码改了源值）", 0);
+        return false;
+    }
     return true;
 }
 
@@ -175,7 +264,12 @@ void imageRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
     obs.height = 0u;
     obs.stride = 0;
     obs.premultiplyOk = true;
+    obs.opaqueOk = true;
     obs.pixelHash = 0u;
+
+    /* 源像素参照（保留源缓冲 ⇒ 才能核对"解码不许改源值"）。 */
+    BmpSource source;
+    const bool haveSource = parseBmpSource(data, size, &source);
 
     if (status == XG_OK && image != nullptr) {
         XgImageInfo info;
@@ -192,9 +286,16 @@ void imageRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
             if (pixels != nullptr && stride > 0 && obs.width > 0u && obs.height > 0u) {
                 const size_t bytes = static_cast<size_t>(stride) * static_cast<size_t>(obs.height);
                 obs.pixelHash = Hash64(pixels, bytes, 0x494D4731ull);
-                /* 预乘检查：alpha == 0 ⇒ RGB 必为 0；alpha == 255 ⇒ RGB 不变。 */
+                /* 预乘检查：alpha == 0 ⇒ RGB 必为 0；alpha == 255 ⇒ RGB 不变。
+                 * ⚠ "alpha == 255 ⇒ RGB 不变"这一半**必须拿源像素对照**
+                 *   （只看解码结果无法判定"RGB 是不是被抹成了黑"）⇒ 下面用
+                 *   **源像素**的 alpha 与 RGB 做逐字节对照。 */
                 bool premulOk = true;
-                for (uint32_t row = 0u; row < obs.height && premulOk; ++row) {
+                bool opaqueOk = true;
+                const uint32_t bytesPerPixel = (source.bits == 32u) ? 4u : 3u;
+                const bool sourceMatches =
+                    haveSource && source.width == obs.width && source.height == obs.height;
+                for (uint32_t row = 0u; row < obs.height && premulOk && opaqueOk; ++row) {
                     for (uint32_t col = 0u; col < obs.width; ++col) {
                         const size_t at = static_cast<size_t>(row) * static_cast<size_t>(stride) +
                                           static_cast<size_t>(col) * 4u;
@@ -204,9 +305,39 @@ void imageRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
                             premulOk = false;
                             break;
                         }
+                        if (!sourceMatches) {
+                            continue;
+                        }
+                        /* 源像素（BGR(A)；24 位时 alpha 恒 255）。 */
+                        const uint32_t srcRow =
+                            source.topDown ? row : (source.height - 1u - row);
+                        const uint8_t* s = source.pixels +
+                                           static_cast<size_t>(srcRow) *
+                                               static_cast<size_t>(source.rowBytes) +
+                                           static_cast<size_t>(col) * bytesPerPixel;
+                        const uint8_t srcB = s[0];
+                        const uint8_t srcG = s[1];
+                        const uint8_t srcR = s[2];
+                        const uint8_t srcA = (bytesPerPixel == 4u) ? s[3] : 255u;
+                        if (srcA == 255u) {
+                            /* 不透明 ⇒ 预乘是恒等 ⇒ 解码值必须逐字节等于源值。 */
+                            if (pixels[at] != srcR || pixels[at + 1u] != srcG ||
+                                pixels[at + 2u] != srcB || a != 255u) {
+                                opaqueOk = false;
+                                break;
+                            }
+                        } else if (srcA == 0u) {
+                            /* 全透明 ⇒ RGB 必须为 0（预乘的结果）。 */
+                            if (pixels[at] != 0u || pixels[at + 1u] != 0u ||
+                                pixels[at + 2u] != 0u || a != 0u) {
+                                premulOk = false;
+                                break;
+                            }
+                        }
                     }
                 }
                 obs.premultiplyOk = premulOk;
+                obs.opaqueOk = opaqueOk;
             }
         }
     }
@@ -298,6 +429,21 @@ bool imageNegativeControl(Violation* v) {
     Violation hitPremul;
     imageCheck(badPremul, &hitPremul);
     if (!hitPremul.hit) {
+        return false;
+    }
+    /* 负例 E：不透明像素的 RGB 与源像素不一致（"alpha==255 ⇒ RGB 不变"那半边）。 */
+    ImageObservation badOpaque;
+    badOpaque.status = XG_OK;
+    badOpaque.hasImage = true;
+    badOpaque.arenaUsedBefore = 0u;
+    badOpaque.arenaUsedAfter = 1024u;
+    badOpaque.width = 2u;
+    badOpaque.height = 2u;
+    badOpaque.stride = 8;
+    badOpaque.opaqueOk = false;
+    Violation hitOpaque;
+    imageCheck(badOpaque, &hitOpaque);
+    if (!hitOpaque.hit) {
         return false;
     }
     /* 正例：合法观测 ⇒ 判定不得报红。 */
