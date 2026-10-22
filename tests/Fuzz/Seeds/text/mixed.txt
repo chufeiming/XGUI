@@ -1,0 +1,5 @@
+ASCII + CJK + 组合记号 + 表情符号。
+中文字符测试：样式表解析器与文本整形器共用一条 UTF-8 链路。
+Emoji: 😀 🎯 🧪
+Combining: é ñ ö
+Mixed: Hello 世界 123 OK

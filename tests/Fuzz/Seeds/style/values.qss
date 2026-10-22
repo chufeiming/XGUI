@@ -1,0 +1,38 @@
+// XGUI 样式表种子（多规则 + 各种长度单位 + 数值型声明）。
+// 关注点：十进制数字变异会改掉这些数值 ⇒ 编译产物的属性值随之改变。
+* {
+    color: #a0a0a0;
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: center;
+}
+
+Button {
+    width: 96px;
+    height: 32px;
+    min-width: 48px;
+    max-width: 200px;
+    padding: 6px;
+    margin: 4px;
+    background: #303060;
+}
+
+#primary {
+    color: #ffff00;
+}
+
+.primary {
+    color: #00ff00;
+}
+
+.primary:hover {
+    color: #00c000;
+}
+
+Button:disabled {
+    opacity: 0.4;
+}
+
+Panel > Button {
+    color: #ffffff;
+}

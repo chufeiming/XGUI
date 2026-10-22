@@ -1,0 +1,4 @@
+Hello, XGUI!
+Second line of plain ASCII text.
+The quick brown fox jumps over the lazy dog.
+0123456789

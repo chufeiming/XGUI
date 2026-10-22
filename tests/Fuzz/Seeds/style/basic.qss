@@ -1,0 +1,30 @@
+// XGUI 样式表种子（合法 QSS）。
+// 解析入口：XgStyleSheet_Parse（注释只支持 // 与 /* */ 两种）。
+// 关注点：多规则 + 通配选择器 + 类型选择器 + 伪类 + 数值型声明。
+* {
+    color: #ff0000;
+    background: #202020;
+    font-size: 14px;
+    padding: 4px;
+    margin: 2px;
+}
+
+Button {
+    color: #ffffff;
+    background: #404080;
+    border-radius: 3px;
+    min-width: 64px;
+}
+
+Button:hover {
+    background: #6060a0;
+}
+
+Label {
+    color: #c0c0c0;
+    opacity: 0.75;
+}
+
+Panel {
+    background: #101010;
+}
