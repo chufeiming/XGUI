@@ -35,6 +35,7 @@
 #include "CodeLexer.h"
 
 #include "Component/CodeEditor/CodeEditor.h"
+#include "AppShell.h"
 #include "FileIO.h"
 #include "XGUI/Core/Status.h"
 #include "XGUI/Layout/Layout.h"
@@ -361,10 +362,12 @@ PerfResult RunPerf(int32_t megabytes) {
 /// 装配结果。
 struct Ui {
     XgWidget root = XG_HANDLE_NULL;
+    XgWidget workArea = XG_HANDLE_NULL;   ///< 工作区（行号栏 | 编辑器）
     XgWidget editorHost = XG_HANDLE_NULL;
     XgWidget gutter = XG_HANDLE_NULL;   ///< 行号栏
     XgStatusBar statusBar = XG_HANDLE_NULL;
     XgLayout layout = XG_HANDLE_NULL;
+    XgLayout workLayout = XG_HANDLE_NULL;  ///< 工作区的横向盒
     int32_t statusSections = 0;
     int32_t childCount = 0;
 };
@@ -383,17 +386,41 @@ bool BuildUi(Ui* ui) {
     if (st != XG_OK) {
         return false;
     }
-    st = XgWidget_Create(XG_WIDGET_KIND_PANEL, ui->root, &ui->gutter);
+    /* 工作区：行号栏在**左**、编辑器在右（横向盒）——代码视图的基本形态。 */
+    st = XgWidget_Create(XG_WIDGET_KIND_PANEL, ui->root, &ui->workArea);
     if (st != XG_OK) {
         return false;
     }
-    st = XgWidget_Create(XG_WIDGET_KIND_PANEL, ui->root, &ui->editorHost);
+    st = XgWidget_Create(XG_WIDGET_KIND_PANEL, ui->workArea, &ui->gutter);
+    if (st != XG_OK) {
+        return false;
+    }
+    st = XgWidget_Create(XG_WIDGET_KIND_PANEL, ui->workArea, &ui->editorHost);
     if (st != XG_OK) {
         return false;
     }
     st = XgWidget_Create(XG_WIDGET_KIND_STATUSBAR, ui->root, &ui->statusBar);
     if (st != XG_OK) {
         return false;
+    }
+    /* 工作区的横向盒（行号栏 | 编辑器）。 */
+    st = XgLayoutMgr_Create(XG_LAYOUT_KIND_BOX_H, &ui->workLayout);
+    if (st != XG_OK) {
+        return false;
+    }
+    st = XgLayoutMgr_SetLayout(ui->workArea, ui->workLayout);
+    if (st != XG_OK) {
+        return false;
+    }
+    {
+        const xgsupport::ShellSlot workSlots[] = {
+            {ui->gutter, 56.0f, 0.0f},    /* 行号栏（主轴 = 水平 ⇒ basis 是**宽**） */
+            {ui->editorHost, 0.0f, 1.0f}, /* 编辑器（伸展） */
+        };
+        st = xgsupport::RegisterShellSlots(ui->workLayout, workSlots, 2);
+        if (st != XG_OK) {
+            return false;
+        }
     }
     const char* const kSections[] = {"行 1, 列 1", "C++", "UTF-8"};
     for (int32_t i = 0; i < 3; ++i) {
@@ -410,6 +437,22 @@ bool BuildUi(Ui* ui) {
         }
         ++ui->statusSections;
     }
+    /* 外壳子项登记（**必须登记，否则谁都没有几何**）。
+     *
+     * ⚠ 布局管理器只知道自己登记过的子项；子控件仅仅"挂在父控件下"并不会
+     *   进入布局 ⇒ 父子都拿不到矩形 ⇒ 控件的默认绘制器全走"未完成布局"分支
+     *   ⇒ **界面一个像素都画不出来**（像素黄金快照会拍到一张全空图）。
+     * ⚠ 首选尺寸由**应用**给出：控件层目前没有内在度量（无钩子的控件度量恒
+     *   0×0）⇒ 外壳件的高度只能由应用声明；引擎补齐度量后应改回 basis=0。 */
+    const xgsupport::ShellSlot slots[] = {
+        {ui->workArea, 0.0f, 1.0f},     /* 工作区（伸展） */
+        {ui->statusBar, 20.0f, 0.0f},   /* 状态栏 */
+    };
+    st = xgsupport::RegisterShellSlots(ui->layout, slots, 2);
+    if (st != XG_OK) {
+        return false;
+    }
+
     const XgRectF rect = XgRectF_Make(0.0f, 0.0f, 1000.0f, 640.0f);
     st = XgLayout_Arrange(ui->layout, ui->root, &rect);
     if (st != XG_OK) {
@@ -436,6 +479,55 @@ std::string LayoutDump(XgLayout layout, XgWidget container) {
     (void)XgLayout_Dump(layout, container, buffer.data(), static_cast<int32_t>(buffer.size()),
                         &bytes);
     return std::string(buffer.data(), static_cast<size_t>(bytes < 0 ? 0 : bytes));
+}
+
+/* ── 快照入口（供 tools/xsnapshot 调用） ────────────────────────────────────
+ *
+ *  **为什么要有这一步**：像素黄金快照台要拍的是**示例自己的界面**，而不是台子
+ *  里重抄一遍的界面（重抄 ⇒ 必然漂移 ⇒ 快照测的是台子而不是应用）。本函数把
+ *  "装配到可截图状态"这一步单独暴露出来，供台子调用。
+ *
+ *  **状态定义**：**装配完成、交互场景未跑**的那一刻。
+ *
+ *  **与 main() 的一致性纪律**：本函数与 main() 的装配步骤必须保持一致；改了一处
+ *  必须同步另一处——**漂移会被黄金快照本身抓住**（界面变了 ⇒ 快照哈希变了 ⇒
+ *  门禁判红 ⇒ 评审时看得见差异）。
+ * ------------------------------------------------------------------------ */
+
+/// 快照用的静态槽位（编辑器、词法器与回调宿主的生命周期到进程结束）。
+Ui gSnapshotUi;
+XgCodeEditor* gSnapshotEditor = nullptr;
+codeview::Lexer gSnapshotLexer;
+LexerHost gSnapshotHost;
+
+/// 装配"可截图"状态的应用界面。
+///
+/// ⚠ `[[maybe_unused]]`：本函数由像素快照台（tools/xsnapshot）调用——快照台
+///   **把本文件 include 进自己的翻译单元**，因此在本 TU 里它是"未被使用"的
+///   内部链接函数 ⇒ 编译器会因 `-Wunused-function` 报错 ⇒ 显式标注。
+[[maybe_unused]] bool BuildSnapshotUi(XgWidget* outRoot, XgLayout* outLayout) {
+    XgStatus st = XgCodeEditor_Create(&gSnapshotEditor);
+    if (st != XG_OK || gSnapshotEditor == nullptr) {
+        return false;
+    }
+    gSnapshotLexer.SetKeywords({"int", "return", "for", "if", "else", "const", "char", "void", "while",
+                                "include", "define", "struct", "class", "public", "private", "true",
+                                "false", "null", "namespace", "using", "static", "sizeof"});
+    gSnapshotHost.lexer = &gSnapshotLexer;
+    st = XgCodeEditor_SetTokenizer(gSnapshotEditor, &OnTokenize, &gSnapshotHost);
+    if (st != XG_OK) {
+        return false;
+    }
+    if (!BuildUi(&gSnapshotUi)) {
+        return false;
+    }
+    st = XgCodeEditor_Attach(gSnapshotEditor, gSnapshotUi.editorHost);
+    if (st != XG_OK) {
+        return false;
+    }
+    *outRoot = gSnapshotUi.root;
+    *outLayout = gSnapshotUi.layout;
+    return true;
 }
 
 /* ── 入口 ────────────────────────────────────────────────────────────────── */

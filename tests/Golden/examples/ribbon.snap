@@ -1,0 +1,38 @@
+[app]
+name = ribbon
+canvas = 1200x640
+widgets = 4
+skipped = 0
+content_pixels = 104640
+[canvas]
+hash = 22e5136c0e20bcf9bb695602eb8392b6e1c773bbc8f8a049db7d016f9826a5b4
+blocks = 19x10
+block_counts = 4096 3936 4096 4096 3936 4096 4096 3936 3136 1536 1536 1536 1536 1536 1536 1536 1536 1536 1152 3584 3360 3584 3584 3360 3584 3584 3360 2240 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 1280 960
+[widget]
+index = 0
+kind = panel
+rect = 0,0,1200,640
+content_pixels = 0
+commands = 0
+hash = 76ed5c9c326ba62322d464a22d3fcf7b76c7352c6d33badc36ccea7a33325e97
+[widget]
+index = 1
+kind = panel
+rect = 0,0,1200,120
+content_pixels = 80640
+commands = 6
+hash = 27e23858b14adf2c7795f7354f35fe95ddebed98a142799f02432dd331f9fc8d
+[widget]
+index = 2
+kind = panel
+rect = 0,120,1200,500
+content_pixels = 0
+commands = 0
+hash = 2a638511358c57fd3502715df9f97f6be12b5bea719df0dc39185e291832cce8
+[widget]
+index = 3
+kind = statusbar
+rect = 0,620,1200,20
+content_pixels = 24000
+commands = 3
+hash = f2c2d024eb99868a8236e303945cbfcd32e1dcd08e31e8467ede848b338fdcd3

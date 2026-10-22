@@ -1,0 +1,270 @@
+[app]
+name = sheet
+canvas = 1000x560
+widgets = 4
+skipped = 116
+content_pixels = 57916
+[canvas]
+hash = bababa069170e171ea543b7e82ba1548253b8de1d2bb7eeac0c8aca481ec5185
+blocks = 16x9
+block_counts = 1430 1428 1428 1408 1428 1428 1408 1428 1428 1408 1428 1428 1408 1408 1408 902 192 253 253 192 253 253 192 253 253 192 253 253 192 192 192 120 192 253 253 192 253 253 192 253 253 192 253 253 192 192 192 120 128 190 190 128 190 190 128 190 190 128 190 190 128 128 128 80 192 253 253 192 253 253 192 253 253 192 253 253 192 192 192 120 64 127 127 64 127 127 64 127 127 64 127 127 64 64 64 40 0 64 64 0 64 64 0 64 64 0 64 64 0 0 0 0 0 64 64 0 64 64 0 64 64 0 64 64 0 0 0 0 1280 1308 1308 1280 1308 1308 1280 1308 1308 1280 1308 1308 1280 1280 1280 800
+[widget]
+index = 0
+kind = panel
+rect = 0,0,1000,560
+content_pixels = 0
+commands = 0
+hash = bb3447278306f212be254e83ed460d14a45031c2fb61927762a742dd91bc801e
+[widget]
+index = 1
+kind = table
+rect = 0,24,1000,516
+content_pixels = 35872
+commands = 22
+hash = b4888c80a26421beccf59cc73d484777f8634ccc64bf50663991637ad4b0b79c
+[widget]
+index = 118
+kind = edit
+rect = 0,0,1000,24
+content_pixels = 2044
+commands = 4
+hash = 4abda2f804349df304baed4a71a011878edb943b98c42dbbf3888d5570e0868f
+[widget]
+index = 119
+kind = statusbar
+rect = 0,540,1000,20
+content_pixels = 20000
+commands = 3
+hash = 35135711248f218c4e0a5b9136cbc17484098587566195f0100092c43e33c0b2
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>table>table : 无几何（布局层未给它排版）

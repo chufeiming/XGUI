@@ -1,0 +1,45 @@
+[app]
+name = textpad
+canvas = 900x600
+widgets = 5
+skipped = 0
+content_pixels = 71244
+[canvas]
+hash = 3415d735e6168391eee33a21f5fab509cd50a069e1e251a9564da84ad1ac778e
+blocks = 15x10
+block_counts = 3655 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 235 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 1347 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 87
+[widget]
+index = 0
+kind = panel
+rect = 0,0,900,600
+content_pixels = 0
+commands = 0
+hash = 78f9d9c8dc673985230dff79922358a06b38d5399f45c52902d602662cc205b8
+[widget]
+index = 1
+kind = menu
+rect = 0,0,900,24
+content_pixels = 21600
+commands = 5
+hash = 0b7c4591803cd17a41d718c08d21ecc0618d339458c5105cd35b91f6d6110970
+[widget]
+index = 2
+kind = toolbar
+rect = 0,24,900,32
+content_pixels = 28800
+commands = 7
+hash = e10625ba6558c243f44abf2e716d70f79271340de4276187b74c154abde25aa2
+[widget]
+index = 3
+kind = edit
+rect = 0,56,900,524
+content_pixels = 2844
+commands = 4
+hash = 3c75d52e7567458164f4af603964fb2b89def16f1ce8adab48e94a8adbf2abc5
+[widget]
+index = 4
+kind = statusbar
+rect = 0,580,900,20
+content_pixels = 18000
+commands = 3
+hash = a449d8a0b1240a5199cf3ab39cebfd19f2f642bbb0c87c00df76d43565c5dbc2

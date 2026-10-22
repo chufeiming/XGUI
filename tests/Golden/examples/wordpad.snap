@@ -1,0 +1,45 @@
+[app]
+name = wordpad
+canvas = 900x640
+widgets = 5
+skipped = 0
+content_pixels = 71316
+[canvas]
+hash = 6fcb4169ed05097113864cec2b83671d7d6885e7a3021dbb0a8316ca537b75a5
+blocks = 15x10
+block_counts = 3651 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 3648 231 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 64 0 0 0 0 0 0 0 0 0 0 0 0 0 64 1387 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 1344 127
+[widget]
+index = 0
+kind = panel
+rect = 0,0,900,640
+content_pixels = 0
+commands = 0
+hash = 0d2039545940e7775d22c8d82079282c91be29af0203faa77e2bff78a67bed0f
+[widget]
+index = 1
+kind = toolbar
+rect = 0,0,900,32
+content_pixels = 28800
+commands = 7
+hash = b7c0c0adf7eea3baf0c7c620ba6b5c7cfb4530da825e1904bdfedb390c47c0ce
+[widget]
+index = 2
+kind = tabs
+rect = 0,32,900,28
+content_pixels = 21600
+commands = 3
+hash = b4327a0ebcea4e5b6556a126d1cfc8ebc6355fc94603e6ab17ec04cd01083420
+[widget]
+index = 3
+kind = edit
+rect = 0,60,900,560
+content_pixels = 2916
+commands = 4
+hash = 3a5299520db4f1c8a9bbf05ebf267c20a21fbfdf08fbd4052ff34ce839e33a03
+[widget]
+index = 4
+kind = statusbar
+rect = 0,620,900,20
+content_pixels = 18000
+commands = 3
+hash = a449d8a0b1240a5199cf3ab39cebfd19f2f642bbb0c87c00df76d43565c5dbc2

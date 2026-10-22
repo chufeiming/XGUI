@@ -1,0 +1,55 @@
+[app]
+name = ideshell
+canvas = 1200x720
+widgets = 5
+skipped = 5
+content_pixels = 362940
+[canvas]
+hash = 56f0ea4737d256e5f0898c51c956d86fcb25060c76a467ae67ccf250ffe2ff08
+blocks = 19x12
+block_counts = 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 448 0 0 0 0 0 0 0 0 0 0 0 0 0 1792 1792 1792 1792 1792 2044 1792 1792 1792 1792 1792 1792 1792 1792 1792 1792 1792 1792 1344 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 3072 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 3072 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 3072 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 4096 3072 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024 768
+[widget]
+index = 0
+kind = panel
+rect = 0,0,1200,720
+content_pixels = 0
+commands = 0
+hash = e3773fe3fdb304eacad65fb514a4a2e9e90194ae39b0beb082ac5d2008b87cf4
+[widget]
+index = 1
+kind = splitter
+rect = 0,0,1200,420
+content_pixels = 2940
+commands = 1
+hash = cf59afa477b0fd9518118106b051fd8de73b2921ff43480d1fd34699a144584e
+[widget]
+index = 7
+kind = panel
+rect = 0,420,1200,120
+content_pixels = 144000
+commands = 1
+hash = dc75ab32030ade9cd1f3c8c529efee58f1f96bde63ae6630a7f1df449d015090
+[widget]
+index = 8
+kind = panel
+rect = 0,540,1200,160
+content_pixels = 192000
+commands = 1
+hash = d734cba5a1c20b1822d70d4e2d2bc45e59c2f65917c099bff722b987d087e24f
+[widget]
+index = 9
+kind = statusbar
+rect = 0,700,1200,20
+content_pixels = 24000
+commands = 3
+hash = f2c2d024eb99868a8236e303945cbfcd32e1dcd08e31e8467ede848b338fdcd3
+[skipped]
+reason = panel>splitter>panel : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>splitter>panel>tree : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>splitter>panel : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>splitter>panel>tabs : 无几何（布局层未给它排版）
+[skipped]
+reason = panel>splitter>panel>table : 无几何（布局层未给它排版）
