@@ -291,11 +291,23 @@ XG_TEST(IntegrationRender, RasterizedPixelsLandWhereTheCommandsSay) {
     CHECK_EQ(stats.blendedPixels, 105);
     CHECK_EQ(stats.pixelCount, 105);
 
-    /* 被覆盖的像素非零。 */
-    CHECK(buffer.at(0, 2) != 0u);
-    CHECK(buffer.at(6, 6) != 0u);
-    CHECK(buffer.at(10, 2) != 0u);
-    CHECK(buffer.at(20, 2) != 0u);
+    /* 被覆盖的像素必须**逐通道**等于期望值，而不是"非零"。
+     * ⚠ 探针发出的填充矩形**不带画刷** ⇒ 光栅侧走 `defaultSolidColor()`
+     *   （src/Render/CPURaster.cpp:627-634：不透明黑 r=g=b=0、a=255）⇒ 预乘
+     *   RGBA = (0,0,0,255) ⇒ 打包（0xAARRGGBB）= 0xFF000000。
+     *   **"非零即过"会让画刷色错 / 预乘错 / 画成别的颜色全部通过** ⇒ 这里断
+     *   精确值。 */
+    constexpr uint32_t kExpectedOpaqueBlack = 0xFF000000u;
+    CHECK_EQ(buffer.at(0, 2), kExpectedOpaqueBlack);
+    CHECK_EQ(buffer.at(6, 6), kExpectedOpaqueBlack);
+    CHECK_EQ(buffer.at(10, 2), kExpectedOpaqueBlack);
+    CHECK_EQ(buffer.at(20, 2), kExpectedOpaqueBlack);
+    /* alpha 分量**单独**校验：预乘错误在 alpha 上最容易露（RGB 全 0 时，
+     * alpha 错 ⇒ 整块像素错，但 RGB 看着"一样"）。 */
+    CHECK_EQ(buffer.at(0, 2) >> 24, 0xFFu);
+    CHECK_EQ(buffer.at(6, 6) >> 24, 0xFFu);
+    CHECK_EQ(buffer.at(10, 2) >> 24, 0xFFu);
+    CHECK_EQ(buffer.at(20, 2) >> 24, 0xFFu);
     /* 矩形之间的空隙与矩形之外保持为零（不多画，也不画歪）。 */
     CHECK_EQ(buffer.at(8, 2), 0u);
     CHECK_EQ(buffer.at(18, 2), 0u);

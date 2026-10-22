@@ -64,6 +64,25 @@ int32_t focusCount(XgWidget root) {
     return count;
 }
 
+/// 焦点链里是否**含**指定控件（失败或不含返回 false）。
+///
+/// ⚠ 焦点链的**长度**取决于"哪类控件进 Tab 序"（可获焦策略：非绘制项、未禁用、
+/// 非装饰）⇒ 把长度写死成常量会因**无关的策略变更**而误报 ⇒ 需要的是
+/// "某个具体控件在链里"这个**成员事实**。
+bool focusChainContains(XgWidget root, XgWidget target) {
+    XgWidget order[16];
+    int32_t count = -1;
+    if (XgWidget_AskFocusOrder(root, order, 16, &count) != XG_OK) {
+        return false;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        if (order[i] == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -76,8 +95,13 @@ XG_TEST(IntegrationDestroy, RequestDestroyDetachesTheNodeImmediately) {
 
     const int32_t childrenBefore = childCount(tree.root);
     const int32_t focusBefore = focusCount(tree.root);
-    CHECK(childrenBefore >= 2);
-    CHECK(focusBefore >= 2);
+    /* 基线断言要**精确**且**不脆**（D-23）：① root 的直接子项恰为 **2**
+     * （harness 的 FlatTree 定义如此）⇒ 精确值；下界 ">= 2" 对"少建了一个子项"
+     * 照样通过 ⇒ 假绿。② 焦点链的**长度**取决于"哪类控件进 Tab 序"（可获焦策略），
+     * 写死数字会让"策略变了"误报成"销毁逻辑坏了" ⇒ 改为断言**成员**：
+     * 可获焦的 childB 必须在链里（BUTTON：非绘制项、未禁用、无装饰标记）。 */
+    CHECK_EQ(childrenBefore, 2);
+    CHECK(focusChainContains(tree.root, tree.childB));
 
     /* 请求销毁 ⇒ 立即摘除，但**句柄仍可查**（中间态）。 */
     CHECK_EQ(XgWidget_RequestDestroy(tree.childB), static_cast<long long>(XG_OK));

@@ -62,6 +62,9 @@ XG_TEST(IntegrationInput, PointerDownReachesRegisteredHandler) {
     std::memset(&ev, 0, sizeof(ev));
     CHECK_EQ(XgEvent_Init(&ev, XG_EVENT_POINTER_DOWN, tree.second),
              static_cast<long long>(XG_OK));
+    /* 构造时就把序号**记下来**（后面要与处理器收到的序号逐位比对）。 */
+    const uint64_t evSerial = XgEvent_AskSerial(&ev);
+    CHECK(evSerial > 0u);
     ev.u.pointer.positionX = 12.5f;
     ev.u.pointer.positionY = 7.25f;
     ev.u.pointer.phase = XG_POINTER_PHASE_DOWN;
@@ -82,8 +85,17 @@ XG_TEST(IntegrationInput, PointerDownReachesRegisteredHandler) {
     CHECK_EQ(static_cast<long long>(probe.lastPhase),
              static_cast<long long>(XG_POINTER_PHASE_DOWN));
     CHECK_EQ(probe.lastButton, 1u);
-    /* 全局序号：派发后单调递增（不是 0 ⇒ 事件确实过了事件池）。 */
-    CHECK(probe.lastSerial > 0u);
+    /* 全局序号：必须**原样**到达（派发不得改写/重编序号）。
+     * ⚠ 原来只断 "> 0"（事件池分配过就恒真）⇒ 这里断**精确值**：处理器收到
+     *   的序号必须等于构造时分配的那个。 */
+    CHECK(probe.lastSerial == evSerial);
+    /* 序号全局单调递增：再构造一个事件 ⇒ 序号必须**严格变大**（可证伪：
+     *   序号不再自增、或被复用，这条立刻红）。 */
+    XgEvent evNext;
+    std::memset(&evNext, 0, sizeof(evNext));
+    CHECK_EQ(XgEvent_Init(&evNext, XG_EVENT_POINTER_MOVE, tree.second),
+             static_cast<long long>(XG_OK));
+    CHECK(XgEvent_AskSerial(&evNext) > evSerial);
 
     CHECK_EQ(XgEventQueue_UnregisterHandler(tree.second), static_cast<long long>(XG_OK));
 }

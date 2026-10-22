@@ -208,11 +208,20 @@ XG_TEST(IntegrationText, LineBreakProducesHandCalculatedLineBoxes) {
     CHECK_EQ(lines[2].logicalEnd, 22);
     CHECK_NEAR(lines[2].width, 20.0, 1e-4);
 
-    /* 行盒的纵向度量必须自洽（ascent/descent 非负、baseline == ascent）。 */
+    /* 行盒的纵向度量：**断行层不产出**（src/Text/LineBreak.cpp:358-361 把
+     *   ascent / descent / leading / baseline 全部置 0，由上层 TextLayout 按
+     *   "最大 ascent 对齐"填充）⇒ 这里断言**精确的 0**。
+     *   ⚠ 原来的 `baseline == ascent` 是**恒真**关系（本层两者都是 0 ⇒ 0 == 0
+     *   恒成立）——公共头里"baseline == ascent"说的是**上层最终行盒**的关系，
+     *   不是本层的关系 ⇒ 不能拿它当判据。换成两条可证伪的断言：① 四个纵向
+     *   量必须**恰好**是 0（引擎若在本层填了纵向量 ⇒ 契约变了，这条红）；
+     *   ② 横向度量必须**非零**（证明这不是一个空行盒）。 */
     for (int32_t i = 0; i < lineCount; ++i) {
-        CHECK(lines[i].ascent >= 0.0f);
-        CHECK(lines[i].descent >= 0.0f);
-        CHECK_NEAR(lines[i].baseline, lines[i].ascent, 1e-6);
+        CHECK(lines[i].ascent == 0.0f);
+        CHECK(lines[i].descent == 0.0f);
+        CHECK(lines[i].leading == 0.0f);
+        CHECK(lines[i].baseline == 0.0f);
+        CHECK(lines[i].width > 0.0f);
     }
     /* 相邻行的逻辑区间必须严格递增且首尾相接（覆盖整段输入）。 */
     CHECK_EQ(lines[0].logicalBegin, 0);
