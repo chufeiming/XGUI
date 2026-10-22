@@ -12,9 +12,19 @@
 #     **连续递增且不重复**。子章节（`### N.M`）的 N 必须落在某个存在的
 #     二级章节内。
 #
+#  **C. 子章节号 vs 父章节号**：子章节（`### N.M ...`）的**编号前缀 N 必须
+#     等于它所挂的那个二级章节的号**（`## N.` 之下只能有 `### N.x`）。
+#     ⇒ 抓的是"**编号错位**"：`## 4.` 之下出现 `### 5.1`（子章节号比父章节
+#     号大 1），或 `## 14.` 之下整段挂着 `### 13.1`（沿用旧号的存量）。
+#
+#     ⚠ **B 抓不到这一类**：B 只问"父章节 N **存在**吗"，不问"**是不是这个**
+#     父章节"——文档里只要**别处**存在 `## 5.`，`## 4.` 底下的 `### 5.1`
+#     照样通过 B。⇒ B 与 C 是两条独立判据，缺 C 则这一类偏差**全绿**。
+#
 #  **为什么必须有**：本仓的"设计事实源"有 27 篇，交叉引用极密。改一次章节号
 #  就要同步所有引用——手工做必然漏（本次实测：26 篇重排后残留了 4 个重复
-#  章节号与 3 个失效的旧章节，**没有任何工具报过**）。
+#  章节号与 3 个失效的旧章节，**没有任何工具报过**；同一篇里还出现过
+#  `## 14.` 之下挂着 `### 13.1` 的**编号错位**——B 同样抓不到）。
 #
 #  用法：python3 tools/doc/indexcheck.py
 # =============================================================================
@@ -31,7 +41,9 @@ DOCS = os.path.join(REPO, "txt", "XGUI")
 MASTER = "00_总纲与架构设计.md"
 
 H2 = re.compile(r"^## (\d+)\.\s*(.*)$")
-H3 = re.compile(r"^### (\d+)\.(\d+)\s*(.*)$")
+# 子章节号是**点分数字路径**（`### 3.2`；全仓另有 1 处 `### 3.2.1`）。
+# ⇒ 捕获**完整**编号串，判定用它的**第一段**（= 所属章节号）。
+H3 = re.compile(r"^### (\d+(?:\.\d+)+)\s*(.*)$")
 INDEX_ROW = re.compile(r"^\|\s*(\d{2})\s*\|")
 
 
@@ -98,13 +110,34 @@ def main() -> int:
             if h2nums != expect:
                 problems.append(
                     f"{name}: 二级章节号不连续（实际 {h2nums[:6]}…，期望 {expect[:6]}…）")
-        # 子章节必须落在某个存在的二级章节内
+        # 子章节必须落在某个存在的二级章节内（B），且**编号前缀必须与它所挂的
+        # 那个父章节一致**（C）。
+        #   ⚠ B 与 C 是两条独立判据：B 只问"父章节 N **存在**吗"，不问"**是不是
+        #     这个**父章节"——文档里只要别处存在 `## 5.`，`## 4.` 底下的
+        #     `### 5.1` 照样通过 B。⇒ 缺 C 则"编号错位"这一类偏差全绿。
         h2set = set(h2nums)
-        for ln in lines:
+        cur_h2: int | None = None
+        for lineno, ln in enumerate(lines, 1):
+            m2 = H2.match(ln)
+            if m2:
+                cur_h2 = int(m2.group(1))
+                continue
             m = H3.match(ln)
-            if m and int(m.group(1)) not in h2set:
-                problems.append(f"{name}: 子章节 `### {m.group(1)}.{m.group(2)}` "
-                                f"的父章节 {m.group(1)} 不存在")
+            if not m:
+                continue
+            number = m.group(1)                 # 形如 "3.2" / "3.2.1"
+            prefix = int(number.split(".")[0])  # 编号路径的第一段 = 所属章节号
+            if prefix not in h2set:
+                problems.append(f"{name}:{lineno}: 子章节 `### {number}` "
+                                f"的父章节 {prefix} 不存在")
+            if cur_h2 is None:
+                problems.append(f"{name}:{lineno}: 子章节 `### {number}` "
+                                f"出现在任何二级章节之前")
+            elif prefix != cur_h2:
+                problems.append(
+                    f"{name}:{lineno}: 子章节 `### {number}` 的编号前缀 {prefix} "
+                    f"与父章节 `## {cur_h2}.` 不符"
+                    f"（子章节号必须挂在**同号**父章节下）")
 
     if problems:
         print(f"[indexcheck] FAIL: {len(problems)} 处结构不一致", file=sys.stderr)

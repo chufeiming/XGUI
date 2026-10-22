@@ -440,6 +440,17 @@ if(Python3_FOUND)
     #   add_test(... --check)（同 golden.py / abi.py 的处理），否则"进了 ctest
     #   列表"却什么也没查 = 假绿。
     list(APPEND XGUI_GATE_SCRIPTS coverage.py)
+    # G7 消毒器门禁：**必须进 ctest 列表**（2026-10-22 补）——此前 G7 只靠
+    # 人工跑 `tools/build_wsl.sh asan`，**没有任何机器检查**能发现"消毒器旗
+    # 没真落到编译命令"这类静默失效（跑完了、退出码 0，而跑的是没消毒的二进制）。
+    #   · tools/asan_gate.py 的**默认行为**就是核验（不传参数也成立）：
+    #     ① 源码层核验四种消毒器的编译旗与链接旗齐备且未被条件包住；
+    #     ② 探针层用 cmake **只配置不编译**一个临时树，断言 `-fsanitize=address`
+    #        真落在**每一条**编译命令与可执行文件链接命令上。
+    #   · 它返回 77 = SKIPPED（跑不了，如没有 cmake）⇒ 由下方统一的
+    #     SKIP_RETURN_CODE 77 声明显示为 "Skipped"，**不得**显示成 Failed
+    #     （"跑不了"与"门禁坏了"的处置完全不同）。
+    list(APPEND XGUI_GATE_SCRIPTS asan_gate.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"

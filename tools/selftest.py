@@ -131,6 +131,60 @@ def mut_indexcheck(root: str) -> str:
     return "新增一篇含重复二级章节号的设计篇"
 
 
+def mut_indexcheck_secnum(root: str) -> str:
+    """G-文档：子章节号 ≠ **所挂的**父章节号（旧判据 B 抓不到的那一类）。
+
+    形态取自**真实案例**（26 篇曾出现 `### 5.1–5.5` 挂在 `## 4.` 之下）：
+    父章节号 `9` 在文档**别处**存在 ⇒ 旧判据"父章节必须存在"照样通过 ⇒
+    只有"编号前缀必须与**所挂的**父章节一致"这条新判据能咬住它。
+    """
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n## 3. 父章节\n\n"
+                "### 9.1 子章节号与父章节号错位（自检负例）\n\n"
+                "## 9. 另一个章节（父章节号在别处存在 ⇒ 旧判据 B 抓不到）\n")
+    return ("新增一篇子章节号与父章节号错位的设计篇"
+            "（`### 9.1` 挂在 `## 3.` 之下，而 `## 9.` 在别处存在）")
+
+
+def mut_asan_flag_nested(root: str) -> str:
+    """G7：把消毒器旗串**包进一个恒假的条件**里（= 消毒器静默失效）。
+
+    这是本仓 CMakeLists.txt 注释里记着的**实战教训**："旗串必须落在**编译
+    命令**上，挂在文件头会被 `if(TARGET)` 恒假吃掉" ⇒ 消毒器从未生效，而全量
+    套件照样"全绿"（跑的是没消毒的二进制）。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = ("    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)\n"
+           "    add_link_options(-fsanitize=address)\n")
+    new = ("    if(TARGET xgui_wf_never_exists)\n"
+           "        add_compile_options(-fsanitize=address -fno-omit-frame-pointer)\n"
+           "    endif()\n"
+           "    add_link_options(-fsanitize=address)\n")
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "把 ASan 编译旗包进 `if(TARGET xgui_wf_never_exists)`（恒假 ⇒ 消毒器静默失效）"
+
+
+def mut_asan_flag_disabled(root: str) -> str:
+    """G7：把某个目标的消毒器**显式关掉**（旗"在"但被关掉 ⇒ 最隐蔽的失效）。
+
+    这条必须走**端到端**（探针真的去配置一个树、读它的编译命令）才验得到：
+    源码层看不出"某个目标被 `-fno-sanitize=` 关掉了"——只有**编译命令**里
+    看得见。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, "a", encoding="utf-8", newline="\n") as f:
+        f.write("\n# 自检用：把 xgui_Core 的消毒器**显式关掉**（模拟消毒器静默失效）\n"
+                "set_property(TARGET xgui_Core APPEND_STRING PROPERTY COMPILE_FLAGS"
+                " \" -fno-sanitize=address\")\n")
+    return "给 xgui_Core 追加 `-fno-sanitize=address`（消毒器被显式关闭）"
+
+
 def mut_abi(root: str) -> str:
     p = os.path.join(root, "include", "XGUI", "Core", "Status.h")
     with open(p, encoding="utf-8") as f:
@@ -529,6 +583,11 @@ CASES = [
     ("G-接口/类型名层", "ifacecheck.py", (), mut_ifacecheck_typekind, "XgViewStats"),
     ("G-接口/类型名层-规范头", "ifacecheck.py", (), mut_ifacecheck_typeowner, "指向不同头"),
     ("G-文档", "doc/indexcheck.py", (), mut_indexcheck, "章节号"),
+    ("G-文档/子章节号≠父章节号", "doc/indexcheck.py", (), mut_indexcheck_secnum,
+     "编号前缀"),
+    ("G7/旗串被条件包住", "asan_gate.py", (), mut_asan_flag_nested, "被包在第"),
+    ("G7/消毒器被显式关掉", "asan_gate.py", (), mut_asan_flag_disabled,
+     "显式关闭"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
     ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
     ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
@@ -636,6 +695,134 @@ def _load_abi(root: str):
     return mod
 
 
+def _load_asan_gate(root: str):
+    """从指定副本目录加载 asan_gate 模块（避免与宿主仓库的模块缓存串味）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "asan_gate_under_test", os.path.join(tools_dir, "asan_gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+def _load_gates(root: str):
+    """从指定副本目录加载 gates 模块（取它的 GATES 编排清单）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "gates_under_test", os.path.join(tools_dir, "gates.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+def _strip_cmake_comments(text: str) -> str:
+    """去掉 CMake 注释（`#` 到行尾），但**保留引号内**的 `#`。
+
+    ⚠ 不去注释就会把注释里的中文词当成"脚本名"（实测：脚本清单那段注释里
+    写着"必须进 ctest 列表"之类的话 ⇒ 解析出一堆假脚本）。
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        in_s = in_d = False
+        cut = len(line)
+        for i, ch in enumerate(line):
+            if ch == '"' and not in_s:
+                in_d = not in_d
+            elif ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == "#" and not in_s and not in_d:
+                cut = i
+                break
+        out.append(line[:cut])
+    return "\n".join(out)
+
+
+def ctest_gate_scripts(cmake_text: str) -> set[str]:
+    """从根 CMakeLists.txt 里解析出**门禁类** ctest 条目对应的脚本集合。
+
+    · 通用循环：`XGUI_GATE_SCRIPTS` 列表 ⇒ 每个脚本一个 `xgui_gate_<脚本>` 条目；
+    · 显式 `add_test(NAME xgui_gate_*/xgui_abi_check …)` ⇒ 取其脚本路径。
+
+    ⚠ 只认**门禁类**条目（名字匹配 `^xgui_(gate|abi|support)`）——`xgui_unit`、
+      `xgui_gallery`、示例条目是**测试**，不是门禁，混进来会让"逐条一致"失真。
+    ⚠ 通用循环里的 `add_test(NAME "xgui_gate_${script}")` 用的是**变量** ⇒ 跳过
+      （它的脚本已由 `XGUI_GATE_SCRIPTS` 列表给出）。
+    """
+    scripts: set[str] = set()
+    text = _strip_cmake_comments(cmake_text)
+    for m in re.finditer(r"set\s*\(\s*XGUI_GATE_SCRIPTS\s+(.*?)\)", text, re.S):
+        scripts.update(m.group(1).split())
+    for m in re.finditer(r"list\s*\(\s*APPEND\s+XGUI_GATE_SCRIPTS\s+(.*?)\)",
+                          text, re.S):
+        scripts.update(m.group(1).split())
+    for m in re.finditer(r"add_test\s*\(\s*NAME\s+(\S+)(.*?)\)", text, re.S):
+        name, body = m.group(1), m.group(2)
+        if not re.match(r"^xgui_(gate|abi|support)", name):
+            continue
+        sm = re.search(r"XGUI_TOOLS_DIR\}/([^\"\s]+)", body)
+        if not sm:
+            continue
+        script = sm.group(1)
+        if "${" in script:
+            continue          # 通用循环的变量名（脚本已由上面的列表给出）
+        scripts.add(script)
+    return scripts
+
+
+def reg_gates_ctest_consistency(root: str) -> tuple[bool, str]:
+    """回归断言：**编排清单 ⇄ ctest 门禁类清单逐条一致**。
+
+    这条断言直接盯着缺口①（口径不一致）：此前 `tools/gates.py` 编排 20 项、
+    ctest 门禁类 22 项 ⇒ 本地编排的覆盖面**小于** CI 的覆盖面 ⇒ "本地跑
+    gates.py 全绿"与"CI 跑 ctest 全绿"**不是同一件事**。
+    ⇒ 今后任何"新增门禁只落一处"，这条断言立刻炸。
+    """
+    gates = _load_gates(root)
+    with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
+        ctest = ctest_gate_scripts(f.read())
+    mine = {script for _code, script, _desc in gates.GATES}
+    only_mine = sorted(mine - ctest)
+    only_ctest = sorted(ctest - mine)
+    ok = not only_mine and not only_ctest
+    return ok, ("编排 %d 项 / ctest 门禁类 %d 项；只在编排=%s；只在 ctest=%s"
+                % (len(mine), len(ctest), only_mine, only_ctest))
+
+
+def reg_asan_judgments(root: str) -> tuple[bool, str]:
+    """G7 判据本体的**单元级**断言（快，不跑 cmake）。
+
+    四条都必须成立：
+      ① 每条编译命令都带旗 ⇒ 通过；
+      ② 有一条不带 ⇒ 判红（"部分目标没带" = 消毒器覆盖面残缺）；
+      ③ 有一条被显式关掉 ⇒ 判红（旗"在"但被关掉 = 最隐蔽的静默失效）；
+      ④ 一条链接命令都读不到 ⇒ 判红（读不到 ≠ 通过）。
+    """
+    ag = _load_asan_gate(root)
+    tok = ag.required_tokens("address")
+    ok1, d1 = ag.judge_compile_commands(
+        [("a.cpp", "g++ -fsanitize=address -c a.cpp"),
+         ("b.cpp", "g++ -fsanitize=address -c b.cpp")], tok)
+    ok2, d2 = ag.judge_compile_commands(
+        [("a.cpp", "g++ -fsanitize=address -c a.cpp"),
+         ("b.cpp", "g++ -c b.cpp")], tok)
+    ok3, d3 = ag.judge_compile_commands(
+        [("a.cpp", "g++ -fsanitize=address -fno-sanitize=address -c a.cpp")], tok)
+    ok4, d4 = ag.judge_link_flags([], tok)
+    ok = ok1 and not ok2 and not ok3 and not ok4
+    return ok, ("全带旗→%s；缺一条→%s；被关掉→%s；读不到链接→%s"
+                % (d1, d2, d3, d4))
+
+
 def reg_input_export_count(root: str) -> tuple[bool, str]:
     """回归断言①：L5（Input）层导出数 == 47（函数指针 typedef 不再被计入）。"""
     abi = _load_abi(root)
@@ -713,6 +900,8 @@ REGRESSIONS = [
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
     ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
+    ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
+    ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
 ]
 
 

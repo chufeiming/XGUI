@@ -5,18 +5,44 @@
 #  依次执行全部静态门禁并汇总。任一门禁判红 ⇒ 退出码非 0。
 #  门禁清单见 txt/XGUI/01_工程与代码规范.md §2。
 #
-#  用法：python3 tools/gates.py
+#  ⚠ **编排口径 = ctest 口径**（2026-10-22 订正）：此前本编排只有 20 项，
+#    而 ctest 门禁类条目是 22 项 —— 差额的两项（`examplesnap_gate.py` 与
+#    `selftest.py`）**只在 ctest 里** ⇒ "本地跑 gates.py"的覆盖面**小于** CI
+#    跑 ctest 的覆盖面 ⇒ 本仓硬规则"新增门禁必须三处同步（编排 + ctest +
+#    自检负例）"被破了。⇒ 现两侧**逐条一致**（由 `tools/selftest.py` 的
+#    回归断言"编排 ⇄ ctest 清单逐条一致"机器盯着）。
+#
+#  用法：
+#     python3 tools/gates.py                     # 用默认构建目录
+#     python3 tools/gates.py --build-dir DIR     # 指定构建目录（示例快照门禁用）
 # =============================================================================
 """XGUI 门禁总入口。"""
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(REPO, "tools")
+
+
+def _default_build_dir() -> str:
+    """默认构建目录 —— **必须与 `examplesnap_gate.py` 的默认值一致**。
+
+    ⚠ 不是"抄一遍"：直接取 `examplesnap_gate.DEFAULT_BUILD_DIR`，免得两边
+    各自漂移（抄一遍的默认值漂移 ⇒ 编排与门禁各查各的目录 ⇒ 查的不是同一棵树）。
+    """
+    try:
+        sys.path.insert(0, TOOLS)
+        import examplesnap_gate  # noqa: E402
+        return examplesnap_gate.DEFAULT_BUILD_DIR
+    except Exception:  # noqa: BLE001 —— 取不到就退回同样的表达式
+        return os.environ.get("XGUI_XSNAP_BUILD_DIR",
+                              os.path.join(REPO, "build", "w3"))
+
 
 # (门号, 脚本, 说明)
 GATES = [
@@ -37,32 +63,51 @@ GATES = [
     ("G-重复定义", "dupcheck.py", "公共头内同名符号被定义两次（ABI 用集合比较，对它不可见）"),
     ("G-跨层同名", "crosscheck.py", "不同层公共头同名同形标识符（同时 include 即硬编译错误）"),
     ("G-真实实现", "implcheck.py", "真实实现 vs 骨架桩：每层真实实现覆盖率 + 仍是桩的导出清单"),
-    ("G-文档", "doc/indexcheck.py", "设计篇索引一致 + 章节号连续"),
+    ("G-文档", "doc/indexcheck.py", "设计篇索引一致 + 章节号连续 + 子章节号与父章节号一致"),
     ("G-分区", "partcheck.py", "句柄分区号唯一性（代码 ↔ 11 篇 §6.4 权威分配表双向对账）"),
     ("G-覆盖", "coverage.py", "覆盖矩阵统计与 14 篇 §11 统计段一致（数字由工具生成，不得手工填写）"),
+    # ↓ 以下三项此前**只在 ctest 里**（编排缺口 ⇒ 本地覆盖面 < CI 覆盖面）
+    ("G-示例快照", "examplesnap_gate.py", "示例层像素黄金快照（逐像素哈希 + 尺寸 + 关键区域统计；需要构建目录里的产出器，缺则 77=SKIPPED，不是绿）"),
+    ("G7", "asan_gate.py", "消毒器旗串落位核验（断言 ASan 旗真落到**每一条**编译/链接命令；探针只配置不编译；跑不了报 77=SKIPPED，不是绿）"),
+    ("G-自检", "selftest.py", "门禁自检（负例验证：每个门禁都必须**能判红**；故意制造红灯，自身不调用本编排 ⇒ 不递归）"),
 ]
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="XGUI 静态门禁总入口")
+    ap.add_argument("--build-dir", default=None,
+                    help="构建目录（示例快照门禁用；默认与 examplesnap_gate.py 一致）")
+    args = ap.parse_args()
+    build_dir = os.path.abspath(args.build_dir or _default_build_dir())
+
     failed = []
     skipped = []
     print("=" * 68)
     print("XGUI 静态门禁")
     print("=" * 68)
+    print(f"编排条目：{len(GATES)} 项（口径与 ctest 门禁类条目逐条一致）")
+    for code, script, desc in GATES:
+        print(f"  · [{code}] {script} —— {desc}")
+    print(f"构建目录：{build_dir}")
     for code, script, desc in GATES:
         path = os.path.join(TOOLS, script)
-        args = [sys.executable, path]
+        gate_args = [sys.executable, path]
         if script == "abi.py":
-            args.append("--check")
+            gate_args.append("--check")
         elif script == "benchgate.py":
-            args.append("--check")
+            gate_args.append("--check")
         elif script == "golden.py":
-            args.append("--check")
+            gate_args.append("--check")
         elif script == "coverage.py":
-            args.append("--check")
+            gate_args.append("--check")
+        elif script == "examplesnap_gate.py":
+            # ⚠ 必须显式传 --check（三模式互斥）与 --build-dir（产出器在构建树里）；
+            #   ⚠ **不得**改成"缺构建目录 = 硬失败"——examplesnap_gate.py 的约定是
+            #   **缺构建目录 ⇒ 77 = SKIPPED**（如实登记，不得视为通过）。
+            gate_args += ["--check", "--build-dir", build_dir]
         print(f"\n>>> [{code}] {script} — {desc}")
         try:
-            proc = subprocess.run(args, cwd=REPO, capture_output=True, text=True)
+            proc = subprocess.run(gate_args, cwd=REPO, capture_output=True, text=True)
         except Exception as exc:  # noqa: BLE001
             print(f"    ERROR: {exc}", file=sys.stderr)
             failed.append((code, script))
