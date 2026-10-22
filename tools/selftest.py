@@ -97,6 +97,26 @@ def mut_plancheck(root: str) -> str:
     return "新增一个没有盒式头的源文件"
 
 
+def mut_planck_ruler(root: str) -> str:
+    """把 plancheck 的「说明」**段数口径**改坏（分隔行又被当成正文）。
+
+    ⚠ 这条负例盯的是**尺子本身**：`desc_paragraphs()` 的读数是 D-14 战役（盒式头
+      「说明」段数收敛）的**唯一**读数来源 ⇒ 尺子口径坏了 ⇒ 整个战役的读数不可信 ⇒
+      会逼着人**删正文去迁就尺子**（2026-10-23 实测差点发生：真实 3 段被读成 4 段）。
+      ⇒ 尺子的口径自检（`tools/planck_selftest.py`）必须能**抓住**这种改坏。
+    """
+    p = os.path.join(root, "tools", "plancheck.py")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = 'if body and set(body) == {"-"}:'
+    if old not in text:
+        return "（plancheck 的分隔行判定已改名 ⇒ 本负例暂不适用）"
+    text = text.replace(old, 'if False:  # SELFTEST: 故意把尺子口径改坏')
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+    return "把 plancheck 的分隔行判定改坏（分隔行又被计成正文）"
+
+
 def mut_ifacecheck(root: str) -> str:
     p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
     with open(p, "w", encoding="utf-8") as f:
@@ -598,6 +618,8 @@ CASES = [
     ("G3-lint", "lint.py", (), mut_lint, "L003"),
     ("G4-depscan", "depscan.py", (), mut_depscan, "向上依赖"),
     ("G4-plancheck", "plancheck.py", (), mut_plancheck, "盒式头"),
+    ("G4-plancheck/尺子口径坏了必须被抓住", "planck_selftest.py", (),
+     mut_planck_ruler, "FAIL"),
     ("G-接口", "ifacecheck.py", (), mut_ifacecheck, "XG_SELFTEST_BOGUS_IDENT_XYZ"),
     ("G-接口/类型名层", "ifacecheck.py", (), mut_ifacecheck_typekind, "XgViewStats"),
     ("G-接口/类型名层-规范头", "ifacecheck.py", (), mut_ifacecheck_typeowner, "指向不同头"),
@@ -964,7 +986,7 @@ def reg_benchgate_absent_suite(root: str) -> tuple[bool, str]:
 
 
 REGRESSIONS = [
-    ("回归/L5导出数=47", reg_input_export_count),
+    ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
     ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
