@@ -147,6 +147,25 @@ def mut_indexcheck_secnum(root: str) -> str:
             "（`### 9.1` 挂在 `## 3.` 之下，而 `## 9.` 在别处存在）")
 
 
+def mut_indexcheck_emptytitle(root: str) -> str:
+    """G-文档：编号标题的**标题文字为空**（A/B/C 三条全绿穿门的那一类）。
+
+    形态取自**真实案例**（2026-10-22 实测）：附录小节重挂编号时，脚本把
+    `### 13.1 路径` 改写成了 `### 14.1 `（标题被吞）⇒ **21 处章节标题全部
+    消失**，而 A（索引一致）/ B（章节号连续）/ C（子章节号 vs 父章节号）
+    **一条都没红**——三条判据**只问编号、不问标题文字**。
+
+    ⇒ 本负例必须**只**命中判据 D：编号前缀与父章节号一致（B/C 都过）、
+    编号不重复（B 过）⇒ 唯一的判红理由只能是"标题为空"。
+    """
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        # 末行写成 `### 3.1 `（**编号正确、标题为空**）—— 与真实案例同形。
+        f.write("# 99 —— 自检临时篇\n\n## 3. 父章节\n\n"
+                "### 3.1 \n\n")
+    return "新增一篇含空标题编号章节的设计篇（`### 3.1 ` 标题被吞）"
+
+
 def mut_asan_flag_nested(root: str) -> str:
     """G7：把消毒器旗串**包进一个恒假的条件**里（= 消毒器静默失效）。
 
@@ -585,6 +604,8 @@ CASES = [
     ("G-文档", "doc/indexcheck.py", (), mut_indexcheck, "章节号"),
     ("G-文档/子章节号≠父章节号", "doc/indexcheck.py", (), mut_indexcheck_secnum,
      "编号前缀"),
+    ("G-文档/编号标题为空", "doc/indexcheck.py", (), mut_indexcheck_emptytitle,
+     "标题为空"),
     ("G7/旗串被条件包住", "asan_gate.py", (), mut_asan_flag_nested, "被包在第"),
     ("G7/消毒器被显式关掉", "asan_gate.py", (), mut_asan_flag_disabled,
      "显式关闭"),
@@ -907,6 +928,41 @@ def reg_extract_matches_cdecl(root: str) -> tuple[bool, str]:
         "是" if ok else "否", len(a), len(b))
 
 
+def reg_benchgate_absent_suite(root: str) -> tuple[bool, str]:
+    """G6「套件**完全缺席**」负例套件必须**全绿**（tools/benchgate_neg.py）。
+
+    该脚本**自包含**（自带假基准程序与合成基线，不依赖 C++ 构建），逐条验证：
+      ① 基准进程**崩溃** ⇒ 崩点之后的套件**完全缺席** ⇒ **必须判红**；
+      ② 套件齐全 ⇒ **不得**误红（量具自证）；
+      ③ 进程**正常退出**但套件被改名/删除 ⇒ **显式 skip + 处置提示**（不得静默）；
+      ④ 当前有、基线没有的新套件 ⇒ 仍 skip 并说明（既有行为不回归）；
+      ⑤ 测量**作废**（ops/s=0）⇒ 仍走既有 100% 回退判红（**未被**当成缺席）；
+      ⑥ A/B 口径下缺席 ⇒ 同样显式判红。
+
+    ⚠ 跑的是**副本里**的 benchgate.py（脚本按 `__file__` 推导 REPO）⇒
+      既不会串到宿主仓库的模块缓存，也不会测到宿主那份。
+    """
+    script = os.path.join(root, "tools", "benchgate_neg.py")
+    if not os.path.isfile(script):
+        return False, "缺少负例脚本：%s" % script
+    try:
+        proc = subprocess.run([sys.executable, script], cwd=root,
+                              capture_output=True, text=True, errors="replace",
+                              timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "跑负例脚本失败：%s" % exc
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode == 77:
+        return False, "本机跑不了该负例（rc=77）"
+    if proc.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
+        return False, "负例套件 rc=%d：%s" % (proc.returncode, " / ".join(tail))
+    if "条负例全部通过" not in out:
+        return False, "负例套件输出里找不到「条负例全部通过」"
+    passed = sum(1 for ln in out.splitlines() if "[benchgate_neg] PASS" in ln)
+    return True, "缺席洞负例套件全绿（%d 条 PASS）" % passed
+
+
 REGRESSIONS = [
     ("回归/L5导出数=47", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -915,6 +971,15 @@ REGRESSIONS = [
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
 ]
+
+# G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
+# 不挂载。Windows 上不是"跳过就算了"：这里**显式打印**，免得没人知道这条负例
+# 没被验过。
+if os.name != "nt":
+    REGRESSIONS.append(("回归/G6缺席洞负例套件(崩溃⇒判红)", reg_benchgate_absent_suite))
+else:
+    print("[selftest] ⚠ G6「套件完全缺席」负例套件在 Windows 侧**未执行**"
+          "（需要 POSIX 可执行脚本）—— 请在 WSL 侧跑本自检。")
 
 
 def main() -> int:
