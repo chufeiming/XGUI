@@ -133,7 +133,10 @@ void XgWidgetCore_Detach(XgWNode* node);
  * @param[out] ctx  绘制上下文（cmdSink/scale 透传；clip 为入口裁剪）。
  * @return XG_OK 成功；XG_BAD_PARAM ctx 为空；XG_STALE_HANDLE 根句柄悬空；
  *         XG_WRONG_THREAD 根节点不属于当前线程。
- * @note 每个节点的 ctx->clip = 父裁剪 ∩ 本节点 bounds。
+ * @note 每个节点的 ctx->clip = 父裁剪 ∩ 本节点 bounds；**面板开启子项裁剪时**，
+ *       其子项的 ctx->clip 进一步收窄为"父裁剪 ∩ 面板内容区"
+ *       （`XgPanel_AskClipChildren()` / `XgPanel_AskContentRect()`；只影响绘制，
+ *       分配矩形不变）。
  */
 XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx);
 

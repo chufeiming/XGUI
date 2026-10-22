@@ -31,16 +31,31 @@
  *
  *      **热路径零分配**：重绘/重排标记只改布尔位与祖先链指针，**不分配**。
  *      绘制派发复用线程局部的栈缓冲（首次使用后不再增长），避免每帧堆分配。
+ *
+ *      **裁剪落点（本 rev4 落地）**：**子项裁剪在核心算**（PanelImpl.h 的约定：
+ *      "裁剪的实际落点在核心"）——核心按"父裁剪 ∩ 父矩形"算子项裁剪；面板要求
+ *      "裁到内容区"时，核心先读 `XgPanel_AskClipChildren()` 与
+ *      `XgPanel_AskContentRect()`（**公共**导出），把子项裁剪收窄成"父裁剪 ∩
+ *      面板内容区"。**只影响绘制**：分配矩形一个字节都不改。嵌套逐层求交 ⇒
+ *      **内层无法"放开"祖先的裁剪**。（两条裁剪链的分工见 `resolvePanelClip`。）
+ *
+ *      **像素级裁剪走命令流既有的矩形裁剪通道**：CPU 光栅把"层包围盒"当裁剪用
+ *      （CPURaster.cpp 的 `layerClipEntry`）⇒ 核心在裁剪子树前后各发一条
+ *      `PUSH_LAYER` / `POP_LAYER`（包围盒 = 裁剪矩形）。⚠ 命令流的 `clipId` 通道
+ *      **没有裁剪表**（07 篇 §14.1 ② 已裁定要改公共面）⇒ 暂走层通道；公共面补上
+ *      `XgClipEntry` 载荷后**只需换掉 beginClip/endClip 两处**。
  *------------------------------------------------------------------------------
  *  依赖:   widget/internal/widgetcore、widget/internal/interactionstate、
  *          core/mem、core/thread、core/status、core/handle、draw/rect、
- *          layout/layout、widget/widget、widget/style、widget/a11y、
- *          widget/interaction
+ *          layout/layout、render/damage、render/paintsink、widget/widget、
+ *          widget/panel、widget/style、widget/a11y、widget/interaction
  *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 21 个导出）
  *  不变量: ① 活节点恰有一个槽位，句柄 (slot, gen) 与槽位表一致；
  *          ② 父链与子链双向一致（摘除时两侧同改）；
  *          ③ DEFERRED_DELETE 节点不在任何父链上，但句柄仍可解析；
- *          ④ 节点内容只由创建线程写（thread-affine）
+ *          ④ 节点内容只由创建线程写（thread-affine）；
+ *          ⑤ 裁剪**只影响绘制**：节点的分配矩形永不被裁剪改写；
+ *          ⑥ `PUSH_LAYER`/`POP_LAYER` 严格配对
  *  线程:   节点内容 thread-affine（跨线程访问返回 XG_WRONG_THREAD）；
  *          槽位表本身加锁（进程级共享）
  *------------------------------------------------------------------------------
@@ -59,6 +74,10 @@
  *                      表规模由"并发存活控件数"封顶。**句柄值、槽位号分配
  *                      序列、回收顺序（LIFO）、退役规则、查找与失效判定逐条
  *                      不变**（ABA 防护强度不变：退役索引永不复用）。
+ *      2026-10-22  rev4  **Panel 的子项裁剪真正生效**（此前只存值、不裁剪）：
+ *                      核心读裁剪开关与内容区 ⇒ 子项裁剪 = "父裁剪 ∩ 内容区"，
+ *                      并发出矩形裁剪通道 ⇒ 越界子项的**像素**被裁掉；**布局几何
+ *                      不变**；`clip=false` 时行为与 rev3 一致。
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -70,14 +89,18 @@
 #include <string.h>
 
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <vector>
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Layout/Scroll.h"
+#include "XGUI/Render/Damage.h"
+#include "XGUI/Render/PaintSink.h"
 #include "XGUI/Widget/A11y.h"
 #include "XGUI/Widget/Interaction.h"
+#include "XGUI/Widget/Panel.h"
 
 namespace {
 
@@ -283,9 +306,16 @@ std::atomic<int32_t> gDispatchDepth{0};
 constexpr uint16_t kMaxGen = 255u;
 
 /// 绘制帧（节点 + 该节点的裁剪矩形）
+///
+/// ⚠ **两条裁剪链**（见文件头"裁剪落点"）：
+///   · `clip` = **几何空间**裁剪（父裁剪 ∩ 本节点 bounds；面板裁剪时再 ∩ 内容区）；
+///   · `deviceClip` = **设备空间**裁剪（真正约束像素的那条；面板裁剪时 = 父设备
+///     裁剪 ∩ 面板局部内容矩形）。
 struct PaintFrame {
-    XgWNode* node;
-    XgRectF  clip;
+    XgWNode* node;        ///< 节点帧的节点；裁剪结束帧为 nullptr
+    XgRectF  clip;        ///< 几何空间裁剪（逻辑像素）
+    XgRectF  deviceClip;  ///< 设备空间裁剪（逻辑像素；约束像素用）
+    bool     endClip;     ///< true ⇒ 裁剪结束标记帧（与 PUSH_LAYER 配对）
 };
 
 /// 线程局部复用栈：避免遍历热路径反复分配（首次使用后不再增长）
@@ -894,6 +924,104 @@ void XgWidgetCore_Detach(XgWNode* node) {
     node->depth = 1;
 }
 
+/* ── 子项裁剪（面板裁剪落点） ─────────────────────────────────────────────── */
+
+
+/// 逻辑像素矩形 → 设备像素矩形（与控件层 `toDeviceRect` 同口径：原点向下取整、
+/// 远边向上取整 ⇒ 裁剪不吞掉半像素）。
+XgRectI toDeviceRect(const XgRectF& local, float scale) {
+    const float s = (scale > 0.0f) ? scale : 1.0f;
+    const float x0 = std::floor(local.origin.x * s);
+    const float y0 = std::floor(local.origin.y * s);
+    const float x1 = std::ceil((local.origin.x + local.size.width) * s);
+    const float y1 = std::ceil((local.origin.y + local.size.height) * s);
+    return XgRectI_Make(static_cast<int32_t>(x0), static_cast<int32_t>(y0),
+                        static_cast<int32_t>(x1 - x0), static_cast<int32_t>(y1 - y0));
+}
+
+/// 面板子项裁剪的判定结果。
+enum PanelClipKind {
+    kPanelClipOff = 0,    ///< 未开启裁剪 ⇒ 子项裁剪 = 父裁剪（行为与既有完全一致）
+    kPanelClipOn = 1,     ///< 开启裁剪且交集非空 ⇒ 子项裁剪 = 父裁剪 ∩ 内容区
+    kPanelClipEmpty = 2   ///< 开启裁剪但交集为空 ⇒ 整棵子树跳过（录制期剪枝）
+};
+
+/**
+ * @brief 求面板的子项裁剪（"父裁剪 ∩ 面板内容区"）。
+ *
+ * **只影响绘制**：本函数不改任何节点的分配矩形 ⇒ 溢出子项仍占据其分配矩形。
+ *
+ * @param[in]  panel            面板控件句柄。
+ * @param[in]  parentClip       父裁剪（几何空间）。
+ * @param[in]  parentDeviceClip 父设备裁剪（设备空间）。
+ * @param[in]  panelBounds      面板自身的分配矩形（几何空间）。
+ * @param[out] outClip          子项裁剪（几何空间）。
+ * @param[out] outDeviceClip    子项裁剪（设备空间）。
+ * @return 判定结果（见 PanelClipKind）。
+ *
+ * **为什么设备空间取"局部内容矩形"**：控件层当前把每个控件的绘制命令发在
+ * **它自己的局部原点**（树的空间合成尚未接入绘制）⇒ 约束像素的矩形必须与
+ * 命令落在同一空间。祖先的局部内容矩形与自身的局部内容矩形因此天然同空间，
+ * 逐层求交即得"祖先裁剪 ∩ 自身内容矩形"⇒ **内层无法放开祖先的裁剪**。
+ */
+PanelClipKind resolvePanelClip(XgWidget panel, const XgRectF& parentClip,
+                               const XgRectF& parentDeviceClip, const XgRectF& panelBounds,
+                               XgRectF* outClip, XgRectF* outDeviceClip) {
+    bool wantClip = false;
+    if (XgPanel_AskClipChildren(panel, &wantClip) != XG_OK || !wantClip) {
+        return kPanelClipOff;  /* 未开启裁剪 ⇒ 行为与既有逐条一致 */
+    }
+    XgRectF content;
+    if (XgPanel_AskContentRect(panel, &content) != XG_OK) {
+        return kPanelClipOff;
+    }
+    /* 几何空间：内容区（面板局部坐标）换算到面板父坐标系（与父裁剪同空间）。 */
+    XgRectF contentTree;
+    contentTree.origin.x = panelBounds.origin.x + content.origin.x;
+    contentTree.origin.y = panelBounds.origin.y + content.origin.y;
+    contentTree.size = content.size;
+    XgRectF narrowed;
+    (void)XgRectF_Intersect(&parentClip, &contentTree, &narrowed);
+    if (XgRectF_IsEmpty(&narrowed)) {
+        return kPanelClipEmpty;
+    }
+    /* 设备空间：面板的**局部**内容矩形 ∩ 父设备裁剪。 */
+    XgRectF deviceNarrowed;
+    (void)XgRectF_Intersect(&parentDeviceClip, &content, &deviceNarrowed);
+    if (XgRectF_IsEmpty(&deviceNarrowed)) {
+        return kPanelClipEmpty;
+    }
+    *outClip = narrowed;
+    *outDeviceClip = deviceNarrowed;
+    return kPanelClipOn;
+}
+
+/**
+ * @brief 在命令流里开启矩形裁剪（设备空间矩形）。
+ *
+ * ⚠ **落点说明**：命令流既有的矩形裁剪通道是"层包围盒"——CPU 光栅把层包围盒
+ * 当裁剪用（`CPURaster.cpp` 的 `layerClipEntry`）。命令流的 `clipId` 通道
+ * **没有裁剪表**（07 篇 §14.1 ② 已裁定要改公共面）⇒ 暂走层通道；公共面补上
+ * `XgClipEntry` 载荷后，**只需换掉本函数与其配对项**。
+ */
+XgStatus beginClip(XgPaintSink* sink, const XgRectF& deviceClip, float scale) {
+    if (sink == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    const XgRectI rect = toDeviceRect(deviceClip, scale);
+    const XgDamageRect bounds = XgDamage_Make(rect.origin.x, rect.origin.y,
+                                               rect.size.width, rect.size.height);
+    return XgPaintSink_BeginLayer(sink, &bounds);
+}
+
+/// 关闭矩形裁剪（与 beginClip 严格配对）。
+XgStatus endClip(XgPaintSink* sink) {
+    if (sink == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    return XgPaintSink_EndLayer(sink);
+}
+
 XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
     if (ctx == nullptr) {
         return XG_BAD_PARAM;
@@ -908,12 +1036,27 @@ XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
     XgRectF rootClip = node->bounds;
     XgRectF_Intersect(&entry, &rootClip, &rootClip);
 
+    /* 设备空间入口裁剪：控件的绘制命令发在自己的局部原点 ⇒ 根控件的内容区
+     * 就是 (0, 0, 宽, 高)；入口裁剪（视口）与它求交。 */
+    XgRectF rootDeviceClip = XgRectF_Make(0.0f, 0.0f, node->bounds.size.width,
+                                           node->bounds.size.height);
+    if (ctx->clip != nullptr) {
+        (void)XgRectF_Intersect(ctx->clip, &rootDeviceClip, &rootDeviceClip);
+    }
+
+    XgPaintSink* sink = static_cast<XgPaintSink*>(ctx->cmdSink);
     gPaintStack.clear();
-    gPaintStack.push_back(PaintFrame{node, rootClip});
+    gPaintStack.push_back(PaintFrame{node, rootClip, rootDeviceClip, false});
     gDispatchDepth.fetch_add(1, std::memory_order_relaxed);
     while (!gPaintStack.empty()) {
         const PaintFrame frame = gPaintStack.back();
         gPaintStack.pop_back();
+        if (frame.endClip) {
+            /* 裁剪结束标记：与 beginClip 严格配对（先压栈 ⇒ 后出栈 ⇒ 裁剪在
+             * **所有子项画完之后**才闭合）。 */
+            (void)endClip(sink);
+            continue;
+        }
         XgWNode* current = frame.node;
         if (current->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
             continue;  /* 已摘除 ⇒ 不可见 */
@@ -949,10 +1092,43 @@ XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
             }
         }
 
+        /* ── 子项裁剪 ────────────────────────────────────────────────────────
+         * 面板开启裁剪时：子项裁剪 = 父裁剪 ∩ 面板内容区（**只影响绘制**，
+         * 节点的分配矩形一个字节都不改）。未开启时：子项裁剪 = 父裁剪（与
+         * 既有行为逐条一致）。 */
+        XgRectF childClip = clip;
+        XgRectF childDeviceClip = frame.deviceClip;
+        bool clipped = false;
+        if (current->kind == XG_WIDGET_KIND_PANEL) {
+            XgRectF panelClip;
+            XgRectF panelDeviceClip;
+            const PanelClipKind kind =
+                resolvePanelClip(current->handle, clip, frame.deviceClip, current->bounds,
+                                 &panelClip, &panelDeviceClip);
+            if (kind == kPanelClipEmpty) {
+                /* 交集为空 ⇒ 整棵子树跳过（录制期剪枝，07 篇 §2.3）。 */
+                continue;
+            }
+            if (kind == kPanelClipOn) {
+                childClip = panelClip;
+                childDeviceClip = panelDeviceClip;
+                clipped = true;
+            }
+        }
+
+        if (clipped) {
+            /* 把裁剪矩形落到命令流 ⇒ 越界子项的**像素**被裁掉。 */
+            if (beginClip(sink, childDeviceClip, ctx->scale) == XG_OK) {
+                /* 结束标记**先**压栈 ⇒ **后**出栈 ⇒ 裁剪覆盖整棵子子树。 */
+                gPaintStack.push_back(PaintFrame{nullptr, XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f),
+                                                 XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f), true});
+            }
+        }
+
         /* 逆序压栈 ⇒ 出栈顺序即子链顺序（绘制顺序 = 插入顺序） */
         for (XgWNode* child = current->lastChild; child != nullptr;
              child = child->prevSibling) {
-            gPaintStack.push_back(PaintFrame{child, clip});
+            gPaintStack.push_back(PaintFrame{child, childClip, childDeviceClip, false});
         }
     }
     gDispatchDepth.fetch_sub(1, std::memory_order_relaxed);
