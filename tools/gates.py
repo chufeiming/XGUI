@@ -39,6 +39,7 @@ GATES = [
     ("G-真实实现", "implcheck.py", "真实实现 vs 骨架桩：每层真实实现覆盖率 + 仍是桩的导出清单"),
     ("G-文档", "doc/indexcheck.py", "设计篇索引一致 + 章节号连续"),
     ("G-分区", "partcheck.py", "句柄分区号唯一性（代码 ↔ 11 篇 §6.4 权威分配表双向对账）"),
+    ("G-覆盖", "coverage.py", "覆盖矩阵统计与 14 篇 §11 统计段一致（数字由工具生成，不得手工填写）"),
 ]
 
 
@@ -56,6 +57,8 @@ def main() -> int:
         elif script == "benchgate.py":
             args.append("--check")
         elif script == "golden.py":
+            args.append("--check")
+        elif script == "coverage.py":
             args.append("--check")
         print(f"\n>>> [{code}] {script} — {desc}")
         try:

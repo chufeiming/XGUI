@@ -427,6 +427,13 @@ if(Python3_FOUND)
                          # （"门禁在跑"与"门禁每次提交都被跑"是两件事；E4 收口复核时发现
                          # 该缺口复发 ⇒ 补齐）。
                          ifacecheck.py exportcount.py)
+    # G-覆盖：**必须进 ctest 列表**——14 篇是覆盖进度的**唯一事实源**，它的统计
+    # 数字若与表内状态列漂移，排兵/里程碑/对外汇报都建在错事实上。
+    # ⚠ coverage.py 的**默认行为就是判红**（同 lint/ghostapi/abi 的约定）⇒ 通用
+    #   循环不传参数也成立。若将来把默认改成"只打印"，此处必须改成显式
+    #   add_test(... --check)（同 golden.py / abi.py 的处理），否则"进了 ctest
+    #   列表"却什么也没查 = 假绿。
+    list(APPEND XGUI_GATE_SCRIPTS coverage.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"

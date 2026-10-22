@@ -495,8 +495,31 @@ if os.name == "nt":
     QUIET_CASES = []
 
 
+def mut_coverage_stats(root: str) -> str:
+    """G-覆盖：手工改 14 篇 §11 的统计数字 ⇒ 门禁必须判红。
+
+    这条负例打的是本门禁**唯一**的失效模式：14 篇是覆盖进度的唯一事实源，
+    它的统计段若被手工改动（改完不重跑 `tools/coverage.py --write`），
+    事实源就与表内状态列漂移 ⇒ 排兵/里程碑/汇报都建在错事实上。
+    改一个数字即可复现；**不篡改数字就永远抓不到这类漂移**。
+    """
+    p = os.path.join(root, "txt", "XGUI", "14_功能覆盖矩阵.md")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"\| 能力项总数 \| (\d+) \|", text)
+    if not m:
+        return ""
+    old = m.group(1)
+    new = str(int(old) + 1)
+    text = text.replace("| 能力项总数 | %s |" % old, "| 能力项总数 | %s |" % new, 1)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+    return "把 14 篇 §11 的「能力项总数」从 %s 手工改成 %s" % (old, new)
+
+
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词[, 装置]) ─────────
 CASES = [
+    ("G-覆盖/手工改统计数字", "coverage.py", (), mut_coverage_stats, "不一致"),
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
     ("G-幽灵/XgI前缀盲区", "ghostapi.py", (), mut_ghostapi_xgi, "XgIconProbe_Ask"),
     ("G3-lint", "lint.py", (), mut_lint, "L003"),
