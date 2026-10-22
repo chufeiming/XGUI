@@ -1,0 +1,616 @@
+/*==============================================================================
+ *  XGUI — 工业级自研 GUI 内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   FuzzEvent.cpp
+ *  模块:   tests（模糊测试） / targets（事件序列靶子）
+ *  职责:   事件序列的模糊靶子：种子·变异·不变量判定·合成对照
+ *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **种子格式**（`Seeds/event/ 下的 .txt`）：
+ *        首行：`<事件数>`
+ *        其后每行：`<类型下标> <阶段> <xQ> <yQ> <按键码> <标志>`
+ *      类型下标是本文件内的一张**固定表**（不用裸枚举值 ⇒ 种子文本稳定、
+ *      变异不会跑出表的范围）。
+ *
+ *      **不变量（可观测）**：
+ *        E1 状态码必须在公共面登记过；
+ *        E2 **队列长度不得超过限额**：每投一条就查一次 `AskCount()`；
+ *        E3 队列满 ⇒ `XgEventQueue_Post` 必须返回 `XG_INPUT_QUEUE_OVERFLOW`
+ *           且**队列长度不得增长**（"未入队"是契约的一部分）；
+ *        E4 合并统计里的 `rejectedCount` 增量必须**等于**本轮被拒次数；
+ *        E5 合并统计里的 `queuePeak` 不得超过限额；
+ *        E6 `XgEventQueue_Take` 必须**取净**：取出的条数 = 取之前的队列长度，
+ *           取完之后队列长度必须为 0；
+ *        E7 成功投递数必须等于合并统计里 `postedCount` 的增量；
+ *        E8 同步派发必须返回已知状态码（**状态机不卡死**：派发要么完成、
+ *           要么明确拒绝，不许无声无息）。
+ *
+ *      **状态清理**：事件队列是**进程级**状态 ⇒ 每个用例**自己收尾**
+ *      （取净队列 + 恢复限额）⇒ 用例之间互不污染 ⇒ 结果可复现。
+ *------------------------------------------------------------------------------
+ *  依赖:   Targets/FuzzTarget.h、xgui（公共头）
+ *  导出:   EventTarget()
+ *  不变量: 见上（E1–E8）
+ *  线程:   单线程
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-22  rev1  初版
+ *============================================================================*/
+#include "Targets/FuzzTarget.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "XGUI/Input/Dispatcher.h"
+#include "XGUI/Input/Event.h"
+
+namespace fuzz {
+namespace {
+
+/// 事件类型表（种子里的下标 ⇒ 真实事件类型）。
+const XgEventType kEventTypes[] = {
+    XG_EVENT_POINTER_MOVE,  XG_EVENT_POINTER_DOWN,  XG_EVENT_POINTER_UP,
+    XG_EVENT_KEY_DOWN,      XG_EVENT_KEY_UP,      XG_EVENT_TEXT_INPUT,
+    XG_EVENT_SCROLL,        XG_EVENT_WINDOW_RESIZED, XG_EVENT_TOUCH_BEGIN,
+};
+constexpr int32_t kEventTypeCount = static_cast<int32_t>(sizeof(kEventTypes) / sizeof(kEventTypes[0]));
+
+/// 事件靶子用的队列限额（比默认小 ⇒ 洪水路径必被走到）。
+constexpr int64_t kQueueLimit = 32;
+
+/// 单个用例允许的最大事件数。
+constexpr int32_t kMaxEvents = 512;
+
+/// 事件靶子的观测（引擎读回的事实）。
+struct EventObservation {
+    XgStatus postStatus = XG_OK;      ///< 最后一次投递的状态码
+    XgStatus dispatchStatus = XG_OK;  ///< 最后一次同步派发的状态码
+    int64_t  posted = 0;              ///< 成功投递条数
+    int64_t  rejected = 0;            ///< 被拒条数
+    int64_t  queuePeak = 0;           ///< 队列长度峰值
+    int64_t  queueCount = 0;          ///< 当前队列长度
+    int64_t  limit = 0;               ///< 本轮限额
+    int64_t  taken = 0;               ///< 取出的条数
+    int64_t  countBeforeTake = 0;     ///< 取之前的队列长度
+    int64_t  statsPostedDelta = 0;    ///< 合并统计 postedCount 的增量
+    int64_t  statsRejectedDelta = 0;  ///< 合并统计 rejectedCount 的增量
+    bool     overLimit = false;       ///< 是否出现过"队列长度 > 限额"
+    bool     grewOnReject = false;    ///< 被拒时队列长度是否增长了（不允许）
+    bool     unknownStatus = false;   ///< 是否出现过白名单外的状态码
+};
+
+/// 填违规记录。
+void report(Violation* v, const char* code, const char* note, int64_t detail) {
+    if (v == nullptr) {
+        return;
+    }
+    v->hit = true;
+    (void)std::snprintf(v->code, sizeof(v->code), "%s", code);
+    (void)std::snprintf(v->note, sizeof(v->note), "%s", note);
+    v->detail = detail;
+}
+
+/// 判定：事件序列的不变量（**纯函数** ⇒ 可被伪造观测证伪）。
+bool eventCheck(const EventObservation& o, Violation* v) {
+    if (o.unknownStatus) {
+        report(v, "EVENT_UNKNOWN_STATUS", "投递或派发返回了未登记的状态码",
+               static_cast<int64_t>(o.postStatus));
+        return false;
+    }
+    if (!IsKnownStatus(o.postStatus)) {
+        report(v, "EVENT_UNKNOWN_POST_STATUS", "投递返回了未登记的状态码",
+               static_cast<int64_t>(o.postStatus));
+        return false;
+    }
+    if (!IsKnownStatus(o.dispatchStatus)) {
+        report(v, "EVENT_UNKNOWN_DISPATCH_STATUS", "派发返回了未登记的状态码",
+               static_cast<int64_t>(o.dispatchStatus));
+        return false;
+    }
+    if (o.overLimit) {
+        report(v, "EVENT_QUEUE_OVER_LIMIT", "队列长度超过了限额（限额未生效）", o.queuePeak);
+        return false;
+    }
+    if (o.queuePeak > o.limit) {
+        report(v, "EVENT_PEAK_OVER_LIMIT", "队列峰值超过了限额", o.queuePeak);
+        return false;
+    }
+    if (o.grewOnReject) {
+        report(v, "EVENT_QUEUE_GREW_ON_REJECT", "投递被拒却仍入了队（未入队契约被破）",
+               o.queueCount);
+        return false;
+    }
+    if (o.statsRejectedDelta != o.rejected) {
+        report(v, "EVENT_REJECT_STATS_MISMATCH", "合并统计的被拒计数与实际不符",
+               o.statsRejectedDelta * 1000000ll + o.rejected);
+        return false;
+    }
+    if (o.statsPostedDelta != o.posted) {
+        report(v, "EVENT_POST_STATS_MISMATCH", "合并统计的投递计数与实际不符",
+               o.statsPostedDelta * 1000000ll + o.posted);
+        return false;
+    }
+    if (o.taken != o.countBeforeTake) {
+        report(v, "EVENT_TAKE_COUNT_MISMATCH", "取出的条数与取之前的队列长度不符",
+               o.taken * 1000000ll + o.countBeforeTake);
+        return false;
+    }
+    if (o.queueCount != 0) {
+        report(v, "EVENT_QUEUE_NOT_DRAINED", "取完之后队列仍非空", o.queueCount);
+        return false;
+    }
+    return true;
+}
+
+/// 一个事件的描述（从种子文本解析出来）。
+struct EventSpec {
+    int32_t typeIndex = 0;
+    int32_t phase = 0;
+    int32_t xQ = 0;
+    int32_t yQ = 0;
+    int32_t key = 0;
+    int32_t flags = 0;
+};
+
+/// 解析一个十进制整数（失败返回 false）。
+bool parseInt(const char* text, size_t len, int32_t* out) {
+    if (text == nullptr || out == nullptr || len == 0u) {
+        return false;
+    }
+    int64_t value = 0;
+    size_t i = 0u;
+    bool negative = false;
+    if (text[0] == '-') {
+        negative = true;
+        i = 1u;
+        if (len == 1u) {
+            return false;
+        }
+    }
+    for (; i < len; ++i) {
+        const char c = text[i];
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        value = value * 10 + static_cast<int64_t>(c - '0');
+        if (value > 1000000000ll) {
+            return false;
+        }
+    }
+    *out = static_cast<int32_t>(negative ? -value : value);
+    return true;
+}
+
+/// 把一行拆成整数字段（**容错**：字段不足补 0、字段非法取 0）。
+///
+/// @param[in]  line  行文本。
+/// @param[out] field 字段数组（长度必须 >= wanted）。
+/// @param[in]  wanted 需要的字段数。
+/// @return true 表示至少读到 wanted 个字段。
+bool splitFields(const std::string& line, int32_t* field, size_t wanted) {
+    size_t got = 0u;
+    size_t pos = 0u;
+    while (got < wanted) {
+        const size_t sp = line.find(' ', pos);
+        const size_t len = (sp == std::string::npos) ? (line.size() - pos) : (sp - pos);
+        int32_t value = 0;
+        if (!parseInt(line.c_str() + pos, len, &value)) {
+            value = 0;  /* 容错：非法字段取 0 */
+        }
+        field[got] = value;
+        ++got;
+        if (sp == std::string::npos) {
+            break;
+        }
+        pos = sp + 1u;
+    }
+    return got == wanted;
+}
+
+/// 把载荷（文本）解析成事件序列。首行非法 ⇒ 失败（⇒ 计入 decodeRejected）；
+/// 事件行**容错**（字段非法取 0、缺行就少几条）⇒ 变异后的样本仍能进队列。
+bool parseEvents(const uint8_t* payload, size_t size, std::vector<EventSpec>* out) {
+    if (payload == nullptr || out == nullptr) {
+        return false;
+    }
+    out->clear();
+    std::vector<std::string> lines;
+    std::string current;
+    bool inComment = false;
+    for (size_t i = 0u; i < size; ++i) {
+        const char c = static_cast<char>(payload[i]);
+        if (inComment) {
+            if (c == '\n') {
+                inComment = false;
+                lines.push_back(current);
+                current.clear();
+            }
+            continue;
+        }
+        if (c == '\n') {
+            lines.push_back(current);
+            current.clear();
+            continue;
+        }
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '#') {
+            inComment = true;
+            continue;
+        }
+        current.push_back(c);
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    size_t head = 0u;
+    while (head < lines.size() && lines[head].empty()) {
+        ++head;
+    }
+    if (head >= lines.size()) {
+        return false;
+    }
+    int32_t count = 0;
+    if (!parseInt(lines[head].c_str(), lines[head].size(), &count)) {
+        return false;
+    }
+    if (count < 0 || count > kMaxEvents) {
+        /* 容错：把越界的事件数**夹到合法区间**。 */
+        if (count < 0) {
+            count = 0;
+        }
+        if (count > kMaxEvents) {
+            count = kMaxEvents;
+        }
+    }
+    ++head;
+    for (int32_t e = 0; e < count; ++e) {
+        if (head >= lines.size()) {
+            break;  /* 容错：缺行就少几条 */
+        }
+        int32_t field[6] = {0};
+        (void)splitFields(lines[head], field, 6u);
+        EventSpec spec;
+        spec.typeIndex = field[0];
+        spec.phase = field[1];
+        spec.xQ = field[2];
+        spec.yQ = field[3];
+        spec.key = field[4];
+        spec.flags = field[5];
+        out->push_back(spec);
+        ++head;
+    }
+    return true;
+}
+
+/// 种子解码：事件载荷就是文件字节本身（文本流）。
+bool eventDecodeSeed(const uint8_t* fileBytes, size_t fileSize, std::vector<uint8_t>* payload) {
+    if (fileBytes == nullptr || payload == nullptr) {
+        return false;
+    }
+    payload->assign(fileBytes, fileBytes + fileSize);
+    return true;
+}
+
+/// 执行一个事件样本。
+void eventRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st, Violation* v,
+              uint64_t* fingerprint) {
+    std::vector<EventSpec> specs;
+    if (!parseEvents(payload, size, &specs)) {
+        st->decodeRejected += 1;
+        st->cases += 1;
+        if (fingerprint != nullptr) {
+            *fingerprint = 0u;
+        }
+        return;
+    }
+
+    /* 本轮用小限额 ⇒ 洪水路径必被走到；用例收尾时恢复默认。 */
+    (void)XgEventQueue_SetLimits(kQueueLimit, 0);
+    XgMergeStats before;
+    memset(&before, 0, sizeof(before));
+    (void)XgEventQueue_AskMergeStats(&before);
+
+    EventObservation obs;
+    obs.limit = kQueueLimit;
+    obs.postStatus = XG_OK;
+    obs.dispatchStatus = XG_OK;
+
+    const XgHandle target = ctx->eventTarget;
+    uint64_t payloadHash = 0u;
+    for (size_t i = 0u; i < specs.size(); ++i) {
+        const EventSpec& spec = specs[i];
+        /* 类型下标**夹紧**到表内范围（容错：变异的样本也要能进队列）。 */
+        int32_t typeIndex = spec.typeIndex;
+        if (typeIndex < 0) {
+            typeIndex = 0;
+        }
+        if (typeIndex >= kEventTypeCount) {
+            typeIndex = kEventTypeCount - 1;
+        }
+        XgEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        const XgEventType type = kEventTypes[static_cast<size_t>(typeIndex)];
+        (void)XgEvent_Init(&ev, type, target);
+        const float x = static_cast<float>(spec.xQ) / 1000.0f;
+        const float y = static_cast<float>(spec.yQ) / 1000.0f;
+        ev.u.pointer.screenX = x;
+        ev.u.pointer.screenY = y;
+        ev.u.pointer.positionX = x;
+        ev.u.pointer.positionY = y;
+        ev.u.pointer.phase = static_cast<uint8_t>(spec.phase);
+        ev.u.pointer.deviceId = 1u;
+        ev.u.key.key = static_cast<uint32_t>(spec.key);
+        ev.u.key.phase = static_cast<uint8_t>(spec.phase);
+        ev.u.key.deviceId = 1u;
+        ev.u.scroll.deltaX = spec.xQ;
+        ev.u.scroll.deltaY = spec.yQ;
+        ev.u.window.x = spec.xQ;
+        ev.u.window.y = spec.yQ;
+        ev.u.window.width = 100;
+        ev.u.window.height = 50;
+        ev.u.touch.count = 1u;
+        ev.u.touch.points[0].id = 1u;
+        ev.u.touch.points[0].positionX = x;
+        ev.u.touch.points[0].positionY = y;
+        ev.u.touch.points[0].phase = static_cast<uint8_t>(spec.phase);
+
+        /* 载荷指纹：事件内容变了也算语义变化（计数不变时靠它区分）。 */
+        payloadHash = Hash64(&spec, sizeof(spec), payloadHash);
+
+        /* 一半用"禁止合并"、一半用默认合并策略 ⇒ 两条路径都被走到。 */
+        const XgPostFlags flags = ((i % 2u) == 0u) ? XG_POST_NO_MERGE : XG_POST_DEFAULT;
+        const int64_t countBefore = XgEventQueue_AskCount();
+        const XgStatus postStatus = XgEventQueue_Post(target, &ev, flags);
+        obs.postStatus = postStatus;
+        if (!IsKnownStatus(postStatus)) {
+            obs.unknownStatus = true;
+        }
+        const int64_t countAfter = XgEventQueue_AskCount();
+        if (countAfter > obs.limit) {
+            obs.overLimit = true;
+        }
+        if (postStatus == XG_OK) {
+            obs.posted += 1;
+        } else if (postStatus == XG_INPUT_QUEUE_OVERFLOW) {
+            obs.rejected += 1;
+            if (countAfter > countBefore) {
+                obs.grewOnReject = true;
+            }
+        }
+        /* 同步派发（状态机路径）：**用另一个事件对象**（投递后所有权已转移给
+         * 队列，契约上调用方不得再访问原事件）。 */
+        XgEvent dispatchEvent;
+        memset(&dispatchEvent, 0, sizeof(dispatchEvent));
+        (void)XgEvent_Init(&dispatchEvent, type, target);
+        dispatchEvent.u.pointer.positionX = x;
+        dispatchEvent.u.pointer.positionY = y;
+        dispatchEvent.u.pointer.phase = static_cast<uint8_t>(spec.phase);
+        dispatchEvent.u.key.key = static_cast<uint32_t>(spec.key);
+        dispatchEvent.u.key.phase = static_cast<uint8_t>(spec.phase);
+        obs.dispatchStatus = XgEventQueue_Dispatch(target, &dispatchEvent);
+        if (!IsKnownStatus(obs.dispatchStatus)) {
+            obs.unknownStatus = true;
+        }
+    }
+
+    XgMergeStats after;
+    memset(&after, 0, sizeof(after));
+    (void)XgEventQueue_AskMergeStats(&after);
+    obs.statsPostedDelta = after.postedCount - before.postedCount;
+    obs.statsRejectedDelta = after.rejectedCount - before.rejectedCount;
+    obs.queuePeak = after.queuePeak;
+
+    /* 取净队列（两段式：先问长度，再取）。 */
+    int32_t countBeforeTake = 0;
+    (void)XgEventQueue_Take(nullptr, 0, &countBeforeTake);
+    obs.countBeforeTake = countBeforeTake;
+    std::vector<XgEvent> buffer(static_cast<size_t>(countBeforeTake > 0 ? countBeforeTake : 0));
+    int32_t taken = 0;
+    if (countBeforeTake > 0) {
+        (void)XgEventQueue_Take(buffer.data(), countBeforeTake, &taken);
+    }
+    obs.taken = taken;
+    obs.queueCount = XgEventQueue_AskCount();
+    (void)XgEventQueue_SetLimits(0, 0);  /* 恢复默认限额 */
+
+    uint64_t fp = Hash64(&obs.postStatus, sizeof(obs.postStatus), 0x4556544Eull);
+    fp = Hash64(&obs.dispatchStatus, sizeof(obs.dispatchStatus), fp);
+    fp = Hash64(&obs.posted, sizeof(obs.posted), fp);
+    fp = Hash64(&obs.rejected, sizeof(obs.rejected), fp);
+    fp = Hash64(&obs.taken, sizeof(obs.taken), fp);
+    fp = Hash64(&obs.queueCount, sizeof(obs.queueCount), fp);
+    fp = Hash64(&payloadHash, sizeof(payloadHash), fp);
+    if (fingerprint != nullptr) {
+        *fingerprint = fp;
+    }
+
+    st->cases += 1;
+    if (obs.rejected == 0) {
+        st->engineOk += 1;
+    } else {
+        st->engineFail += 1;
+    }
+    if (!IsKnownStatus(obs.postStatus) || !IsKnownStatus(obs.dispatchStatus)) {
+        st->unexpectedStatus += 1;
+    }
+    if (!eventCheck(obs, v)) {
+        st->violations += 1;
+        if (v != nullptr) {
+            char hex[64];
+            FormatHex(payload, size, 16u, hex, sizeof(hex));
+            char extra[128];
+            (void)std::snprintf(extra, sizeof(extra), " 载荷=%s", hex);
+            const size_t used = std::strlen(v->note);
+            if (used + std::strlen(extra) + 1u < sizeof(v->note)) {
+                (void)std::snprintf(v->note + used, sizeof(v->note) - used, "%s", extra);
+            }
+        }
+    }
+}
+
+/// 负例（合成对照）：伪造违规观测证明判定函数**会红**。
+bool eventNegativeControl(Violation* v) {
+    /* 负例 A：队列长度超限额。 */
+    EventObservation badOver;
+    badOver.limit = 32;
+    badOver.queuePeak = 64;
+    badOver.overLimit = true;
+    Violation hitOver;
+    eventCheck(badOver, &hitOver);
+    if (!hitOver.hit) {
+        return false;
+    }
+    /* 负例 B：被拒却仍入了队。 */
+    EventObservation badGrow;
+    badGrow.limit = 32;
+    badGrow.rejected = 1;
+    badGrow.grewOnReject = true;
+    Violation hitGrow;
+    eventCheck(badGrow, &hitGrow);
+    if (!hitGrow.hit) {
+        return false;
+    }
+    /* 负例 C：统计与实际不符。 */
+    EventObservation badStats;
+    badStats.limit = 32;
+    badStats.rejected = 3;
+    badStats.statsRejectedDelta = 1;
+    Violation hitStats;
+    eventCheck(badStats, &hitStats);
+    if (!hitStats.hit) {
+        return false;
+    }
+    /* 负例 D：取净后队列仍非空。 */
+    EventObservation badDrain;
+    badDrain.limit = 32;
+    badDrain.queueCount = 5;
+    Violation hitDrain;
+    eventCheck(badDrain, &hitDrain);
+    if (!hitDrain.hit) {
+        return false;
+    }
+    /* 正例：合法观测 ⇒ 判定不得报红。 */
+    EventObservation good;
+    good.limit = 32;
+    good.posted = 10;
+    good.rejected = 2;
+    good.statsPostedDelta = 10;
+    good.statsRejectedDelta = 2;
+    good.countBeforeTake = 4;
+    good.taken = 4;
+    good.queueCount = 0;
+    Violation hitGood;
+    eventCheck(good, &hitGood);
+    if (hitGood.hit) {
+        return false;
+    }
+    if (v != nullptr) {
+        *v = hitOver;
+    }
+    return true;
+}
+
+/// 引擎级正负例：**真实引擎**上的"必须被拒 / 必须被接受"同形对。
+bool eventSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
+    /* ① 把限额压到 4，连投 8 条 ⇒ 前 4 条入队、后 4 条必须被拒且队列不增长。 */
+    (void)XgEventQueue_SetLimits(4, 0);
+    int32_t taken = 0;
+    (void)XgEventQueue_Take(nullptr, 0, &taken);
+    while (taken > 0) {
+        std::vector<XgEvent> buffer(static_cast<size_t>(taken));
+        (void)XgEventQueue_Take(buffer.data(), taken, &taken);
+    }
+    XgMergeStats before;
+    memset(&before, 0, sizeof(before));
+    (void)XgEventQueue_AskMergeStats(&before);
+
+    int64_t accepted = 0;
+    int64_t rejected = 0;
+    int64_t maxCount = 0;
+    for (int32_t i = 0; i < 8; ++i) {
+        XgEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        (void)XgEvent_Init(&ev, XG_EVENT_POINTER_MOVE, ctx->eventTarget);
+        ev.u.pointer.positionX = static_cast<float>(i);
+        const XgStatus status = XgEventQueue_Post(ctx->eventTarget, &ev, XG_POST_NO_MERGE);
+        if (status == XG_OK) {
+            accepted += 1;
+        } else if (status == XG_INPUT_QUEUE_OVERFLOW) {
+            rejected += 1;
+        }
+        const int64_t count = XgEventQueue_AskCount();
+        if (count > maxCount) {
+            maxCount = count;
+        }
+    }
+    XgMergeStats after;
+    memset(&after, 0, sizeof(after));
+    (void)XgEventQueue_AskMergeStats(&after);
+    const int64_t rejectedDelta = after.rejectedCount - before.rejectedCount;
+    const bool overflowOk = (accepted == 4) && (rejected == 4) && (maxCount == 4) &&
+                             (rejectedDelta == 4);
+    int32_t drained = 0;
+    (void)XgEventQueue_Take(nullptr, 0, &drained);
+    std::vector<XgEvent> buffer(static_cast<size_t>(drained > 0 ? drained : 0));
+    int32_t takenCount = 0;
+    if (drained > 0) {
+        (void)XgEventQueue_Take(buffer.data(), drained, &takenCount);
+    }
+    const bool drainOk = (takenCount == drained) && (XgEventQueue_AskCount() == 0);
+    (void)XgEventQueue_SetLimits(0, 0);
+    if (!overflowOk || !drainOk) {
+        (void)std::snprintf(report, reportCap,
+                            "overflowExpect accepted=%lld rejected=%lld max=%lld rejDelta=%lld "
+                            "drained=%d",
+                            (long long)accepted, (long long)rejected, (long long)maxCount,
+                            (long long)rejectedDelta, static_cast<int>(takenCount));
+        return false;
+    }
+    (void)std::snprintf(report, reportCap,
+                        "overflow=Rejected accepted=4 rejected=4 peak=4 take=Drained");
+    return true;
+}
+
+/// 靶子描述。
+const TargetApi kEventApi = {
+    "event",                 /* name */
+    "event",                 /* seedDir */
+    ".txt",                  /* seedSuffix */
+    &eventDecodeSeed,        /* decodeSeed */
+    &eventRun,               /* run */
+    nullptr,                 /* mutate（用通用变异） */
+    &eventNegativeControl,   /* negativeControl */
+    &eventSelfCheck,         /* selfCheck */
+};
+
+}  // namespace
+
+const TargetApi* EventTarget() {
+    return &kEventApi;
+}
+
+#if defined(XGUI_FUZZ_LIBFUZZER)
+/* libFuzzer 入口（clang + -fsanitize=fuzzer 构建时生效）。
+ * ⚠ 本机构无 clang ⇒ 该路径**只交付代码**，未经实跑验证。 */
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
+    FuzzContext& ctx = LibFuzzerContext();
+    CaseStats stats;
+    Violation violation;
+    uint64_t fingerprint = 0u;
+    eventRun(&ctx, data, size, &stats, &violation, &fingerprint);
+    if (violation.hit) {
+        std::fprintf(stderr, "[XGUI-FUZZ] violation code=%s note=%s\n", violation.code,
+                     violation.note);
+        std::abort();
+    }
+    return 0;
+}
+#endif
+
+}  // namespace fuzz
