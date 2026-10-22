@@ -21,6 +21,13 @@
  *
  *      **为什么这些值得单独断言**：它们是"看起来对但实际会静默出错"的那些。
  *      快照比对能发现"你改了 X"，发现不了"你让 X 和 Y 撞了号"。
+ *
+ *      **本文件是 L2 契约组的唯一成员**：本文件的用例用 `XG_CONTRACT_TEST`
+ *      登记 ⇒ 进 `xgui_contract_tests` 二进制（ctest 条目 `xgui_contracts`）；
+ *      其余 Unit 用例用 `XG_TEST` 登记 ⇒ 进 `xgui_unit_tests` 二进制。
+ *      ⇒ **新增契约断言仍然写在本文件**（04/09/18 篇"在 TestHeaders.cpp 加值
+ *        断言"的指引不变），但**必须用 `XG_CONTRACT_TEST`**：用错宏会被框架
+ *        判红（"分组误置"），不会静默漏跑。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（伞头）、core/status、core/handle、core/mem
  *  导出:   无（测试用例注册）
@@ -29,6 +36,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W0-O120：公共头 ABI 契约断言）
+ *      2026-10-22  rev2  归入 **L2 契约分组**（XG_CONTRACT_TEST）——本文件进
+ *                       独立的契约测试二进制（ctest 条目 `xgui_contracts`），
+ *                       契约红了与行为红了在 CI 上分开显示；**断言一条未改**
  *============================================================================*/
 #include <stddef.h>
 
@@ -57,7 +67,7 @@ extern "C" {
 
 /* ── ① 句柄位布局：往返一致 ────────────────────────────────────────────── */
 
-XG_TEST(Headers, HandleBitLayoutRoundTrip) {
+XG_CONTRACT_TEST(Headers, HandleBitLayoutRoundTrip) {
     /* 三个字段各取边界值与典型值，验证"写进去能原样取出来" */
     struct Probe {
         uint32_t slot;
@@ -78,7 +88,7 @@ XG_TEST(Headers, HandleBitLayoutRoundTrip) {
     }
 }
 
-XG_TEST(Headers, HandleFieldsDoNotOverlap) {
+XG_CONTRACT_TEST(Headers, HandleFieldsDoNotOverlap) {
     /* 位段不得互相污染：改一个字段不能影响另一个 */
     const XgHandle a = XgHandle_Make(0x00000001u, 0x00u, 0x000000u);
     const XgHandle b = XgHandle_Make(0x00000000u, 0x01u, 0x000000u);
@@ -95,7 +105,7 @@ XG_TEST(Headers, HandleFieldsDoNotOverlap) {
 
 /* ── ② 错误码段内序号的唯一性与连续性 ──────────────────────────────────── */
 
-XG_TEST(Headers, ErrorCodeSegmentsAreDistinct) {
+XG_CONTRACT_TEST(Headers, ErrorCodeSegmentsAreDistinct) {
     /* 不同段的错误码**数值必须不同**——高 16 位是段号，低 16 位是段内序号，
      * 两者共同决定唯一性。若两段的码撞了，说明有人把段号写错。 */
     CHECK(XG_MAKE_STATUS(XG_SEG_CORE, 1) != XG_MAKE_STATUS(XG_SEG_PLATFORM, 1));
@@ -110,7 +120,7 @@ XG_TEST(Headers, ErrorCodeSegmentsAreDistinct) {
     CHECK(XG_MAKE_STATUS(XG_SEG_CORE, 1) != XG_MAKE_STATUS(XG_SEG_A11Y, 1));
 }
 
-XG_TEST(Headers, ErrorCodeSegmentOrdering) {
+XG_CONTRACT_TEST(Headers, ErrorCodeSegmentOrdering) {
     /* 段号必须单调递增且各段不重叠（段号一旦发布即烧掉，不得重排） */
     CHECK(XG_SEG_CORE < XG_SEG_PLATFORM);
     CHECK(XG_SEG_PLATFORM < XG_SEG_DRAW);
@@ -126,7 +136,7 @@ XG_TEST(Headers, ErrorCodeSegmentOrdering) {
     CHECK(XG_SEG_A11Y < XG_SEG_EXT);
 }
 
-XG_TEST(Headers, ErrorCodeNumbersUniquePerSegment) {
+XG_CONTRACT_TEST(Headers, ErrorCodeNumbersUniquePerSegment) {
     /* 同一段内，**不同语义**的错误码不得共用同一个段内序号。
      * 快照只能发现"你改了值"，发现不了"两个码撞号"。 */
     struct Pair { XgStatus a; XgStatus b; };
@@ -147,7 +157,7 @@ XG_TEST(Headers, ErrorCodeNumbersUniquePerSegment) {
     }
 }
 
-XG_TEST(Headers, StatusZeroIsOnlySuccess) {
+XG_CONTRACT_TEST(Headers, StatusZeroIsOnlySuccess) {
     /* 0 恒为成功，且没有别的码等于 0 */
     CHECK_EQ(XG_OK, 0);
     CHECK(XG_SUCCEEDED(XG_OK));
@@ -165,7 +175,7 @@ XG_TEST(Headers, StatusZeroIsOnlySuccess) {
 
 /* ── ③ 结构体字段偏移（ABI 的实质） ──────────────────────────────────────── */
 
-XG_TEST(Headers, StructFieldOffsetsAreStable) {
+XG_CONTRACT_TEST(Headers, StructFieldOffsetsAreStable) {
     /* 错误码分段：结构体首字段偏移固定 */
     CHECK_EQ(offsetof(XgMemStats, allocCount), 0);
     /* 句柄：位布局常量与实际一致 */
@@ -174,7 +184,7 @@ XG_TEST(Headers, StructFieldOffsetsAreStable) {
     CHECK_EQ(offsetof(XgDiagRecord, level), 0);
 }
 
-XG_TEST(Headers, ErrorCodeSegmentEncoding) {
+XG_CONTRACT_TEST(Headers, ErrorCodeSegmentEncoding) {
     /* 高 16 位是段号、低 16 位是段内序号——这���编码必须稳定 */
     const XgStatus st = XG_MAKE_STATUS(XG_SEG_DRAW, 3);
     CHECK_EQ(XgStatus_Segment(st), static_cast<long long>(XG_SEG_DRAW));
@@ -185,7 +195,7 @@ XG_TEST(Headers, ErrorCodeSegmentEncoding) {
 
 /* ── ④ 选项结构体必须以 structSize 打头 ─────────────────────────────────── */
 
-XG_TEST(Headers, OptsStructsStartWithStructSize) {
+XG_CONTRACT_TEST(Headers, OptsStructsStartWithStructSize) {
     /* 缺 structSize 时，将来追加字段对按旧头编译的调用方是**静默越界读**。
      * 有该字段时，读取侧可据 structSize 立即以 XG_BAD_PARAM 拒收——
      * 让旧调用方**被大声拒绝**，而不是静默带病。 */
@@ -193,7 +203,7 @@ XG_TEST(Headers, OptsStructsStartWithStructSize) {
     CHECK_EQ(offsetof(XgLocaleDesc, structSize), 0);
 }
 
-XG_TEST(Headers, OptsStructSizeIsSelfConsistent) {
+XG_CONTRACT_TEST(Headers, OptsStructSizeIsSelfConsistent) {
     /* 调用方必须能用 sizeof 自校验 */
     XgAppConfig cfg{};
     cfg.structSize = static_cast<int32_t>(sizeof(XgAppConfig));
@@ -206,7 +216,7 @@ XG_TEST(Headers, OptsStructSizeIsSelfConsistent) {
 
 /* ── ⑤ 枚举必须有 0 值哨兵 ──────────────────────────────────────────────── */
 
-XG_TEST(Headers, EnumsHaveZeroSentinel) {
+XG_CONTRACT_TEST(Headers, EnumsHaveZeroSentinel) {
     /* 零值哨兵是"未初始化"与"合法值"的分界。缺了它，未初始化的枚举值
      * 会落进某个真实分支——这是最难查的一类缺陷。 */
     CHECK_EQ(XG_CLASS_INVALID, 0);

@@ -3,55 +3,105 @@
 #  规范见 txt/XGUI/16_测试规范.md
 # =============================================================================
 
-# ── 自研测试框架（断言 + 注册表 + 入口） ──────────────────────────────────
+# ── 自研测试框架（断言 + 注册表） ──────────────────────────────────────────
+#
+# ⚠ **入口（Framework/Main.cpp）刻意不在库里**：它带**编译期默认分组**
+#   （`-DXGUI_TEST_DEFAULT_GROUP=...`），而静态库的编译产物只有**一份**、不随
+#   消费目标而变 ⇒ 入口必须由**每个可执行目标自己编译**（见下面的
+#   xgui_add_test_executable）。
 add_library(xgui_testframework STATIC
-    Framework/Runner.cpp
-    Framework/Main.cpp)
+    Framework/Runner.cpp)
 target_link_libraries(xgui_testframework PUBLIC xgui_flags)
 target_include_directories(xgui_testframework PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# ── 单元测试 ─────────────────────────────────────────────────────────────
-file(GLOB_RECURSE xgui_unit_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Unit/*.cpp")
-if(xgui_unit_srcs)
-    add_executable(xgui_tests ${xgui_unit_srcs})
-    target_link_libraries(xgui_tests PRIVATE xgui_testframework)
-    # 白盒测试：允许测试直接引用 Internal 私有头（**仅测试目标**，
-    # 公共头与库目标永不可见）。
-    target_include_directories(xgui_tests PRIVATE "${XGUI_SRC_DIR}")
+# ── 测试可执行文件的公共配置 ──────────────────────────────────────────────
+# 白盒测试：允许测试直接引用 Internal 私有头（**仅测试目标**，
+# 公共头与库目标永不可见）。
+function(xgui_add_test_executable target)
+    add_executable(${target} ${ARGN} Framework/Main.cpp)
+    target_link_libraries(${target} PRIVATE xgui_testframework)
+    target_include_directories(${target} PRIVATE "${XGUI_SRC_DIR}")
     if(TARGET xgui_core)
-        target_link_libraries(xgui_tests PRIVATE xgui_core)
+        target_link_libraries(${target} PRIVATE xgui_core)
     endif()
     # ⚠ Component 是**可选库**（不进 xgui_core）⇒ 测试要**显式链它**，
     # 否则"库根本没被测"这件事没有任何检查会发现（测试会因自己 include 了
     # 实现 .cpp 而全绿，与库产物是否正确无关）。
     if(TARGET xgui_component)
-        target_link_libraries(xgui_tests PRIVATE xgui_component)
+        target_link_libraries(${target} PRIVATE xgui_component)
     endif()
-    # ⚠ **RUN_SERIAL（负责人裁定 2026-10-22）**：本条目与下面的 `xgui_contracts`
-    #   是**同一个可执行文件**、且**工作目录相同**（同一个构建目录）⇒ `ctest -j`
-    #   并行时两个实例同处一目录 ⇒ 任何"固定名临时文件"都会**跨进程互相覆盖**。
-    #   （实测曾因此非确定性失败：`xgui_app_test_bundle.bin` 固定名 ⇒ 并发双跑
-    #   20/20 必现，见提交 `6319a5d`；那次的真修是"临时包按进程唯一"。）
-    #   ⇒ 这里再从**结构**上加一道锁：防未来任何同类"固定名临时文件"缺陷复发
-    #   （RUN_SERIAL 只影响并发调度，**不减少任何断言、不放宽任何判据**）。
-    add_test(NAME xgui_unit COMMAND xgui_tests)
-    set_tests_properties(xgui_unit PROPERTIES RUN_SERIAL TRUE)
+endfunction()
 
-    # ── 契约测试（公共头 ABI 断言；枚举即 ABI） ───────────────────────────
-    # 与单元测试同二进制运行，但独立 ctest 条目，便于"契约红了"与"行为红了"
-    # 在 CI 上分开显示。
-    add_test(NAME xgui_contracts COMMAND xgui_tests)
-    set_tests_properties(xgui_contracts PROPERTIES RUN_SERIAL TRUE)
+# ── 契约测试源文件清单（L2 契约测试：公共头 ABI 断言） ─────────────────────
+#
+# ⚠ **为什么是"显式清单"而不是"换个目录"**：公共头 ABI 契约断言历来写在
+#   `tests/Unit/TestHeaders.cpp`（04/09/18 篇都指着这个路径"加值断言"）⇒
+#   把它挪走会让那几篇设计资料的指引指向不存在的文件 ⇒ 保留原路径，用清单划组。
+#
+# ⚠ **新增契约用例的两条规矩**：① 源文件加进本清单；② 用 `XG_CONTRACT_TEST`
+#   登记（**不能**用 `XG_TEST`）。两边任一漏了，执行器都会**判红**
+#   （"分组误置"检查，见 Framework/Runner.cpp）⇒ 不会静默漏跑。
+set(xgui_contract_srcs
+    "${CMAKE_CURRENT_SOURCE_DIR}/Unit/TestHeaders.cpp")
+
+# ── 单元测试（行为组） ───────────────────────────────────────────────────
+file(GLOB_RECURSE xgui_unit_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Unit/*.cpp")
+list(REMOVE_ITEM xgui_unit_srcs ${xgui_contract_srcs})
+list(LENGTH xgui_contract_srcs _xgui_n_contract)
+list(LENGTH xgui_unit_srcs _xgui_n_unit)
+message(STATUS "XGUI 测试分组：契约源 ${_xgui_n_contract} 个 / 行为源 ${_xgui_n_unit} 个")
+
+if(xgui_unit_srcs)
+    # ── 行为测试二进制（L3） ─────────────────────────────────────────────
+    xgui_add_test_executable(xgui_unit_tests ${xgui_unit_srcs})
+    target_compile_definitions(xgui_unit_tests PRIVATE
+        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_UNIT)
+
+    # ── 契约测试二进制（L2） ─────────────────────────────────────────────
+    xgui_add_test_executable(xgui_contract_tests ${xgui_contract_srcs})
+    target_compile_definitions(xgui_contract_tests PRIVATE
+        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_CONTRACT)
+
+    # ── 全量合并二进制（**不注册 ctest 条目**） ───────────────────────────
+    # 用途有二：
+    #   ① tools/integration_check.py 的 I4"无 DISPLAY 环境跑全量"检查调的是
+    #      `./build/tests/xgui_tests` ⇒ 保留这个名字就**不必改 tools/**；
+    #   ② 拆分对账的"全量基准"：它与两个分组二进制是**同一份源码**，⇒ 逐条可比。
+    xgui_add_test_executable(xgui_tests ${xgui_unit_srcs} ${xgui_contract_srcs})
+    target_compile_definitions(xgui_tests PRIVATE
+        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_ALL)
+
+    # ⚠ **两个条目的工作目录必须不同**：它们各自写"固定名临时文件"
+    #   （例：tests/Unit/App/TestResource.cpp 的临时包）⇒ 同一目录并发时
+    #   会互相覆盖（实测曾因此非确定性失败，见提交 `6319a5d`）。
+    #   ⇒ 现在是**两个独立二进制 + 两个独立工作目录**，根因（"同二进制同目录"）
+    #     从结构上消除，不再只依赖"文件名带进程号"那一道补丁。
+    # ⚠ **RUN_SERIAL 保留**：它是**第二道保险**（不是根因的修法）——将来若出现
+    #   "同一工作目录、两个实例"的场景（手工并发跑两遍等）仍不会互相踩。
+    #   两条目已完全独立，去掉它只是一行改动（届时可安全并行）。
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_unit")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_contract")
+
+    # ── 行为测试条目（L3） ───────────────────────────────────────────────
+    add_test(NAME xgui_unit COMMAND xgui_unit_tests)
+    set_tests_properties(xgui_unit PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_unit"
+        RUN_SERIAL TRUE)
+
+    # ── 契约测试条目（L2：公共头 ABI 断言；枚举即 ABI） ───────────────────
+    # 独立二进制、独立工作目录 ⇒ 便于"契约红了"与"行为红了"在 CI 上分开显示。
+    add_test(NAME xgui_contracts COMMAND xgui_contract_tests)
+    set_tests_properties(xgui_contracts PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run_contract"
+        RUN_SERIAL TRUE)
 endif()
 
 # ── 集成测试 ─────────────────────────────────────────────────────────────
 file(GLOB_RECURSE xgui_integration_srcs "${CMAKE_CURRENT_SOURCE_DIR}/Integration/*.cpp")
 if(xgui_integration_srcs)
-    add_executable(xgui_integration_tests ${xgui_integration_srcs})
-    target_link_libraries(xgui_integration_tests PRIVATE xgui_testframework)
-    if(TARGET xgui_core)
-        target_link_libraries(xgui_integration_tests PRIVATE xgui_core)
-    endif()
+    xgui_add_test_executable(xgui_integration_tests ${xgui_integration_srcs})
+    target_compile_definitions(xgui_integration_tests PRIVATE
+        XGUI_TEST_DEFAULT_GROUP=XGUI_TEST_GROUP_ALL)
     add_test(NAME xgui_integration COMMAND xgui_integration_tests)
 endif()
 
