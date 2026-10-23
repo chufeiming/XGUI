@@ -98,6 +98,23 @@ XgStatus surfacePixelsUnsupported(void* backend, void* native, const void** outP
     return XG_UNSUPPORTED;
 }
 
+/* 后端桩：**报成功**却交出**空指针**（"声称成功却没给东西"的病态形状）。
+   ⚠ 这一支过去**没有任何测试覆盖** —— 变异实测：把调用侧
+   `return XG_PLATFORM_NO_SURFACE;` 改成 `return XG_OK;` ⇒ **零红套件**
+   ⇒ 说明"绝不交出空指针"当时**只由实现保证**，没有回归网。 */
+XgStatus surfacePixelsNull(void* backend, void* native, const void** outPixels,
+                           uint32_t* outStride) {
+    (void)backend;
+    (void)native;
+    if (outPixels != nullptr) {
+        *outPixels = nullptr;  /* 病态形状：成功 + 空指针 */
+    }
+    if (outStride != nullptr) {
+        *outStride = 0u;
+    }
+    return XG_OK;
+}
+
 } // namespace
 
 /* ── 后端发现 ───────────────────────────────────────────────────────────── */
@@ -413,6 +430,36 @@ XG_TEST(Platform, PixelBufferReportsNoCpuPixelsWhenBackendHasNone) {
     CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels2, nullptr),
              static_cast<long long>(XG_PLATFORM_NO_SURFACE));
     CHECK(pixels2 == reinterpret_cast<const void*>(0x1234));
+
+    XgI_PlatformSetOpsForTesting(nullptr);
+    CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
+    XgPlatform_Shutdown();
+}
+
+XG_TEST(Platform, PixelBufferRejectsNullPixelsFromBackend) {
+    CHECK_EQ(startPlatform(), static_cast<long long>(XG_OK));
+
+    XgSurfaceDesc desc;
+    makeSurfaceDesc(&desc);
+    XgHandle surface = XG_HANDLE_NULL;
+    CHECK_EQ(XgSurface_Create(&desc, &surface), static_cast<long long>(XG_OK));
+
+    /* 白盒：后端**报成功**却交出**空指针** ⇒ 调用侧必须把它归一成
+       "没有 CPU 可见像素"，**且不写出参**（绝不交出空指针给上层解引用）。
+       ⚠ 本用例是**补覆盖**：该分支此前**无任何测试覆盖**（变异实测零红）。 */
+    const XgBackendOps* realOps = XgI_PlatformOps();
+    CHECK(realOps != nullptr);
+    XgBackendOps stub = *realOps;
+    stub.surfacePixels = &surfacePixelsNull;
+    XgI_PlatformSetOpsForTesting(&stub);
+
+    const void* pixels = reinterpret_cast<const void*>(0x1234);
+    uint32_t stride = 0xFFFFFFFFu;
+    CHECK_EQ(XgSurface_AskPixelBuffer(surface, &pixels, &stride),
+             static_cast<long long>(XG_PLATFORM_NO_SURFACE));
+    /* 失败**不写出参** ⇒ 两个出参必须**保持原值**（未被写）。 */
+    CHECK(pixels == reinterpret_cast<const void*>(0x1234));
+    CHECK_EQ(stride, 0xFFFFFFFFu);
 
     XgI_PlatformSetOpsForTesting(nullptr);
     CHECK_EQ(XgSurface_Destroy(surface), static_cast<long long>(XG_OK));
