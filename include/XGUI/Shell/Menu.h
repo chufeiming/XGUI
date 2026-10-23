@@ -153,8 +153,14 @@ XgStatus XgMenu_FindById(XgMenu menu, XgMenuItemId id, XgMenuItem* item);
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM    menu 或 parent 无效。
  * @retval XG_STALE_HANDLE 句柄悬空。
- * @note 弹出期间进入**嵌套事件循环**；菜单关闭后所有指向弹出期间创建的
- *       临时对象的指针失效（10 篇 §4.2）。
+ * @retval XG_OVERFLOW     弹出嵌套深度已达上限（8 层）。
+ * @retval XG_UNSUPPORTED  未注册菜单呈现者（无呈现通道）。
+ * @note 弹出期间进入**嵌套事件循环**（25 篇 §4.4 / 10 篇 §4.2）：关闭菜单只退出
+ *       **内层**作用域，不波及外层；嵌套深度上限 8 层，超限响亮失败
+ *       （XG_OVERFLOW），不静默降级。
+ * @note 菜单关闭后所有指向弹出期间创建的**临时对象**的指针失效（10 篇 §4.2）⇒
+ *       宿主不得把弹出期间取得的句柄留到之后用；嵌套结束后**必须重新校验**
+ *       （F-17）：失效的句柄在使用时返回 XG_STALE_HANDLE，不会静默可用。
  */
 XgStatus XgMenu_ShowContext(XgMenu menu, XgWindow parent, int32_t x, int32_t y);
 

@@ -16,14 +16,18 @@
  *
  *      **注册/注销的并发约束**：注册表假定在**初始化期或测试复位期**变更；
  *      运行期并发注销不在契约内（宿主不得在事件循环中途换后端）。
+ *      **嵌套循环驱动者同样如此**：它在应用实例创建时注册一次，运行期不换。
  *------------------------------------------------------------------------------
  *  依赖:   shell/internal/shellbackend、shell/internal/shellstore
  *  导出:   XgI_Shell_SetTrayBackend 等注册/查询/复位接口
- *  不变量: 同一时刻每类后端至多注册一个
+ *          （含 XgI_Shell_Set/AskNestedLoopProvider）
+ *  不变量: 同一时刻每类后端至多注册一个；嵌套循环驱动者至多注册一个
  *  线程:   注册表加锁（进程级共享）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L8 窗口外壳真实实现：可选服务后端注册）
+ *      2026-10-24  rev2  **嵌套循环驱动者注册表迁入**（含复位：注册表随
+ *                      `XgI_Shell_ResetAll()` 一并清空）
  *============================================================================*/
 #include "Shell/Internal/ShellBackend.h"
 
@@ -41,6 +45,8 @@ struct BackendRegistry {
     void*                       presenterUser = nullptr;
     XgShellDecorProviderFn      decor       = nullptr;
     void*                       decorUser   = nullptr;
+    XgShellNestedLoopFn         nestedLoop  = nullptr;
+    void*                       nestedLoopUser = nullptr;
 };
 
 BackendRegistry& registry() {
@@ -79,6 +85,14 @@ void XgI_Shell_SetDecorProvider(XgShellDecorProviderFn provider, void* user) {
     BackendRegistry& reg = registry();
     reg.decor = provider;
     reg.decorUser = user;
+    XgI_Shell_Unlock();
+}
+
+void XgI_Shell_SetNestedLoopProvider(XgShellNestedLoopFn provider, void* user) {
+    XgI_Shell_Lock();
+    BackendRegistry& reg = registry();
+    reg.nestedLoop = provider;
+    reg.nestedLoopUser = user;
     XgI_Shell_Unlock();
 }
 
@@ -130,6 +144,18 @@ void XgI_Shell_AskDecorProvider(XgShellDecorProviderFn* provider, void** user) {
     XgI_Shell_Unlock();
 }
 
+void XgI_Shell_AskNestedLoopProvider(XgShellNestedLoopFn* provider, void** user) {
+    XgI_Shell_Lock();
+    const BackendRegistry& reg = registry();
+    if (provider != nullptr) {
+        *provider = reg.nestedLoop;
+    }
+    if (user != nullptr) {
+        *user = reg.nestedLoopUser;
+    }
+    XgI_Shell_Unlock();
+}
+
 void XgI_Shell_ResetBackends(void) {
     XgI_Shell_Lock();
     BackendRegistry& reg = registry();
@@ -141,5 +167,7 @@ void XgI_Shell_ResetBackends(void) {
     reg.presenterUser = nullptr;
     reg.decor = nullptr;
     reg.decorUser = nullptr;
+    reg.nestedLoop = nullptr;
+    reg.nestedLoopUser = nullptr;
     XgI_Shell_Unlock();
 }

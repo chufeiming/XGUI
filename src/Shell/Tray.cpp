@@ -22,21 +22,28 @@
  *
  *      **图像解码留给后端**：L2 的解码器与 L8 无依赖关系，后端返回
  *      XG_DRAW_IMAGE_DECODE / XG_DRAW_IMAGE_LIMIT 时原样上抛。
+ *      **托盘图标也受弹出作用域约束**：在弹出作用域（上下文菜单的嵌套事件
+ *      循环）内创建的托盘图标，弹出结束后**句柄失效**（世代号推进 ⇒
+ *      XG_STALE_HANDLE），其**后端图标在锁外销毁**（不留系统托盘残影）——
+ *      与菜单 / 菜单项走**同一条**失效通道（不另造机制）。
  *------------------------------------------------------------------------------
  *  依赖:   shell/tray、shell/internal/shellbackend、shell/internal/shellstore、
- *          core/mem、core/thread
+ *          shell/internal/shellmenumodel、core/mem、core/thread
  *  导出:   XgTray_AskSupported/Create/Destroy/SetIcon/SetTooltip/SetMenu
  *  不变量: 一个托盘图标在同一时刻至多挂一个菜单；托盘存活期间被借用的菜单
- *          不可销毁
+ *          不可销毁；弹出作用域内创建的托盘图标在弹出结束后句柄悬空
  *  线程:   thread-affine（托盘图标绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L8 窗口外壳真实实现：系统托盘）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **托盘图标纳入弹出作用域的失效登记**（复用菜单项的
+ *                      世代号通道；限额前置预检 + 锁外销毁后端图标）
  *============================================================================*/
 #include <string.h>
 
 #include "Shell/Internal/ShellBackend.h"
+#include "Shell/Internal/ShellMenuModel.h"
 #include "Shell/Internal/ShellStore.h"
 
 #include "XGUI/Core/Mem.h"
@@ -85,8 +92,19 @@ XgStatus XgTray_Create(XgTrayIcon* out) {
     }
 
     XgI_Shell_Lock();
+    /* 限额前置：弹出期间的临时对象登记表已满 ⇒ 响亮失败（不分配、不半写状态） */
+    if (XgI_ShellMenu_CheckPopupRoom(XG_SHELL_OBJ_TRAY) != XG_OK) {
+        XgI_Shell_Unlock();
+        return XG_OVERFLOW;
+    }
     XgHandle handle = XG_HANDLE_NULL;
     XgStatus st = XgI_ShellStore_Create(XG_SHELL_OBJ_TRAY, &handle);
+    if (st == XG_OK) {
+        /* 登记进**弹出作用域**（若本线程有弹出在跑）⇒ 弹出结束后该图标失效。
+         * ⚠ 登记与创建**同一临界区** ⇒ 不会"分配了却没登记"（漏登记＝静默失效
+         *   通道破口）。 */
+        XgI_ShellMenu_RegisterPopupCreated(handle, XG_SHELL_OBJ_TRAY);
+    }
     XgI_Shell_Unlock();
     if (st != XG_OK) {
         return st;

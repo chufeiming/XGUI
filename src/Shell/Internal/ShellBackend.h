@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   ShellBackend.h
  *  模块:   shell（L8 窗口外壳） / internal（可选服务后端注册）
- *  职责:   托盘/通知/菜单呈现/装饰能力的内部后端注册表
+ *  职责:   托盘/通知/菜单呈现/装饰/嵌套循环驱动者的内部后端注册表
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -21,19 +21,29 @@
  *      **装饰能力提供者**：Wayland 等平台不允许客户端自绘标题栏。外壳层据此
  *      把"请求自绘"降级为"原生装饰"（Shell.h 的不变式：请求 ≠ 结果）。
  *      未注册提供者 ⇒ 视为"平台不反对自绘"（**契约缺口**，见交付报告）。
+ *      **嵌套事件循环驱动者**同样在本注册表：它的**实现住在 L9**（`XgLoop`），
+ *      而**依赖只允许向下**（L8 不能向上依赖 L9）⇒ 只能**注入**（25 篇 §4.4）。
+ *      未注册 ⇒ 呈现者自带嵌套循环（原生菜单的平台消息循环）。
  *
  *      **后端指针是 borrowed**：注册方须保证结构体与 user 上下文在注销前有效。
+ *      **注册表受 `XgI_Shell_ResetAll()` 复位**：复位后所有后端与嵌套循环
+ *      驱动者注册均为空（测试复位不留残根 ⇒ 用例之间不串味）。
  *------------------------------------------------------------------------------
  *  依赖:   shell/menu、shell/notify（仅本层可见）
  *  导出:   XgShellTrayBackend、XgShellNotifyBackend、XgShellMenuPresenterFn、
- *          XgShellDecorProviderFn、XgI_Shell_Set*、XgI_Shell_ResetBackends、
- *          XgI_Shell_Ask*Backend
- *  不变量: 同一时刻每类后端至多注册一个；注销后相关能力查询立即变为 false
+ *          XgShellDecorProviderFn、XgShellPopupRequest、XgShellNestedLoopFn、
+ *          XgI_Shell_Set*、XgI_Shell_ResetBackends、XgI_Shell_Ask*Backend、
+ *          XgI_Shell_AskNestedLoopProvider
+ *  不变量: 同一时刻每类后端至多注册一个；注销后相关能力查询立即变为 false；
+ *          `XgI_Shell_ResetAll()` 之后嵌套循环驱动者注册表为空
  *  线程:   注册表加锁（进程级共享）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L8 窗口外壳真实实现：可选服务后端注册）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **嵌套循环驱动者注册表迁入本注册表**（由
+ *                      ShellMenuModel.h 迁来 ⇒ 纳入 `XgI_Shell_ResetAll()`
+ *                      复位范围，闭掉"复位后注册表仍残留"的遗留缺口）
  *============================================================================*/
 #ifndef XGUI_SHELL_INTERNAL_SHELLBACKEND_H
 #define XGUI_SHELL_INTERNAL_SHELLBACKEND_H
@@ -81,6 +91,28 @@ typedef XgStatus (*XgShellMenuPresenterFn)(void* user, XgMenu menu, XgWindow par
 /// 装饰能力提供者：返回 true 表示平台允许客户端自绘标题栏。[INTERNAL]
 typedef bool (*XgShellDecorProviderFn)(void* user);
 
+/* ── 弹出与嵌套事件循环（25 篇 §4.4 / 10 篇 §4.2） ───────────────────────── */
+
+/// 弹出请求（呈现 + 嵌套循环的输入）。[INTERNAL]
+typedef struct XgShellPopupRequest {
+    XgMenu   menu;    ///< 待弹出的菜单模型
+    XgWindow parent;  ///< 父窗口
+    int32_t  x;       ///< 弹出位置 x（父窗口逻辑坐标）
+    int32_t  y;       ///< 弹出位置 y（父窗口逻辑坐标）
+    uint32_t depth;   ///< 弹出嵌套深度（1 = 最外层弹出）
+} XgShellPopupRequest;
+
+/// 嵌套事件循环驱动者：进入**一层**嵌套事件循环，直到弹出被关闭。[INTERNAL]
+///
+/// @note **契约**（25 篇 §4.4 / 10 篇 §4.2）：驱动者返回即"弹出已结束"；宿主在
+///       菜单关闭时**请求退出当前嵌套作用域**（如 L9 的 `XgLoop_Quit`）⇒ 内层
+///       退出**不波及外层**（退出作用域分层，见 AppTypes.h 的嵌套契约 ②）。
+/// @note **为什么必须注入**：嵌套事件循环的实现在 L9（`src/App/Loop.cpp`），而
+///       **依赖只允许向下**（L8 不能向上依赖 L9）⇒ 只能注入，不能直连。
+/// @note 驱动者**不负责呈现**：呈现由呈现者（`XgI_Shell_SetMenuPresenter`）
+///       负责；未注册驱动者时由呈现者自带嵌套循环（原生菜单的平台消息循环）。
+typedef XgStatus (*XgShellNestedLoopFn)(void* user, XgShellPopupRequest* request);
+
 /**
  * @brief 注册托盘后端（**borrowed**：结构体与 user 须在注销前有效）。[INTERNAL]
  * @param[in] backend 后端接口（NULL = 注销）。
@@ -108,6 +140,15 @@ void XgI_Shell_SetMenuPresenter(XgShellMenuPresenterFn presenter, void* user);
  * @param[in] user      透传上下文（可空）。
  */
 void XgI_Shell_SetDecorProvider(XgShellDecorProviderFn provider, void* user);
+
+/**
+ * @brief 注册嵌套事件循环驱动者（**borrowed**：函数与上下文须在注销前有效）。[INTERNAL]
+ * @param[in] provider 驱动者回调（NULL = 注销）。
+ * @param[in] user     透传上下文（可空）。
+ * @note **注入面**：驱动者的实现在 L9 ⇒ 只能由上层注册进来（依赖只允许向下）。
+ * @note 注册表在 `XgI_Shell_ResetAll()`（测试复位）时被清空。
+ */
+void XgI_Shell_SetNestedLoopProvider(XgShellNestedLoopFn provider, void* user);
 
 /**
  * @brief 查询当前注册的托盘后端（**borrowed**）。[INTERNAL]
@@ -138,7 +179,15 @@ void XgI_Shell_AskMenuPresenter(XgShellMenuPresenterFn* presenter, void** user);
 void XgI_Shell_AskDecorProvider(XgShellDecorProviderFn* provider, void** user);
 
 /**
- * @brief 注销全部后端（测试复位用）。[INTERNAL]
+ * @brief 查询当前注册的嵌套事件循环驱动者（**borrowed**）。[INTERNAL]
+ * @param[out] provider 驱动者回调（可空；未注册时为 NULL）。
+ * @param[out] user     透传上下文（可空）。
+ */
+void XgI_Shell_AskNestedLoopProvider(XgShellNestedLoopFn* provider, void** user);
+
+/**
+ * @brief 注销全部后端与嵌套循环驱动者（测试复位用）。[INTERNAL]
+ * @note `XgI_Shell_ResetAll()` 会调用本函数 ⇒ 复位后注册表**全空**。
  */
 void XgI_Shell_ResetBackends(void);
 
