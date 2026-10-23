@@ -64,9 +64,24 @@ import sys
 SUITES = __SUITES__
 CRASH_AFTER = __CRASH_AFTER__      # 打印这么多行后异常退出（0 = 不崩）
 VOID_SUITE = __VOID_SUITE__        # 该套件输出 ops/s=0 的行（模拟"测量作废"）
+STATE = __STATE__                  # 轮次计数器（每轮 +1）⇒ 可造"逐轮不同"的读数
+OPS_SEQ = __OPS_SEQ__              # 逐轮 ops/s（空 = 每轮都一样）
+SPREAD_SEQ = __SPREAD_SEQ__        # 逐轮轮内离散度（空 = 恒为 1.00）
+
+
+def round_index():
+    n = 0
+    if os.path.exists(STATE):
+        with open(STATE) as f:
+            n = int(f.read().strip() or "0")
+    n += 1
+    with open(STATE, "w") as f:
+        f.write(str(n))
+    return n
 
 
 def main():
+    n = round_index()
     filt = sys.argv[1] if len(sys.argv) > 1 else ""
     print("# XGUI benchmark")
     print("# samples=7 (min is the baseline value), warmup=2")
@@ -83,11 +98,17 @@ def main():
         if name == VOID_SUITE:
             # **模拟测量作废**：不变量断言失败 ⇒ 数据行是 ops/s=0
             ops = 0.0
+        if OPS_SEQ:
+            ops = float(OPS_SEQ[(n - 1) % len(OPS_SEQ)])
+        spread = 1.0
+        if SPREAD_SEQ:
+            spread = float(SPREAD_SEQ[(n - 1) % len(SPREAD_SEQ)])
         min_ns = int(iters * 1e9 / ops) if ops > 0 else 0
         med_ns = int(min_ns * 1.01)
-        max_ns = int(min_ns * 1.02)
+        max_ns = int(min_ns * 1.02) if not SPREAD_SEQ else int(min_ns * (1.0 + spread / 100.0))
+        trusted = "yes" if spread <= 5.0 else "NO"
         print("%s\\t%d\\t%.0f\\t%d\\t%d\\t%d\\t%.2f\\t%s"
-              % (name, iters, ops, min_ns, med_ns, max_ns, 1.0, "yes"))
+              % (name, iters, ops, min_ns, med_ns, max_ns, spread, trusted))
     sys.stdout.flush()
 
 
@@ -96,11 +117,16 @@ main()
 
 
 def fake_bench_text(suites: list[tuple[str, int, float]], crash_after: int,
-                    void_suite: str | None) -> str:
+                    void_suite: str | None, state: str = "",
+                    ops_seq: list[float] | None = None,
+                    spread_seq: list[float] | None = None) -> str:
     return (FAKE_BENCH_TEMPLATE
             .replace("__SUITES__", repr(suites))
             .replace("__CRASH_AFTER__", str(crash_after))
-            .replace("__VOID_SUITE__", repr(void_suite)))
+            .replace("__VOID_SUITE__", repr(void_suite))
+            .replace("__STATE__", repr(state))
+            .replace("__OPS_SEQ__", repr(ops_seq or []))
+            .replace("__SPREAD_SEQ__", repr(spread_seq or [])))
 
 
 def fake_baseline_text(suites: list[tuple[str, int, float]]) -> str:
@@ -119,9 +145,15 @@ def fake_baseline_text(suites: list[tuple[str, int, float]]) -> str:
 
 
 def write_fake_bench(path: str, suites: list[tuple[str, int, float]],
-                     crash_after: int, void_suite: str | None) -> str:
+                     crash_after: int, void_suite: str | None,
+                     ops_seq: list[float] | None = None,
+                     spread_seq: list[float] | None = None) -> str:
+    state = path + ".state"
+    if os.path.exists(state):
+        os.remove(state)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(fake_bench_text(suites, crash_after, void_suite))
+        f.write(fake_bench_text(suites, crash_after, void_suite, state,
+                                ops_seq, spread_seq))
     os.chmod(path, 0o755)
     return path
 
@@ -142,12 +174,18 @@ def run_gate(bench: str, baseline: str, rounds: int = 3) -> tuple[int, str]:
 
 
 def run_gate_ab(base_bin: str, bench: str, baseline: str,
-                rounds: int = 3) -> tuple[int, str]:
+                rounds: int = 3, guard_reject: bool = False) -> tuple[int, str]:
     """跑一次门禁的 **A/B 口径**（注入假基线版本二进制）。
 
-    ⚠ 本机无 git-lfs ⇒ `git worktree` 构造基线版本会失败 ⇒ A/B 口径在本机
-      **降级**。故这里在**进程内**替换 `ab_binary` / `ab_payload_guard`，
-      直接走 A/B 的判定分支（不改 tools/benchgate.py 的任何行为）。
+    ⚠ **原出处（当时的原因，已不成立）**：本机无 git-lfs ⇒ `git worktree` 构造
+      基线版本会失败 ⇒ A/B 口径在本机**降级**。故这里在**进程内**替换
+      `ab_binary` / `ab_payload_guard`，直接走 A/B 的判定分支
+      （不改 tools/benchgate.py 的任何行为）。
+    ⚠ **现状订正（2026-10-23，负责人处置：全仓退出 Git LFS）**：worktree 构造
+      **已实测通过**（`git worktree add` rc=0）⇒ 上面那条"本机降级"的理由
+      **不再是事实**。但**注入的理由仍然成立、且更强**：本负例套件必须**自包含**
+      ——不依赖 C++ 构建、不依赖 git worktree、不依赖任何一个真实套件 ⇒ 才能在
+      任意机器上以固定读数验证判定分支。⇒ 注入**保留**，只订正其**理由**。
     """
     import importlib.util
     spec = importlib.util.spec_from_file_location("benchgate_neg_bg", BENCHGATE)
@@ -155,7 +193,14 @@ def run_gate_ab(base_bin: str, bench: str, baseline: str,
     sys.modules["benchgate_neg_bg"] = mod          # @dataclass 需要登记
     spec.loader.exec_module(mod)
     mod.ab_binary = lambda build="auto": (base_bin, "负例：注入的假基线版本")
-    mod.ab_payload_guard = lambda sha, suites: ({}, "ok")
+    if guard_reject:
+        # ⚠ 注入"**对照点不可比**"：可比性守卫拒掉**全部**共有套件
+        #   （真实成因 = 对照点上的测量方法与当前工作树不同 ⇒ 两侧测的不是同一件事）。
+        def _reject(sha, suites):
+            return ({n: "基准载荷（%s）两侧不一致 ⇒ A/B 不可比" % n for n in suites}, "ok")
+        mod.ab_payload_guard = _reject
+    else:
+        mod.ab_payload_guard = lambda sha, suites: ({}, "ok")
     argv = sys.argv
     sys.argv = ["benchgate.py", "--check", "--rounds", str(rounds),
                 "--bench-binary", bench, "--baseline", baseline]
@@ -275,6 +320,81 @@ def case_ab_absent(tmp: str) -> str:
     return "A/B 口径 ⇒ 缺席同样显式判红（rc=1）"
 
 
+def case_ab_incomparable_diagnosed(tmp: str) -> str:
+    """**对照点不可比 ⇒ 必须看得见**：A/B 的可比性守卫拒掉**全部**套件时，
+    门禁必须（a）**逐条打印拒绝原因**、（b）报 **77（不可判定）** 而不是 0（假绿）。
+
+    ⚠ 这条是 rev5 的**回归锁**：rev4 把"早退"放在"逐条打印"**之前** ⇒
+    对照点不可比时只报"一轮都没跑成"，**不打印任何一条原因** ⇒
+    现场无从分辨是"跑不动"还是"测的不是同一件事"。
+    """
+    base_bin = write_fake_bench(os.path.join(tmp, "bench_incmp_base"), SUITES, 0, None)
+    cur_bin = write_fake_bench(os.path.join(tmp, "bench_incmp_cur"), SUITES, 0, None)
+    baseline = write_fake_baseline(os.path.join(tmp, "base_incmp.txt"), SUITES)
+    rc, out = run_gate_ab(base_bin, cur_bin, baseline, guard_reject=True)
+    expect(rc == 77,
+           "对照点不可比 ⇒ 不可判定 ⇒ 必须报 77（不是 0 假绿），实际 rc=%d\n%s" % (rc, out))
+    expect_in("不可比", out, "对照点不可比（逐条原因）")
+    expect_in("对照点不可比", out, "对照点不可比（聚合诊断）")
+    expect_not_in("REGRESSION", out, "对照点不可比（不可比不是回退）")
+    return "对照点不可比 ⇒ 逐条打印原因 + 报 77（不可判定），不是假绿"
+
+
+def case_record_uses_criterion_statistic(tmp: str) -> str:
+    """**记录端写的就是判据端读的那个量**：`--record` 的 `spread_pct` 列必须是
+    **各轮轮内离散度的中位数**（判据读的统计量），不是"典型轮的重构离散度"。
+
+    ⚠ 夹具刻意造出"两者不等"的读数（逐轮 ops/s 与逐轮离散度都不同）：
+       旧口径会记成 30.00%/NO，新口径记成 4.00%/yes ⇒ **有判别力**
+       （若夹具只造一种读数，这条断言会恒真 ⇒ 负例失牙）。
+    """
+    # 三轮：min_ns = 100 / 200 / 300（ops/s 随之不同），离散度 = 4% / 30% / 4%
+    ops_seq = [200000.0 * 1e9 / 100.0, 200000.0 * 1e9 / 200.0, 200000.0 * 1e9 / 300.0]
+    bench = write_fake_bench(os.path.join(tmp, "bench_rec"), SUITES, 0, None,
+                              ops_seq=ops_seq, spread_seq=[4.0, 30.0, 4.0])
+    out_path = os.path.join(tmp, "recorded_base.txt")
+    proc = subprocess.run(
+        [sys.executable, BENCHGATE, "--record", "--rounds", "3",
+         "--bench-binary", bench, "--baseline", out_path],
+        cwd=REPO, capture_output=True, text=True)
+    expect(proc.returncode == 0,
+           "--record 应当成功，实际 rc=%d\n%s" % (proc.returncode, proc.stdout))
+    expect(os.path.exists(out_path), "--record 没有产出基线文件")
+    with open(out_path, encoding="utf-8") as f:
+        text = f.read()
+    rows = [ln.split("\t") for ln in text.splitlines()
+            if ln.strip() and not ln.startswith("#")]
+    expect(bool(rows), "录出的基线文件里没有数据行")
+    for row in rows:
+        name = row[0]
+        spread = float(row[6])
+        trusted = row[7].strip()
+        # 各轮离散度 = 4 / 30 / 4 ⇒ 中位数 = 4.00 ⇒ trusted 必为 yes
+        expect(abs(spread - 4.0) < 1e-6,
+               "%s 的 spread_pct 应为各轮轮内离散度的中位数 4.00，实际 %.2f" % (name, spread))
+        expect(trusted == "yes",
+               "%s 的 trusted 应由 4.00 ≤ 5%% 推出 yes，实际 %s" % (name, trusted))
+    expect_in("producer_sha256", text, "基线文件必须自带测量方法指纹（可审计）")
+    return "--record 的 spread 列 = 各轮轮内离散度的中位数（= 判据读的统计量）"
+
+
+def case_zero_judgment_is_loud(tmp: str) -> str:
+    """**零判定必须醒目**：所有套件都因"不可信"被跳过 ⇒ 门禁必须打印
+    「⚠⚠ **零判定**」告警 ⇒ 不得静默报绿。
+
+    ⚠ 退出码按既有契约保持 **0**（"零判定"不是回退；改成 77 需负责人同步
+      tools/selftest.py 的 QUIET_CASES，那里现在要求 rc==0）。
+    """
+    bench = write_fake_bench(os.path.join(tmp, "bench_noisy"), SUITES, 0, None,
+                              spread_seq=[30.0])
+    baseline = write_fake_baseline(os.path.join(tmp, "base_noisy.txt"), SUITES)
+    rc, out = run_gate(bench, baseline)
+    expect(rc == 0, "零判定 ⇒ 退出码保持 0（既有契约），实际 rc=%d\n%s" % (rc, out))
+    expect_in("零判定", out, "零判定（必须醒目）")
+    expect_not_in("REGRESSION", out, "零判定（不可信不是回退）")
+    return "零判定 ⇒ 醒目告警 + rc=0（既有契约；不假红，也不静默假绿）"
+
+
 CASES = [
     ("坏输入/崩溃⇒套件完全缺席⇒判红", case_crash_absent),
     ("量具自证/套件齐全⇒不误红", case_healthy_no_false_red),
@@ -282,6 +402,9 @@ CASES = [
     ("既有/新增套件⇒仍skip并说明", case_new_suite),
     ("既有/测量作废⇒仍走100%回退判红", case_void_still_regression),
     ("A/B口径/缺席⇒同样显式判红", case_ab_absent),
+    ("新/A/B对照点不可比⇒逐条原因+报77（不假绿）", case_ab_incomparable_diagnosed),
+    ("新/--record写的spread列=判据读的统计量", case_record_uses_criterion_statistic),
+    ("新/零判定⇒必须醒目告警（不得静默）", case_zero_judgment_is_loud),
 ]
 
 

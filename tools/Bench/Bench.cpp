@@ -18,6 +18,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（W0-O130）
  *      2026-10-20  rev2  跳过登记与可见化（W2-O100）
+ *      2026-10-23  rev4  报告里补打**采样窗口长度**（窗口太短是离散度超阈的
+ *                       头号原因 ⇒ "不可信"必须看得见根因；判据本身未动）
  *============================================================================*/
 #include "Bench.h"
 
@@ -146,6 +148,14 @@ int Run(const std::string& filter) {
                     static_cast<long long>(t.maxNs),
                     spread,
                     trusted ? "yes" : "NO");
+        /* **采样窗口长度必须显式可见**：窗口太短是离散度超阈的头号原因
+         * （固定大小的调度抖动落在 1.5ms 的窗口里就是 20%~60% 的相对离散度
+         * ——见 tools/Bench/Main.cpp 的窗口标定说明）⇒ 把"每次采样多少毫秒"
+         * 一并打进报告 ⇒ "不可信"不再只剩一个孤零零的百分比，根因看得见。 */
+        std::printf("#   window: 每次采样 ≈ %.1f ms（iterations=%llu，samples=%u，warmup=%u）\n",
+                    static_cast<double>(t.medianNs) / 1e6,
+                    static_cast<unsigned long long>(t.iterations),
+                    kSamples, kWarmup);
         if (!trusted) {
             /* 不可信不算失败，但必须**显式可见**——不可见才是危险 */
             std::printf("#   WARN: %s spread %.2f%% > 5%% ⇒ 测量不可信，"

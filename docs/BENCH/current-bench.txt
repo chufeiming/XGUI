@@ -1,13 +1,20 @@
-# XGUI benchmark
-# samples=7 (min is the baseline value), warmup=2
-# suite	samples	op_per_sec	min_ns	median_ns	max_ns	spread_pct	trusted
-core_arena_alloc	200000	123951679	1613532	2195393	2564495	58.94	NO
-#   WARN: core_arena_alloc spread 58.94% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
-core_handle_roundtrip	2000000	142011212	14083395	14272751	15782736	12.07	NO
-#   WARN: core_handle_roundtrip spread 12.07% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
-core_mem_alloc_free	500000	17787529	28109581	29071228	29875066	6.28	NO
-#   WARN: core_mem_alloc_free spread 6.28% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
-core_status_lookup	2000000	57435006	34821969	36712177	37613361	8.02	NO
-#   WARN: core_status_lookup spread 8.02% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
-core_thread_current	2000000	328294828	6092085	6513255	6724823	10.39	NO
-#   WARN: core_thread_current spread 10.39% > 5% ⇒ 测量不可信，本套件不参与 G6 判定
+# XGUI benchmark（rev5 记录：12 轮稳健聚合，代表值 = 各轮中位数）
+# recorded_at=2026-10-23T18:23:10Z commit=dfd4c0a6af3d8e5bde9fc08eb26fe34d9f3718c2 machine_load=13.23/15.38/16.20
+# 口径：spread_pct = **各轮轮内离散度的中位数**（与门禁判据同一统计量）；
+#       cross_round_spread_pct = 跨轮包络（机器漂移，可见但不参与可信判定）。
+# producer_sha256=4dfe204913c62708（**测量方法指纹**：录这份基线时的 tools/Bench 生产者内容哈希）
+# ⚠ 本文件同时是 **A/B 对照点的锚**（对照点 = 最后一次改动本文件的提交）
+#   ⇒ **测量方法一改，就必须与本文件同一次提交重录**，否则对照点停在旧方法上
+#   ⇒ 两侧测的不是同一件事 ⇒ 门禁零判定（详见 docs/BENCH/README.md §2.4）。
+# suite	samples	op_per_sec	min_ns	median_ns	max_ns	spread_pct	trusted	cross_round_spread_pct
+bench_draw_primitive	25000	250167	99936283	101153171	104971453	6.33	NO	25.10
+bench_paint	100000	3290206	30393313	30924847	32108218	6.63	NO	34.37
+bench_raster_cpu	200	1806	110750411	120831915	134432650	15.60	NO	37.92
+core_arena_alloc	4000000	72857135	54902763	56239305	58825831	7.25	NO	45.45
+core_arena_alloc_reset	3000000	61694185	48629199	49492394	49973428	4.73	yes	60.27
+core_diag_emit	4000000	106015870	37731323	38469163	40089227	7.66	NO	39.56
+core_handle_roundtrip	4000000	122809447	32571431	33978020	36955340	11.62	NO	70.57
+core_mem_alloc_free	500000	16703897	29933135	30403716	31744656	5.43	NO	82.24
+core_mem_realloc	250000	8514942	29360315	30056173	33079693	12.45	NO	58.21
+core_status_lookup	4000000	108437911	36887847	37548711	39656592	6.18	NO	39.49
+core_thread_current	10000000	271560985	36824533	38638555	41043789	10.78	NO	71.98

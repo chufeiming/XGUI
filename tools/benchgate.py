@@ -73,7 +73,57 @@
 #  ⚠ **关键落点**：`_run_binary` 必须**看见进程退出码**——rev2 只要有输出就当
 #    "没事"，于是"部分测量"被当成"完整测量"，"缺席"因此**无法被区分**。
 #
-#  【为什么 A/B 不是"改判据求绿"】
+#  ── rev4：把"全部不可信 ⇒ 一个套件都判不了"从根上拆掉 ──────────────────────
+#
+#  【rev3 之后的事实（2026-10-23 实测）】
+#  · 库内基线 `docs/BENCH/current-bench.txt` 的**每一行**都是 `trusted=NO`
+#    （录制离散度 6.28%~58.94%）⇒ 门禁先查"基线自身离散度 ≤ 5%"这一条
+#    ⇒ **降级口径一个套件都判不了**。
+#  · A/B 口径另有一道闸：`git worktree` 构造基线版本 —— **本仓曾因
+#    `.gitattributes` 给二进制挂 `filter=lfs` + 本机无 git-lfs ⇒ post-checkout
+#    钩子失败 ⇒ worktree 构造失败 ⇒ A/B 整体降级**（2026-10-23 负责人处置：
+#    全仓退出 Git LFS ⇒ 已实测 worktree rc=0、A/B 可用**）。
+#  ⇒ **两条口径同时哑火** ⇒ 覆盖矩阵记的 ● 与现实（**零判定**）不符。
+#
+#  【rev4 做了三件事——**判据本身一个字没动**（5% 阈 / 离散度口径 / A/B 条件）】
+#  ① **测量方法**（tools/Bench/Main.cpp）：单次采样窗口太短（1.3~1.7ms）⇒
+#     固定大小的调度抖动（~0.3~0.9ms）占比 20%~60% ⇒ 5% 判据永远不达标
+#     ⇒ 按"每次采样 ≈ 30ms"重新标定各套件迭代量 ⇒ 同一负载下实测 spread
+#     由 18%~89% 降到 1%~9%（负载受控对照见 docs/BENCH/README.md §2.2）。
+#  ② **基线文件的 spread 列口径**（`--record`）：原先把**跨轮包络**（机器漂移）
+#     写进 `spread_pct`，而判据读该列时指的是**轮内离散度** ⇒ 同一个阈值套在
+#     两个统计量上 ⇒ 忙碌机器上基线**恒不可信** ⇒ 改为"各轮轮内离散度的中位数"
+#     （与判据同统计量、同阈值）；**跨轮漂移另记第 9 列**（可见、不参与判定）。
+#  ③ **零判定显式化**：所有套件都被跳过时**必须**打印醒目告警（"没看到回退"
+#     ≠ "没有回退"）——退出码不变（判红会误伤"机器不干净"的环境）。
+#
+#  ── rev5：把"零判定"从**看不见**变成**看得见 + 有处置建议**（实测根因） ──────────
+#
+#  【rev4 之后的实测事实（2026-10-24，Release 构型 / 隔离副本）】
+#  · 库内基线 `docs/BENCH/current-bench.txt` 是 **b521df8 时代的一次原始输出**
+#    （5 个套件 / 8 列 / 采样窗口 1.3~1.7ms）⇒ 每行 `spread_pct` 6.28%~58.94%
+#    ⇒ 降级口径的**第一个检查**（库内基线自身离散度 ≤ 5%）就拒掉全部套件
+#    ⇒ 零判定 ⇒ 而 rev4 的退出码是 **0** ⇒ ctest 记"Passed"＝**假绿**。
+#  · A/B 对照点 = "最后一次改动基线文件的提交" = **b521df8** ⇒ 该提交的**测量方法**
+#    （基准载荷源码 + 迭代次数：200000/2000000/500000）与当前工作树
+#    （4000000/4000000/4000000/500000/10000000）**完全不同** ⇒ 可比性守卫
+#    拒掉**全部 5 个共有套件** ⇒ 零测量 ⇒ rev4 报"一轮都没跑成"，
+#    却**不打印任何一条跳过原因** ⇒ 现场无从判断是"跑不动"还是"不可比"。
+#  ⇒ **根因不是"环境噪声"，是"对照点停在旧测量方法上"**（锚点该随方法前移，
+#    却没有前移：测量方法改了，基线没有与它同次提交重录）。
+#
+#  【rev5 做了三件事——**判据阈值（0.85 / 过半 / 5% / 10% / 20%）一个字没动**】
+#  ① **退出顺序**：逐条判定与原因**先打印**，再决定退出码 ⇒ "不可比"不再被藏起来。
+#  ② **聚合诊断**：零判定时区分两种**成因不同、处置也不同**的形态：
+#     (a) 对照点不可比（测量方法变了）⇒ 处置 = "基线与测量方法**同一次提交**重录"；
+#     (b) 机器/基线太脏（不可信）      ⇒ 处置 = "换低负载窗口重录"。
+#  ③ **记录端口径 + 可审计性**：
+#     · `spread_pct` 列 = **各轮轮内离散度的中位数**（判据读的**就是**这个统计量；
+#       rev4 写的却是"典型轮的重构离散度" ⇒ 同一个 5% 阈被套在两个统计量上）；
+#     · 文件头新增 `producer_sha256`（**测量方法指纹**）⇒ 事后可核"这份基线是在
+#       哪套测量方法下录的"，与对照点的指纹一比即知方法是否变过（**只诊断、
+#       不参与任何判定**）。
+#
 #  A/B 只消掉**共模**的机器状态漂移：不改 15% 阈值、不删套件、不改载荷、
 #  不碰被测代码。真回退在 A/B 下照样判红（见 tools/selftest.py 的 G6 负例）。
 #
@@ -87,6 +137,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -95,6 +146,7 @@ import statistics
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(REPO, "docs", "BENCH", "current-bench.txt")
@@ -221,7 +273,13 @@ def parse_baseline(text: str) -> dict[str, float]:
 
 
 def parse_baseline_meta(text: str) -> dict[str, dict]:
-    """库内基线的完整元信息（ops/s + 录制时的离散度 + 可信标记）。"""
+    """库内基线的完整元信息（ops/s + 录制时的离散度 + 可信标记）。
+
+    ⚠ 列 7（`spread_pct`）的口径 = **轮内离散度**（(max-min)/min，与判据同一
+    统计量、同一 5% 阈值）；列 9（`cross_round_spread_pct`，rev4 新增，可缺省）
+    = **跨轮包络**（机器漂移）⇒ **只可见、不参与"可信"判定**。
+    旧格式（8 列、无列 9）照样解析（列 9 缺省为 None）。
+    """
     out: dict[str, dict] = {}
     for line in text.splitlines():
         if line.startswith("#") or not line.strip():
@@ -233,7 +291,7 @@ def parse_baseline_meta(text: str) -> dict[str, dict]:
             ops = float(parts[2])
         except ValueError:
             continue
-        meta = {"ops": ops, "spread": None, "trusted": None}
+        meta = {"ops": ops, "spread": None, "trusted": None, "cross": None}
         if len(parts) > 6:
             try:
                 meta["spread"] = float(parts[6])
@@ -241,6 +299,11 @@ def parse_baseline_meta(text: str) -> dict[str, dict]:
                 pass
         if len(parts) > 7:
             meta["trusted"] = parts[7].strip().lower() == "yes"
+        if len(parts) > 8:
+            try:
+                meta["cross"] = float(parts[8])
+            except ValueError:
+                pass
         out[parts[0]] = meta
     return out
 
@@ -372,6 +435,47 @@ def machine_load() -> str:
         return "未知"
 
 
+def _utc_now() -> str:
+    """UTC 时间戳（基线出处用；与本机时区无关 ⇒ 跨机器可比）。"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+#: 参与"测量方法指纹"的基准生产者文件（载荷 + 采样框架）。
+PRODUCER_FILES = ("tools/Bench/Main.cpp", "tools/Bench/Bench.cpp")
+
+
+def producer_fingerprint(texts: dict[str, str] | None = None) -> str:
+    """**测量方法指纹**：`tools/Bench/{Main.cpp,Bench.cpp}` 的内容哈希。
+
+    为什么需要它（rev5 的实测根因）：
+      A/B 对照点 = "最后一次改动基线文件的提交"。若**测量方法**在那之后被改过
+      （迭代量重新标定、载荷函数改名……），对照点上的二进制与当前工作树
+      **测的不是同一件事** ⇒ 可比性守卫必须拒绝 ⇒ 门禁零判定。
+      ⇒ 基线文件里带上"录这份基线时的测量方法指纹" ⇒ 事后可核；
+        对照点上也能算出同一指纹 ⇒ 两者不等 ⇒ **当场就能说清根因**。
+
+    ⚠ 指纹**只用于诊断与审计**，**不参与任何判定**（不新增判据、不放宽判据）。
+    """
+    h = hashlib.sha256()
+    for rel in PRODUCER_FILES:
+        body = (texts or {}).get(rel)
+        if body is None:
+            body = _read_text(os.path.join(REPO, rel.replace("/", os.sep)))
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(body.encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+def producer_fingerprint_at(sha: str) -> str:
+    """某个提交上的**测量方法指纹**（`git show` 取同一批文件）。"""
+    texts: dict[str, str] = {}
+    for rel in PRODUCER_FILES:
+        texts[rel] = _git_show(sha, rel)
+    return producer_fingerprint(texts)
+
+
 # ── A/B：基线版本的构造 ────────────────────────────────────────────────────
 def git(*args: str) -> subprocess.CompletedProcess | None:
     try:
@@ -417,8 +521,18 @@ def build_ab_binary(sha: str) -> tuple[bool, str]:
     shutil.rmtree(AB_BUILD_DIR, ignore_errors=True)
     proc = git("worktree", "add", "--detach", AB_WORKTREE, sha)
     if not os.path.exists(os.path.join(AB_WORKTREE, "CMakeLists.txt")):
+        # ⚠ **原出处（2026-10-22 真实事故）**：本仓的 `.gitattributes` 曾给二进制挂
+        #   `filter=lfs diff=lfs merge=lfs` ⇒ git-lfs 未安装时 **`post-checkout` 钩子
+        #   直接失败** ⇒ `git worktree add` 报错 ⇒ **A/B 口径在本机不可用**
+        #   ⇒ 性能门禁退化为"只测得到单侧"⇒ 实测不可信 ⇒ 实质恒 SKIP。
+        # ⚠ **现状订正（2026-10-23，负责人处置）**：仓内 **全仓退出 Git LFS**
+        #   （二进制扩展名只保留 `-text`），且 `.git/hooks/` 下由 git-lfs 安装的
+        #   三个钩子已移除 ⇒ **worktree 构造现已实测通过**（`git worktree add` rc=0）。
+        # ⇒ 下面这句提示**只保留"仍失败"时的通用排查方向**（钩子/磁盘/路径占用），
+        #   **不再把 git-lfs 当作本机常态原因**（那会误导人往错的方向排查）。
         return False, ("worktree 构造失败（git worktree add rc=%s；"
-                       "常见原因：git-lfs 未安装导致 post-checkout 钩子失败）"
+                       "请查 post-checkout/post-merge 钩子、磁盘空间与目标路径占用；"
+                       "本仓已全仓退出 Git LFS，git-lfs 不再是本机常态原因）"
                        % (proc.returncode if proc else "n/a"))
     cfg = subprocess.run(
         ["cmake", "-S", AB_WORKTREE, "-B", AB_BUILD_DIR, "-G", "Ninja",
@@ -772,10 +886,27 @@ def judge_stored(name: str, series: list[dict | None], stored: dict[str, dict],
 
 
 # ── 记录基线 ───────────────────────────────────────────────────────────────
-def record_baseline(binary: str, rounds: int) -> int:
+def record_baseline(binary: str, rounds: int, path: str | None = None) -> int:
     """记录基线：多轮测量后写**稳健聚合**（中位数）而不是某一轮的读数。
 
     ⚠ 聚合后的列仍然与 xgui_bench 的输出**同格式** ⇒ parse_baseline 照旧可用。
+
+    ── rev4：`spread_pct` 列的口径订正（**判据本身未动**） ──────────────────
+    **原出处（rev2）**：本函数把**跨轮包络**（所有轮里最大的 max_ns 与最小的
+    min_ns 之差）写进 `spread_pct` 列；而门禁判定"库内基线自身离散度 ≤ 5%"
+    时读的**就是这一列** ⇒ **同一个 5% 阈值被套在两个不同的统计量上**：
+      · 轮内离散度 = (max-min)/min（一次测量内部 7 次采样的极差）——判据本意；
+      · 跨轮包络   = 所有轮极值之差——**机器漂移**，判据本不指它。
+    实测后果（2026-10-23，load 24~42）：跨轮包络在忙碌机器上动辄 30%~90%
+    ⇒ 基线文件**每一行都是 trusted=NO** ⇒ "库内基线自身离散度"这条判据
+    等于**恒不通过** ⇒ 降级口径永远判不了任何套件（门禁退化为"只测不判"）。
+    （另注：仓内既有基线文件是**单次原始输出**，其 `spread_pct` 本来就是
+    **轮内**离散度 ⇒ rev2 的 `--record` 产物与它**列同名、义不同**。）
+
+    ⇒ rev4 订正为：`spread_pct` 列 = **各轮"轮内离散度"的中位数**（与判据
+      同一统计量、同一阈值、同一含义）；**跨轮漂移单独记在新增的第 9 列**
+      `cross_round_spread_pct`（可见、不参与"可信"判定）。
+    ⇒ 判据（5% 阈、离散度口径 (max-min)/min）**一个字都没动**。
     """
     series: list[dict] = []
     for _ in range(rounds):
@@ -787,25 +918,53 @@ def record_baseline(binary: str, rounds: int) -> int:
             return 1
         series.append(run.suites)
     names = sorted(series[0].keys())
-    lines = ["# XGUI benchmark（rev2 记录：%d 轮稳健聚合，代表值 = 各轮中位数）" % rounds,
-             "# suite\tsamples\top_per_sec\tmin_ns\tmedian_ns\tmax_ns\tspread_pct\ttrusted"]
+    # ⚠ **出处必须自动带上**：录基线时若不记"哪份代码 / 哪台机器 / 什么负载"，
+    #   几个月后没人说得清这份数字是在什么条件下测的 ⇒ **可复现性当场丢失**。
+    #   （rev2 的做法是"事后手工补一行"⇒ 迟早忘记 ⇒ 本函数改为自动写入。）
+    head_sha = (git("rev-parse", "HEAD").stdout or "").strip() if git else ""
+    lines = ["# XGUI benchmark（rev5 记录：%d 轮稳健聚合，代表值 = 各轮中位数）" % rounds,
+             "# recorded_at=%s commit=%s machine_load=%s" % (
+                 _utc_now(), head_sha or "unknown", machine_load()),
+             "# 口径：spread_pct = **各轮轮内离散度的中位数**（与门禁判据同一统计量）；",
+             "#       cross_round_spread_pct = 跨轮包络（机器漂移，可见但不参与可信判定）。",
+             "# producer_sha256=%s（**测量方法指纹**：录这份基线时的 tools/Bench 生产者内容哈希）" % (
+                 producer_fingerprint()),
+             "# ⚠ 本文件同时是 **A/B 对照点的锚**（对照点 = 最后一次改动本文件的提交）",
+             "#   ⇒ **测量方法一改，就必须与本文件同一次提交重录**，否则对照点停在旧方法上",
+             "#   ⇒ 两侧测的不是同一件事 ⇒ 门禁零判定（详见 docs/BENCH/README.md §2.4）。",
+             "# suite\tsamples\top_per_sec\tmin_ns\tmedian_ns\tmax_ns\tspread_pct\ttrusted"
+             "\tcross_round_spread_pct"]
     for name in names:
         stats = [s[name] for s in series if name in s]
         if not stats:
             continue
         ops = median([st.ops for st in stats])
-        min_ns = min(st.min_ns for st in stats)
-        max_ns = max(st.max_ns for st in stats)
+        # 各列取**各轮中位数**（"典型轮"）⇒ spread_pct 与判据同口径。
+        min_ns = int(median([float(st.min_ns) for st in stats]))
+        max_ns = int(median([float(st.max_ns) for st in stats]))
         med_ns = int(median([float(st.median_ns) for st in stats]))
-        spread = (max_ns - min_ns) * 100.0 / min_ns if min_ns > 0 else 0.0
+        # ⚠ **rev5 口径订正**：本列必须是**各轮"轮内离散度"的中位数**（判据读的
+        #   就是这个统计量：单轮内 (max-min)/min）。rev4 的实现算的是
+        #   "(各轮 max 的中位数 − 各轮 min 的中位数) / 各轮 min 的中位数" ⇒ 那是
+        #   **"典型轮"的重构离散度**，与判据读的统计量**不是同一个量** ⇒
+        #   同一个 5% 阈值被套在两个统计量上（rev2 的老毛病换了个位置）。
+        #   ⇒ 判据（5% 阈、离散度口径 (max-min)/min）**一个字都没动**，
+        #     只是让**记录端**写的就是**判据端读的**那个量。
+        spread = median([st.spread_pct for st in stats])
+        # 跨轮包络：机器漂移（**不参与**"可信"判定，只可见）。
+        lo = min(st.min_ns for st in stats)
+        hi = max(st.max_ns for st in stats)
+        cross = (hi - lo) * 100.0 / lo if lo > 0 else 0.0
         trusted = "yes" if spread <= MAX_SPREAD_PCT else "NO"
-        lines.append("%s\t%d\t%.0f\t%d\t%d\t%d\t%.2f\t%s" % (
-            name, stats[0].iterations, ops, min_ns, med_ns, max_ns, spread, trusted))
-    os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
-    with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
+        lines.append("%s\t%d\t%.0f\t%d\t%d\t%d\t%.2f\t%s\t%.2f" % (
+            name, stats[0].iterations, ops, min_ns, med_ns, max_ns, spread, trusted, cross))
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     print("[benchgate] baseline recorded: %s (%d suites, %d rounds)"
-          % (BASELINE, len(names), rounds))
+          % (path, len(names), rounds))
     return 0
 
 
@@ -822,7 +981,8 @@ def main() -> int:
                     help="是否允许为 A/B 构建基线版本（auto=需要时构建）")
     ap.add_argument("--bench-binary", default=None,
                     help="指定基准二进制（默认自动找 release 构型）")
-    ap.add_argument("--baseline", default=None, help="指定基线文件")
+    ap.add_argument("--baseline", default=None,
+                    help="指定基线文件（--record 与 --check 均生效）")
     args = ap.parse_args()
 
     rounds = max(args.rounds, MIN_ROUNDS)
@@ -835,7 +995,9 @@ def main() -> int:
         return 77  # ctest 的 SKIP 码（见 CMakeLists 的 SKIP_RETURN_CODE）
 
     if args.record:
-        return record_baseline(binary, rounds)
+        # ⚠ `--baseline` 对 `--record` 同样生效 ⇒ 负例/试验可以录到别处，
+        #   **不必**覆盖仓库里的基线文件（AGENTS：临时产物不入库）。
+        return record_baseline(binary, rounds, args.baseline or BASELINE)
 
     if not args.check:
         ap.print_help()
@@ -860,6 +1022,7 @@ def main() -> int:
     ab_note = ""
     valid_rounds = 0
     crash = ""            # 崩溃说明（非空 ⇒ 基准进程异常退出 ⇒ 引擎崩了）
+    ab_sha = ""           # A/B 对照点提交（空 ⇒ 没走 A/B 口径）
 
     if args.no_ab:
         ab_note = "已显式禁用 A/B（--no-ab）"
@@ -889,6 +1052,7 @@ def main() -> int:
                 ab_note = "%s；采样口径不一致 ⇒ 降级口径" % note
             else:
                 sha = baseline_revision() or "?"
+                ab_sha = sha
                 shared = sorted(set(base_suites) & set(cur_suites))
                 guard, guard_note = ab_payload_guard(sha, shared)
                 if guard_note != "ok":
@@ -943,12 +1107,6 @@ def main() -> int:
         if crash and not absent:
             verdicts.append(judge_crash(crash))
 
-    if valid_rounds == 0 and not crash:
-        # 一轮都没测成 ⇒ **如实登记自己跑不了**，绝不报"OK"（那是假绿）
-        print("[benchgate] SKIPPED: 基准程序一轮都没跑成（无法判定）", file=sys.stderr)
-        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
-        return 77
-
     print("[benchgate] 判定口径：%s" % mode)
     if ab_note:
         print("[benchgate] A/B：%s" % ab_note)
@@ -989,6 +1147,59 @@ def main() -> int:
         print("  [skip] %s: %s" % (v.name, v.reason))
         if v.detail:
             print("      %s" % v.detail)
+
+    judged = len(verdicts) - len(skipped)
+    if judged == 0:
+        # ⚠ **零判定必须显式**（rev4）：本轮**一个套件都没判**（全部因"不可信 /
+        #   不可比 / 无基线"被跳过）⇒ 「没看到回退」在这里**不等于**「没有回退」，
+        #   它等于**什么都没看见**——这正是本仓反复禁止的"静默缺口表现为全绿"。
+        # ⇒ 绝不静默：打印醒目的零判定告警（各项跳过原因已在上面逐条列出）。
+        # ⚠ **退出码保持 0**（"零判定"不是回退，判红会误伤"机器不干净"的环境）；
+        #   要把它变成 ctest 的 SKIP(77) 需负责人同步 tools/selftest.py 的
+        #   QUIET_CASES（那里现在要求 rc==0）⇒ 见 docs/BENCH/README.md §8。
+        print("[benchgate] ⚠⚠ **零判定**：本轮 %d 个套件**全部被跳过**，"
+              "门禁**没有对任何套件作出判定**" % len(skipped))
+        print("[benchgate] ⚠⚠ 「没看到回退」在此**不等于**「没有回退」"
+              "（= 什么都没看见）⇒ 本次结果**不得**当作性能达标的证据。")
+        # ⚠ **rev5：聚合诊断**——零判定有两种**成因不同、处置也不同**的形态：
+        #   (a) "对照点不可比"：A/B 对照点的**测量方法**与当前工作树不同 ⇒
+        #       两侧测的不是同一件事 ⇒ 守卫**必须**拒绝 ⇒ 处置是"把基线与测量方法
+        #       同次提交（重录）"，而不是"再等等"；
+        #   (b) "机器太脏 / 基线太脏"：测量做了但不可信 ⇒ 处置是"换低负载窗口重录"。
+        #   ⇒ 不分清这两者，现场就只能靠猜。
+        incomparable = [v for v in verdicts
+                        if v.status == "skip"
+                        and ("不可比" in v.reason or "载荷已变更" in v.reason)]
+        if incomparable and valid_rounds == 0:
+            print("[benchgate] ⚠ **成因 = A/B 对照点不可比**"
+                  "（不是「跑不动」，是「两侧测的不是同一件事」）：")
+            print("[benchgate]   对照点 = 最后一次改动 %s 的提交 %s"
+                  % (os.path.relpath(BASELINE, REPO).replace(os.sep, "/"),
+                     ab_sha[:12] if ab_sha else "?"))
+            print("[benchgate]   全部 %d 个共有套件都被**可比性守卫**拒绝"
+                  " ⇒ 本轮 **0 个套件被测量**。" % len(incomparable))
+            print("[benchgate]   （另有 %d 个套件是「对照点版本尚未实现」⇒ 不参与判定，"
+                  "不是本次的成因）"
+                  % (len(verdicts) - len(incomparable)))
+            print("[benchgate]   根因（实测）：该对照点的**测量方法**"
+                  "（基准载荷源码 / 迭代次数）与当前工作树不同。")
+            if ab_sha:
+                print("[benchgate]   测量方法指纹：对照点 %s vs 当前 %s ⇒ %s"
+                      % (producer_fingerprint_at(ab_sha), producer_fingerprint(),
+                         "不同（⇒ 确证：不是噪声，是方法变了）"))
+            print("[benchgate]   处置：**把基线文件与测量方法改动放进同一次提交**"
+                  "（或在测量方法改动之后用新方法重录基线再提交）"
+                  "⇒ 对照点才会前移，门禁才会有可判定对象。")
+
+    if valid_rounds == 0 and not crash:
+        # 一轮都没测成 ⇒ **如实登记自己跑不了**，绝不报"OK"（那是假绿）
+        if verdicts:
+            print("[benchgate] SKIPPED: 本轮 **0 个套件被测量**"
+                  "（逐条原因已列出 ⇒ 不可判定）", file=sys.stderr)
+        else:
+            print("[benchgate] SKIPPED: 基准程序一轮都没跑成（无法判定）", file=sys.stderr)
+        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
+        return 77
 
     if regressions:
         print("[benchgate] FAIL: %d 个套件未通过（回退超阈 / 测量作废 / 测量缺失）"

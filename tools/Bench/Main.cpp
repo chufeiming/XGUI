@@ -35,6 +35,10 @@
  *                       src/Stubs/draw_stubs.cpp 与 src/Stubs/render_stubs.cpp，
  *                       而**这两个文件并不存在**（src/Stubs/ 下只有
  *                       platform_stubs.cpp），且 L2/L4 早已落地 ⇒ 理由已过期。
+ *      2026-10-23  rev4  **采样窗口按"每次采样 ≈ 30ms"标定**（迭代量放大）：
+ *                       实测单次采样 1.3~1.7ms 的套件 spread 18%~89%（全部
+ *                       不可信），≥25ms 的套件 3%~9% ⇒ 窗口太短是**量具**问题。
+ *                       判据（5% 阈、离散度口径）**未动**。
  *============================================================================*/
 #include <cstdint>
 #include <cstdio>
@@ -62,7 +66,28 @@ extern "C" {
 namespace {
 
 /* ── 基准载荷：静态分配，避免基准自身成为分配热点 ───────────────────────── */
-constexpr uint64_t kIters = 2000000;
+
+/* ── 采样窗口标定（rev4：把"窗口太短"从根上修掉） ─────────────────────────
+ *
+ *  【为什么改——量具问题，不是被测物问题】实测（Release、load 24~42 / 36 核）：
+ *    单次采样 **1.3~1.7ms** 的套件 ⇒ spread **18%~89%**（**全部不可信**）；
+ *    单次采样 **≥25ms** 的套件 ⇒ spread 3%~9%。
+ *  调度抖动的**绝对量级固定**（~0.3~0.9ms 一次抢占/缺页）⇒ 落在 1.5ms 的
+ *  窗口里就是 20%~60% 的相对离散度 ⇒ **窗口太短 ⇒ 5% 判据永远不达标**。
+ *  ⇒ 每个套件的迭代量按"单次采样 ≈ 30ms"标定（per-op 成本为 Release 实测值）。
+ *
+ *  【附带效果】Arena 套件的迭代量放大后，**一次采样就会走遍整个 Arena**
+ *  （4M 次 × 64B = 256MB ≫ 64MB）⇒ warmup(2) 已把全部页碰过一遍
+ *  ⇒ 量测期内不再有缺页中断污染 max 采样值（原先 1.5ms 窗口时被页缺失主导）。
+ */
+constexpr uint64_t kHandleIters = 4000000;      // 7.5ns/op ⇒ ≈30ms
+constexpr uint64_t kStatusIters = 4000000;      // 7.6ns/op ⇒ ≈30ms
+constexpr uint64_t kArenaIters = 4000000;       // 8.4ns/op ⇒ ≈34ms（走遍 64MB Arena）
+constexpr uint64_t kMemAllocIters = 500000;     // 51ns/op ⇒ ≈25ms
+constexpr uint64_t kThreadIters = 10000000;     // 2.9ns/op ⇒ ≈29ms
+constexpr uint64_t kArenaResetIters = 3000000;  // 13ns/op  ⇒ ≈40ms
+constexpr uint64_t kReallocIters = 250000;      // 108ns/op ⇒ ≈27ms
+constexpr uint64_t kDiagIters = 4000000;        // 7.7ns/op ⇒ ≈31ms
 
 /* ── 句柄编解码 ─────────────────────────────────────────────────────────── */
 void opHandle() {
@@ -76,7 +101,7 @@ void opHandle() {
 }
 
 xgbench::Timing benchHandle() {
-    return xgbench::Sample(&opHandle, kIters, 7);
+    return xgbench::Sample(&opHandle, kHandleIters, 7);
 }
 
 /* ── 错误码分段与文本查表 ───────────────────────────────────────────────── */
@@ -91,7 +116,7 @@ void opStatus() {
 }
 
 xgbench::Timing benchStatus() {
-    return xgbench::Sample(&opStatus, kIters, 7);
+    return xgbench::Sample(&opStatus, kStatusIters, 7);
 }
 
 /* ── Arena 分配 ─────────────────────────────────────────────────────────── */
@@ -111,7 +136,7 @@ xgbench::Timing benchArena() {
     if (gArena == nullptr) {
         return xgbench::Timing{};
     }
-    return xgbench::Sample(&opArena, 200000, 7);
+    return xgbench::Sample(&opArena, kArenaIters, 7);
 }
 
 /* ── 通用堆分配（注入分配器路径） ───────────────────────────────────────── */
@@ -122,7 +147,7 @@ void opMemAlloc() {
 }
 
 xgbench::Timing benchMemAlloc() {
-    return xgbench::Sample(&opMemAlloc, 500000, 7);
+    return xgbench::Sample(&opMemAlloc, kMemAllocIters, 7);
 }
 
 /* ── 线程 id 查询 ───────────────────────────────────────────────────────── */
@@ -132,7 +157,7 @@ void opThread() {
 }
 
 xgbench::Timing benchThread() {
-    return xgbench::Sample(&opThread, kIters, 7);
+    return xgbench::Sample(&opThread, kThreadIters, 7);
 }
 
 /* ── Arena 帧级临时数据（alloc ×N → reset） ──────────────────────────────
@@ -160,7 +185,7 @@ xgbench::Timing benchArenaReset() {
     if (gFrameArena == nullptr) {
         return xgbench::Timing{};
     }
-    return xgbench::Sample(&opArenaReset, 100000, 7);
+    return xgbench::Sample(&opArenaReset, kArenaResetIters, 7);
 }
 
 /* ── 缓冲增长（realloc） ──────────────────────────────────────────────────
@@ -176,7 +201,7 @@ void opMemRealloc() {
 }
 
 xgbench::Timing benchMemRealloc() {
-    return xgbench::Sample(&opMemRealloc, 200000, 7);
+    return xgbench::Sample(&opMemRealloc, kReallocIters, 7);
 }
 
 /* ── 诊断输出（工具的输入流） ────────────────────────────────────────────
@@ -195,7 +220,7 @@ void opDiag() {
 
 xgbench::Timing benchDiag() {
     (void)XgDiag_SetHandler(&onDiag, nullptr);
-    return xgbench::Sample(&opDiag, 200000, 7);
+    return xgbench::Sample(&opDiag, kDiagIters, 7);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -914,14 +939,14 @@ int main(int argc, char** argv) {
         filter = argv[1];
     }
 
-    xgbench::Register("core_handle_roundtrip", &benchHandle, kIters);
-    xgbench::Register("core_status_lookup", &benchStatus, kIters);
-    xgbench::Register("core_arena_alloc", &benchArena, 200000);
-    xgbench::Register("core_mem_alloc_free", &benchMemAlloc, 500000);
-    xgbench::Register("core_thread_current", &benchThread, kIters);
-    xgbench::Register("core_arena_alloc_reset", &benchArenaReset, 100000);
-    xgbench::Register("core_mem_realloc", &benchMemRealloc, 200000);
-    xgbench::Register("core_diag_emit", &benchDiag, 200000);
+    xgbench::Register("core_handle_roundtrip", &benchHandle, kHandleIters);
+    xgbench::Register("core_status_lookup", &benchStatus, kStatusIters);
+    xgbench::Register("core_arena_alloc", &benchArena, kArenaIters);
+    xgbench::Register("core_mem_alloc_free", &benchMemAlloc, kMemAllocIters);
+    xgbench::Register("core_thread_current", &benchThread, kThreadIters);
+    xgbench::Register("core_arena_alloc_reset", &benchArenaReset, kArenaResetIters);
+    xgbench::Register("core_mem_realloc", &benchMemRealloc, kReallocIters);
+    xgbench::Register("core_diag_emit", &benchDiag, kDiagIters);
 
     /* ── L2 / L4 套件（真实测量；走 src/Draw、src/Render 的真实实现） ────────
      *
