@@ -145,7 +145,8 @@ examples/       6 个示例应用      tools/gallery 等工具体验程序
 
 | 洞 | 状态 | 清偿条件 |
 |---|---|---|
-| `xgui_gate_golden` 逐像素黄金快照 | **SKIPPED(77)** | 基线是 Git LFS 指针，本机无 git-lfs ⇒ 需生成真实基线 |
+| `xgui_gate_golden` 逐像素黄金快照 | **已清偿**（原为常暗 77） | 基线以**裸 PNG** 入库（`.gitattributes` 黄金基线 LFS 例外）⇒ 门禁在**任何能构建本仓的机器**上真跑，判红/判绿/跳过三态齐备；改渲染必然判红（须走 `snapshot-accept` 重录） |
+| `xgui_gate_benchgate` 性能基线 A/B | **SKIPPED(77)**（默认 Debug 构型下无产出者） | 需 Release 构型产出 `xgui_bench`：`tools/build_wsl.sh build release` |
 | 仓库无 CI | 未建立 | 需先有远端仓库（当前为纯本地仓库） |
 | `XGUI_WITH_GTEST` 离线开关 | **无效** | 仓内无拉取逻辑，选它不会有任何效果 |
 

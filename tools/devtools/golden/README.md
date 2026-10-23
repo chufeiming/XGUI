@@ -76,12 +76,15 @@ python3 tools/golden.py --dump-pixel 2,1 --current a.png
 | `FAIL` | 有像素超出容差 | 1 |
 | `SIZE-MISMATCH` | 基线与当前尺寸不同（报告两个尺寸） | 1 |
 | `ERROR` | PNG 读回失败 / 当前渲染缺失 | 1 |
-| `SKIPPED` | **基线尚未生成**（或场景清单为空） | 0，但输出带 `SKIPPED` 字样 |
+| `SKIPPED` | **判不了**：基线缺失 / 基线是 LFS 指针 / **产出者未构建**（环境未就绪）/ 清单为空 | **77**（清单模式，ctest 的 SKIP 码）；单对文件模式 0，但输出带 `SKIPPED` 字样 |
 | `RECORDED` | `--record` 已写入基线 | 0 |
 
-> **SKIPPED 不是通过**：退出码是 0（门禁编排据此不判红），但输出里带
-> `SKIPPED` 与"基线尚未生成"，`tools/gates.py` 会把它登记为
-> **"已登记的门禁空洞"**并在汇总里显式提示。**不得**把 SKIPPED 当绿灯。
+> **SKIPPED 不是通过**：清单模式返回 **77**（ctest 的 SKIP 码）⇒ ctest 显示
+> "Skipped" 而**不是** "Passed"——返回 0 就是 **SKIPPED 冒充通过**（本仓明令
+> 禁止的假绿）。单对文件模式返回 0，但输出里带 `SKIPPED` 字样。
+> **"跑不了" ≠ "判红"**：产出者未构建 / 基线缺失 / 基线是 LFS 指针 ⇒ 报 77
+> （环境未就绪）；而"产出者**跑起来了**却失败"（非零退出码 / 产出物缺失 /
+> 超时）⇒ 才是判红（那是产品侧的问题）。
 
 ---
 
@@ -101,8 +104,9 @@ name <TAB> tolerance <TAB> baseline <TAB> current
 | `current` | 当前渲染 PNG 路径（相对清单目录；`-` 或留空 = 默认 `<构建目录>/golden/<name>.png`，可用环境变量 `XGUI_GOLDEN_CURRENT_DIR` 覆盖构建目录） |
 
 > **清单里登记的场景 = 必须有基线**：登记即承诺，缺基线会报 SKIPPED 提醒。
-> 当前清单**为空**——离屏表面（L1）与绘制实现（L2/L4）尚未落地，**没有产出者**，
-> 故没有基线可生成。产出者落地后再逐场景登记。
+> 场景清单**已非空**：`drawbench`（`tools/drawbench` 产出，容差档 `none`），
+> 其基线 `tests/Golden/drawbench.png` **已入库**⇒ 门禁在**任何能构建本仓的机器**
+> 上都能真跑（不再因基线是 LFS 指针而恒暗）。
 
 ---
 
@@ -112,8 +116,11 @@ name <TAB> tolerance <TAB> baseline <TAB> current
   变成"符合新基线"（16 篇 §2）。
 - **基线变更须走 `snapshot-accept` 标签**：审查者必须能看出基线差异是
   **预期改进**还是**意外退化**。
-- **基线文件走 Git LFS**（`.gitattributes` 已登记 `*.png filter=lfs`）：
-  快照是二进制资产，不适合进 Git 对象库。
+- **基线文件不走 Git LFS**（`.gitattributes` 里黄金基线路径显式取消 LFS 过滤器：
+  `-filter -diff -merge -text`）：门禁必须能在**任何能构建本仓的机器**上跑，
+  不能依赖"机器上恰好装了 git-lfs"——否则基线被检出成 LFS 指针，门禁恒暗
+  （SKIPPED），恒暗与"全绿"一样不携带任何信息。其余二进制资产（字体/模型等）
+  **继续走 LFS**。
 - 快照属**平台/字体/驱动敏感**资产：换字体、换驱动、换 DPI 标度后，
   必须**重录基线并走评审**，否则门禁会持续判红（那是正确行为，不是误报）。
 
