@@ -33,11 +33,12 @@
  *      **管理器的几何是"约束图的预设"**：Flex / Grid / Stack 的摆放先算出来，
  *      再由**显式约束的求解结果覆盖位置**（显式声明优先于预设）。
  *
- *      **方向翻转只发生在"边的物理解释"这一层**（`edgeOffsetOf`）：约束图里写的
+ *      **方向翻转落在两处**：① **边的物理解释**（`edgeOffsetOf`）——约束图里写的
  *      是**逻辑边**（START/END），方向翻转时约束本身不用重写，只有"起止"的
- *      物理含义翻转（08 篇 §8）⇒ 同一份约束在 LTR/RTL 下自动得到镜像摆放。
- *      锚定规格展开出的约束边同样走这条路径（AnchorRules.h）⇒ **同一份锚定
- *      规格在 LTR/RTL 下写法不变**。
+ *      物理含义翻转（08 篇 §8）⇒ 同一份约束在 LTR/RTL 下自动得到镜像摆放；锚定
+ *      规格展开出的约束边同样走这条路径 ⇒ **同一份锚定规格写法不变**。② **流式
+ *      排列的主轴**（`placeFlex` / `placeGrid` 按**逻辑起边**量距）⇒ RTL 下水平
+ *      主轴逐项镜像、**垂直轴不受影响**；绝对定位是**物理逃生口**，不翻转。
  *
  *      **锚定与绝对定位的落点**：锚定在求解前展开成两条约束边（与 Flex/Grid
  *      同源）；绝对定位的子项在 `layoutChildren` 里被**移出流式排列**但保留在
@@ -67,6 +68,9 @@
  *                       感知**（edgeOffsetOf 是方向翻转的唯一落点）；锚定规格在
  *                       求解前展开成约束边；绝对定位子项移出流式排列但保留子项
  *                       身份；新增"绑定子树全量失效"（方向切换 ⇒ 重排）
+ *      2026-10-23  rev4  **流式排列的主轴方向由布局的 direction 决定**（08 篇 §8）：
+ *                       Flex 主轴按逻辑起边量距、Grid 列轨道在 RTL 下镜像 ⇒ 行内
+ *                       排列从右到左；垂直轴不变；绝对定位仍不翻转
  *============================================================================*/
 #include "Layout/Internal/AnchorRules.h"
 #include "Layout/Internal/ConstraintStore.h"
@@ -649,7 +653,9 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
         freeSpace = mainSize - total;
     }
 
-    /* justify：决定起始偏移与额外的项间间距。 */
+    /* justify：决定起始偏移与额外的项间间距。
+     * ⚠ 偏移量从**逻辑起边**量起（不是物理左边）⇒ RTL 下 JUSTIFY_START 即"贴右"
+     *   （08 篇 §8：START / END 是**逻辑边**，只随方向改变而解释不同）。 */
     float offset = 0.0f;
     float extra = 0.0f;
     const float space = freeSpace;
@@ -698,11 +704,26 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
         }
     }
 
-    float cursor = mainStart + offset;
+    /* 主轴按**逻辑方向**摆放（08 篇 §8）：`d` = 距**逻辑起边**的距离。
+     *  · 水平主轴：RTL 时逻辑起边 = 右 ⇒ 物理位置逐项镜像（行内排列从右到左）。
+     *  · 垂直主轴：**不随方向改变**（方向只影响水平轴，08 篇 §13.3.1 B5-2）。
+     * 镜像是**精确**的：LTR 下 [x, x+w) 的项在 RTL 下落在 [2c−x−w, 2c−x)（c = 容器
+     * 水平中心）⇒ 宽度 / 高度逐位不变，只有位置与顺序翻转。 */
+    const bool rtlMain = (main == 0) && isRtlLayout(obj);
+    float d = offset;
     for (size_t i = 0u; i < count; ++i) {
         const float mainExtent = sizes[i];
         const float childCross = knownSizeOf(reg, seq[i], cross);
-        const int32_t align = flexAlignOf(items, obj, seq[i]);
+        int32_t align = flexAlignOf(items, obj, seq[i]);
+        /* 交叉轴若是**水平轴**（主轴垂直）⇒ 交叉轴对齐是**逻辑**的（与 08 篇
+         * §13.2 的 Stack 口径同款）：RTL 下"起始边"= 右、"终止边"= 左。 */
+        if (cross == 0 && isRtlLayout(obj)) {
+            if (align == kStackAlignStart) {
+                align = kStackAlignEnd;
+            } else if (align == kStackAlignEnd) {
+                align = kStackAlignStart;
+            }
+        }
         float childCrossStart = crossStart;
         float childCrossExtent = childCross;
         if (align == kStackAlignStretch) {
@@ -725,13 +746,13 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
 
         XgRectF out = rect;
         if (main == 0) {
-            out.origin.x = cursor;
+            out.origin.x = rtlMain ? (mainStart + mainSize - d - mainExtent) : (mainStart + d);
             out.origin.y = childCrossStart;
             out.size.width = mainExtent;
             out.size.height = childCrossExtent;
         } else {
             out.origin.x = childCrossStart;
-            out.origin.y = cursor;
+            out.origin.y = mainStart + d;
             out.size.width = childCrossExtent;
             out.size.height = mainExtent;
         }
@@ -741,7 +762,7 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
         /* 反方向：写回到原序号。 */
         const size_t slot = flexIsReversed(obj) ? (count - 1u - i) : i;
         outRects[slot] = out;
-        cursor += mainExtent + obj.gap + extra;
+        d += mainExtent + obj.gap + extra;
     }
 }
 
@@ -860,7 +881,13 @@ void placeGrid(const LayoutObject& obj, const XgRectF& rect,
             h = 0.0f;
         }
         XgRectF out = rect;
-        out.origin.x = colPos[c0];
+        /* 列轨道按**逻辑方向**摆放（08 篇 §8）：列 0 在**逻辑起边** ⇒ RTL 下逻辑
+         * 起边 = 右 ⇒ 第 0 列贴右、列序从右往左。整组（可能跨多列）作为一个整体
+         * 在右边界内镜像 ⇒ 跨列子项的宽度与间隙**逐位不变**。
+         * 行轨道**不随方向改变**（方向只影响水平轴）。 */
+        out.origin.x = isRtlLayout(obj)
+                          ? (rect.origin.x + rect.size.width - (colPos[c0] - rect.origin.x) - w)
+                          : colPos[c0];
         out.origin.y = rowPos[r0];
         out.size.width = w;
         out.size.height = h;
