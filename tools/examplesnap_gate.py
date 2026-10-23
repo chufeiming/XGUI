@@ -5,10 +5,15 @@
 #  职责：把示例界面**离屏渲染**出来的像素数据与入库基线比对，判红/判绿。
 #
 #  三条纪律（与 tools/golden.py 同源，但基线形态不同）：
-#    1. **基线缺失 = SKIPPED（77），不是通过**：本机没装 git-lfs ⇒ PNG 基线恒为
-#       132 字节的 LFS 指针 ⇒ 门禁恒 SKIPPED ⇒ "门禁在跑"是假的。
+#    1. **基线缺失 = SKIPPED（77），不是通过**：
+#       > **原出处（2026-10-22 真实事故）**：本机没装 git-lfs ⇒ PNG 基线恒为
+#       > 132 字节的 LFS 指针 ⇒ 门禁恒 SKIPPED ⇒ "门禁在跑"是假的。
+#       > **现状订正（2026-10-23，负责人处置）**：仓内 `.gitattributes` 已改为
+#       > **全仓退出 Git LFS**（二进制扩展名只保留 `-text`，不挂 filter/diff/merge）
+#       > ⇒ 上述"PNG 基线恒为指针"的**前提已不成立**（基线以裸文件入库）。
+#       > 但纪律本身**不变**：**判不了必须报 77，绝不报 0**。
 #       ⇒ 本门禁的基线是**纯文本**（逐像素 sha256 + 尺寸 + 64×64 块的内容
-#       像素统计）⇒ 不走 LFS ⇒ **可入库、可 diff、可评审、可进 ctest**，
+#       像素统计）⇒ **可入库、可 diff、可评审、可进 ctest**，
 #       且在本机真能判红。
 #    2. **必须报差异**：只报"通过/失败"是不合格的——差异要落到"哪个示例、
 #       哪个控件、哪一块、期望值 vs 实测值"。
@@ -262,7 +267,7 @@ def summarize_change(line: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="examplesnap_gate.py",
-        description="XGUI 示例层像素黄金快照门禁（文本基线；不进 Git LFS）",
+        description="XGUI 示例层像素黄金快照门禁（文本基线；仓内已全仓退出 Git LFS）",
     )
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--record", action="store_true", help="把当前渲染记为基线（字节级复制）")

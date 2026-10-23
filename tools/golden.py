@@ -135,6 +135,13 @@ class LfsPointerError(PngError):
     （像是渲染坏了，其实是**存储格式 + 环境**问题）。
     ⇒ 现在：**指针 ⇒ 报 77（SKIPPED）**并给出可执行的处置（`git lfs install && git lfs pull`），
     **既不是绿、也不是红** —— 这就是"门禁的失败信息必须指向真实原因"。
+
+    ⚠ **现状订正（2026-10-23，负责人处置）**：仓内 `.gitattributes` 已改为**全仓退出
+    Git LFS**（二进制扩展名只保留 `-text`，不挂 filter/diff/merge）⇒ **当前仓的黄金
+    基线以裸 PNG 入库**，不会再被检出成指针 ⇒ 上面那段事故的前提**已不成立**。
+    ⇒ 但**本段检测逻辑必须保留**：它是**防御性兜底**——别的仓库 / 别的机器 /
+    **旧检出**（LFS 时代留下的基线）仍可能是指针 ⇒ 报 77 的语义**不变**。
+    ⇒ 它**不是**对现配置的依赖，删掉它等于把"拿到指针基线"这一情形变成判红。
     """
 
 
@@ -295,7 +302,8 @@ def read_png(path: str) -> Image:
     if data.startswith(LFS_POINTER_SIG):
         raise LfsPointerError(
             f"{path} 是 Git LFS 指针（{len(data)} 字节），不是真 PNG ⇒ "
-            "本机缺 git-lfs 或未拉取内容；处置：git lfs install && git lfs pull"
+            "本机缺 git-lfs 或未拉取内容（或该基线来自仍走 LFS 的旧检出）；"
+            "处置：git lfs install && git lfs pull"
         )
     return decode_png(data)
 
@@ -612,7 +620,8 @@ def run_case(case: Case, mode: str, max_samples: int) -> DiffReport:
     try:
         base = read_png(case.baseline)
     except LfsPointerError as exc:
-        # ⚠ **环境问题，不是数据损坏**：基线以 LFS 指针存在（本机缺 git-lfs）。
+        # ⚠ **环境问题，不是数据损坏**：基线以 LFS 指针存在（本机缺 git-lfs，
+        #    或该基线来自仍走 LFS 的旧检出 —— 仓内已全仓退出 LFS，见类注释）。
         #    ⇒ 报 **SKIPPED**（既不是绿、也不是红），并给出可执行的处置。
         rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
         rep.message = f"基线以 Git LFS 指针存在，本环境无法比对：{exc}"
