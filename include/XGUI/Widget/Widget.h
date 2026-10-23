@@ -53,6 +53,10 @@
  *                        "bounds 为零"处直接返回 ⇒ 公共面「样式 → 绘制」链
  *                        **结构性不可达**。本导出是那条链上唯一缺的一段。
  *                        **只新增一个导出，不改任何既有签名**。
+ *      2026-10-23  rev5  **批次 6 公共面冻结**（18 篇 §2.3.4 议题四）：
+ *                      · **追加** `XgWidget_SetBounds`（写控件分配矩形 ⇒ 根容器尺寸
+ *                        的**公共来源**；所有权边界：**宿主写根、布局写子** ⇒ 受布局
+ *                        管辖的子项会被下一次求解覆盖）；**不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_WIDGET_WIDGET_H
 #define XGUI_WIDGET_WIDGET_H
@@ -361,6 +365,36 @@ XgStatus XgWidget_SetKind(XgWidget w, XgWidgetKind kind);
  * @see XgWidget_QueueRelayout()
  */
 XgStatus XgWidget_AskBounds(XgWidget w, XgRectF* out);
+
+/**
+ * @brief 设置控件的分配矩形（写入口；`XgWidget_AskBounds` 的对偶）。[STABLE]
+ * @param[in] w    控件句柄。
+ * @param[in] rect 目标分配矩形（**父坐标系**；与 `XgLayout_Arrange` 对齐）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    w 无效，或 rect 为空，或 rect 的宽/高为负，或 rect 含 NaN/Inf。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_IN_USE       控件处于 DEFERRED_DELETE 态（已摘除待释放）。
+ * @note **为什么需要它**（批次 6 公共面冻结；18 篇 §2.3.4 议题四）：
+ *       公共面此前**没有任何写控件分配矩形的入口** ⇒ 根容器自身的尺寸**没有公共
+ *       来源**（宿主无法把窗口尺寸交给根控件）；而 `XgLayout_AskGeometry` 对
+ *       **容器自身**恒返回 `XG_NOT_FOUND`（它只查子项）⇒ 布局眼中的容器自身矩形
+ *       拿不到 ⇒ `XgWidget_SyncLayoutGeometry` 的"布局绑定在容器自己身上"这一支
+ *       只能拿容器**已有**的 bounds 原点当基准。本导出补的就是那个缺口。
+ * @note ⚠ **所有权边界（宿主拥有根容器矩形，布局拥有子树几何）**：
+ *       ① 本导出是**宿主写矩形**的入口；布局是**子树几何**的来源 ⇒ 对**根容器**
+ *          与**自由摆放（不参与布局）的控件**，本导出是权威写入口；
+ *       ② 对**受布局管理器管辖的子项**，本导出**不报错**，但其值会被**下一次布局
+ *          求解结果覆盖**（布局优先）——"宿主写根、布局写子"的分工由本契约表达，
+ *          **不靠文档提醒**（18 篇 §2.3.4 反向风险条）。
+ * @note 失败时**不改变**控件现有分配矩形（失败不写出参的同族纪律）。
+ * @note 成功后经 `XgWidget_AskBounds` 读回的值与传入值**逐位相等**。
+ * @note 设置后**复用**既有失效通路：几何类失效走 `XgWidget_QueueRelayout`、
+ *       外观类失效走 `XgWidget_QueueRepaint`（不另造一套传播）。
+ * @see XgWidget_AskBounds()
+ * @see XgWidget_SyncLayoutGeometry()
+ */
+XgStatus XgWidget_SetBounds(XgWidget w, const XgRectF* rect);
 
 /**
  * @brief 请求重排（几何类失效）。[STABLE]

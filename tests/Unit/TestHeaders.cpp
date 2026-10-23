@@ -18,7 +18,6 @@
  *        ③ 结构体的**字段偏移**（ABI 的实质是偏移，不只是顺序）；
  *        ④ 选项结构体**必须以 structSize 打头**（否则追加字段会造成静默越界读）；
  *        ⑤ 枚举**必须有 0 值哨兵**（零值哨兵是"未初始化"与"合法值"的分界）。
- *
  *      **为什么这些值得单独断言**：它们是"看起来对但实际会静默出错"的那些。
  *      快照比对能发现"你改了 X"，发现不了"你让 X 和 Y 撞了号"。
  *
@@ -52,8 +51,31 @@
  *                       `ClearAbsolute` 的签名与字段偏移；并以"**调用必失败**"
  *                       钉住本仓最核心的不变量——**绝不伪成功**（该断言在骨架期桩
  *                       与真实实现两种状态下都成立 ⇒ 不会随实现落地而失效）。
+ *      2026-10-23  rev5  追加**批次 6 议题四**的契约断言
+ *                       （`Batch6WidgetSetBoundsPublicSurfaceIsFrozen`）：钉住
+ *                       `XgWidget_SetBounds`（写控件分配矩形 ⇒ 根容器尺寸的公共
+ *                       来源）的签名，并以"**调用必失败**"写法钉住"绝不伪成功"
+ *                       （桩期与实现期都成立）；同时钉住**既有导出未变**
+ *                       （`XgWidget_AskBounds`/`XgWidget_SyncLayoutGeometry`）。
+ *      2026-10-23  rev6  追加**批次 6 议题二与议题一**的契约断言
+ *                       （`Batch6PluginAbiPublicSurfaceIsFrozen`、
+ *                       `Batch6FontSourceInjectionPublicSurfaceIsFrozen`）：
+ *                       ① 插件 ABI 面 —— 双符号名（宿主按名取符号 ⇒ 改名即生态
+ *                          断裂）、`XgPluginAbiInfo`/`XgPluginAbiVerdict` 的**字段
+ *                          偏移**（ABI 的实质是偏移）、`XG_PLUGIN_REJECT_*` 与
+ *                          `XG_ARCH_*` 的**枚举值**（枚举值即 ABI）、两个新导出的签名；
+ *                       ② 字体源注入面 —— TEXT 段错误码 6/7/8 的**段内序号**
+ *                          （只追加不复用）、能力位 `XG_FONT_CAP_*` 的**位值**
+ *                          （常量即契约，宿主按位探测）、新增导出的签名；
+ *                       两者同样以"**调用必失败**"写法钉住"绝不伪成功"，并钉住
+ *                       **既有导出未变**。
+ *                       ⚠ **本文件曾被三组并发写**（插件 ABI / 控件根矩形 / 字体源
+ *                          注入各写一段）⇒ 违反互斥路权 ⇒ 已**收归负责人独占**
+ *                          （AGENTS §3.5）⇒ 收口时按名核对三条钉子**并存、无重复
+ *                          include、互不覆盖**。
  *============================================================================*/
 #include <stddef.h>
+#include <string.h>
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -65,6 +87,7 @@
 #include "XGUI/App/Locale.h"
 #include "XGUI/App/Loop.h"
 #include "XGUI/App/Plugin.h"
+#include "XGUI/App/PluginAbi.h"
 #include "XGUI/App/Resource.h"
 #include "XGUI/Layout/Anchor.h"
 #include "XGUI/Layout/Layout.h"
@@ -75,6 +98,8 @@
 #include "XGUI/Shell/Shell.h"
 #include "XGUI/Shell/TitleBar.h"
 #include "XGUI/Shell/Tray.h"
+#include "XGUI/Text/Font.h"
+#include "XGUI/Text/FontDb.h"
 #include "XGUI/Widget/Widget.h"
 
 #ifdef __cplusplus
@@ -368,4 +393,206 @@ XG_CONTRACT_TEST(Headers, Batch5PublicSurfaceAdditionsAreFrozen) {
     XgStatus (*solve)(XgLayout, XgHandle, int32_t*) = &XgLayout_Solve;
     CHECK(!XG_SUCCEEDED(askGeometry(XG_HANDLE_NULL, XG_HANDLE_NULL, &rect)));
     CHECK(!XG_SUCCEEDED(solve(XG_HANDLE_NULL, XG_HANDLE_NULL, nullptr)));
+}
+
+/* ── 批次 6 议题二：通用插件 ABI（19 篇 §2.3）的新增公共面契约 ───────────────── */
+
+XG_CONTRACT_TEST(Headers, Batch6PluginAbiPublicSurfaceIsFrozen) {
+    /* ⚠ 本用例是**批次 6 议题二**（19 篇 §2.3）的契约钉子：
+     *   ① 新头 `XGUI/App/PluginAbi.h`：**唯一格式**（复用已冻结的 `XgPluginDesc` /
+     *      `XgHostApi` / `XgPluginEntryFn`，**签名一个字不改**）+ **双符号**
+     *      （唯一必需的代码符号 `xg_plugin_entry_v1` ＋ 可选的只读数据符号
+     *      `xg_plugin_abi_info_v1`）；
+     *   ② `XgPluginAbiInfo` / `XgPluginAbiVerdict` 的**字段偏移**（ABI 的实质是偏移）；
+     *   ③ `XG_PLUGIN_REJECT_*` / `XG_ARCH_*` 的**枚举值**（枚举值即 ABI）；
+     *   ④ 两个新导出的**签名**（赋值即编译期类型检查）。
+     *   全部**纯追加**：既有签名一条未动（末尾另有一段把"既有导出未变"钉住）。 */
+
+    /* ① 双符号的名字被钉住（宿主按名取符号 ⇒ 改名 = 生态断裂）。 */
+    CHECK(strcmp(XG_PLUGIN_ENTRY_SYMBOL, "xg_plugin_entry_v1") == 0);
+    CHECK(strcmp(XG_PLUGIN_ABI_INFO_SYMBOL, "xg_plugin_abi_info_v1") == 0);
+
+    /* ② `XgPluginAbiInfo`：`structSize` 打头（范围判定的载体）+ 四个等宽字段。 */
+    static_assert(offsetof(XgPluginAbiInfo, structSize) == 0,
+                  "XgPluginAbiInfo::structSize 必须打头");
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiInfo, structSize)), 0);
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiInfo, abiVersion)),
+             static_cast<long long>(sizeof(uint32_t)));
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiInfo, archLevel)),
+             static_cast<long long>(offsetof(XgPluginAbiInfo, abiVersion) + sizeof(uint32_t)));
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiInfo, flags)),
+             static_cast<long long>(offsetof(XgPluginAbiInfo, archLevel) + sizeof(uint32_t)));
+    /* 相邻字段**等宽**（uint32）⇒ 中间插入新字段不会让它们错位。 */
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiInfo, flags) -
+                 static_cast<long long>(offsetof(XgPluginAbiInfo, archLevel))),
+             static_cast<long long>(sizeof(uint32_t)));
+
+    /* ③ `XgPluginAbiVerdict`：`structSize` 打头 + 八个等宽字段。 */
+    static_assert(offsetof(XgPluginAbiVerdict, structSize) == 0,
+                  "XgPluginAbiVerdict::structSize 必须打头");
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiVerdict, structSize)), 0);
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiVerdict, rejectReason)),
+             static_cast<long long>(sizeof(uint32_t)));
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginAbiVerdict, providedExtensions)),
+             static_cast<long long>(offsetof(XgPluginAbiVerdict, structSize) +
+                                    static_cast<long long>(sizeof(uint32_t)) * 7));
+
+    /* ④ 枚举值即 ABI：拒绝原因与指令集档位的值被钉住（只追加，不得重排）。 */
+    CHECK_EQ(XG_PLUGIN_REJECT_NONE, 0);
+    CHECK_EQ(XG_PLUGIN_REJECT_VERSION_INCOMPATIBLE, 1);
+    CHECK_EQ(XG_PLUGIN_REJECT_VERSION_TOO_NEW, 2);
+    CHECK_EQ(XG_PLUGIN_REJECT_METADATA_CONFLICT, 3);
+    CHECK_EQ(XG_PLUGIN_REJECT_STRUCT_TOO_SMALL, 4);
+    CHECK_EQ(XG_PLUGIN_REJECT_ARCH_UNKNOWN, 5);
+    CHECK_EQ(XG_PLUGIN_REJECT_ARCH_UNSUPPORTED, 6);
+    CHECK_EQ(XG_PLUGIN_REJECT_CAPABILITY_MISSING, 7);
+    CHECK_EQ(XG_PLUGIN_REJECT_SYMBOL_MISSING, 8);
+    CHECK_EQ(XG_PLUGIN_REJECT_POLICY, 9);
+    CHECK_EQ(XG_PLUGIN_REJECT_COUNT, 10);
+    CHECK_EQ(XG_ARCH_UNKNOWN, 0);
+    CHECK_EQ(XG_ARCH_PORTABLE, 1);
+    CHECK_EQ(XG_ARCH_BASELINE, 2);
+    CHECK_EQ(XG_ARCH_EXTENDED, 3);
+    CHECK_EQ(XG_ARCH_COUNT, 4);
+
+    /* ⑤ 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*verify)(uint32_t, uint32_t, uint32_t, const XgPluginAbiInfo*, const XgPluginDesc*,
+                        XgPluginAbiVerdict*) = &XgPluginAbi_Verify;
+    const char* (*explain)(uint32_t) = &XgPluginAbi_Explain;
+    /* ⚠ **不能**断言"函数地址非空"（**恒真**：取址必非空 ⇒ 恒真断言是假绿灯）⇒
+     *   改为**真的调用它**，断言公开面在参数非法时**明确失败**（而不是"碰巧没崩"）。
+     *   ⭐ 这条断言在"骨架期桩"与"真实实现"两种状态下**都成立**：
+     *     桩期返回 `XG_NOT_IMPLEMENTED`（MILD，绝不伪成功），
+     *     真实实现期对空裁决指针返回 `XG_BAD_PARAM` ⇒ 两者都是**失败**。 */
+    CHECK(!XG_SUCCEEDED(verify(0u, 0u, 0u, nullptr, nullptr, nullptr)));
+    /* 拒绝原因文本：域外原因也**恒非 NULL**（调用方不必判空 ⇒ 不判空也不会崩）。 */
+    const char* text = explain(static_cast<uint32_t>(XG_PLUGIN_REJECT_COUNT) + 100u);
+    CHECK(text != nullptr);
+    CHECK(text[0] != '\0');
+
+    /* ⑥ **既有导出未变**：`XgPlugin_*` 四个导出仍是原签名（没有把新 ABI 塞进旧
+     *    签名，也没有另起一套平行类型），冻结面的插件描述布局也未动。 */
+    XgStatus (*registerExt)(XgPluginId, XgExtensionPoint, const void*, uint32_t) =
+        &XgPlugin_RegisterExtension;
+    XgStatus (*askExt)(XgExtensionPoint, const void**, uint32_t*) = &XgPlugin_AskExtension;
+    XgStatus (*registerCap)(XgPluginId, uint32_t) = &XgPlugin_RegisterCapability;
+    XgStatus (*askCap)(XgPluginId, uint32_t*) = &XgPlugin_AskCapability;
+    CHECK(!XG_SUCCEEDED(registerExt(XG_HANDLE_NULL, XG_EXTENSION_POINT_PLATFORM, nullptr, 0u)));
+    CHECK(!XG_SUCCEEDED(askExt(XG_EXTENSION_POINT_PLATFORM, nullptr, nullptr)));
+    CHECK(!XG_SUCCEEDED(registerCap(XG_HANDLE_NULL, 0u)));
+    CHECK(!XG_SUCCEEDED(askCap(XG_HANDLE_NULL, nullptr)));
+    static_assert(offsetof(XgPluginDesc, providedCaps) < sizeof(XgPluginDesc),
+                  "XgPluginDesc::providedCaps 必须在结构体内");
+    CHECK_EQ(static_cast<long long>(offsetof(XgPluginDesc, providedCaps)),
+             static_cast<long long>(sizeof(XgPluginDesc) - sizeof(uint32_t)));
+}
+
+/* ── 批次 6 议题四：根容器矩形的公共来源（18 篇 §2.3.4）的新增公共面契约 ───────── */
+
+XG_CONTRACT_TEST(Headers, Batch6WidgetSetBoundsPublicSurfaceIsFrozen) {
+    /* ⚠ 本用例是**批次 6 议题四**（18 篇 §2.3.4 议题四）的契约钉子：
+     *   ① 新增导出 `XgWidget_SetBounds`（写控件分配矩形 ⇒ 根容器尺寸的**公共
+     *      来源**；公共面此前**没有任何写控件分配矩形的入口**）；
+     *   ② 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）；
+     *   ③ "**调用必失败**"写法（空句柄/空矩形 ⇒ 必须失败）⇒ 钉住本仓最核心的
+     *      不变量——**绝不伪成功**；该断言在**桩期与实现期都成立** ⇒ 不会随实现
+     *      落地而失效（18 篇 §2.3.4 的"落盘形态"条）。
+     *   纯追加：既有签名一条未动（末尾另有一段把"既有导出未变"钉住）。 */
+
+    /* ① 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*setBounds)(XgWidget, const XgRectF*) = &XgWidget_SetBounds;
+
+    /* ② ⚠ **不能**断言"函数地址非空"（**恒真**：取址必非空 ⇒ 恒真断言是假绿灯）
+     *   ⇒ 改为**真的调用它**，断言公开面在参数非法时**明确失败**（而不是"碰巧没崩"）。
+     *   ⭐ 这条断言在"骨架期桩"与"真实实现"两种状态下**都成立**：
+     *     桩期返回 `XG_NOT_IMPLEMENTED`（MILD，绝不伪成功），
+     *     真实实现期对空矩形/空句柄返回 `XG_BAD_PARAM` ⇒ 两者都是**失败**。 */
+    XgRectF rect = XgRectF_Make(0.0f, 0.0f, 10.0f, 10.0f);
+    CHECK(!XG_SUCCEEDED(setBounds(XG_HANDLE_NULL, &rect)));
+    CHECK(!XG_SUCCEEDED(setBounds(XG_HANDLE_NULL, nullptr)));
+
+    /* ③ **既有导出未变**：`XgWidget_AskBounds` 仍是两参（写能力是**新增**的对偶，
+     *    不是把写能力塞进旧签名）；`XgWidget_SyncLayoutGeometry` 原样两参
+     *    （方案 (b)"放宽 AskGeometry"已裁定为"暂不做"⇒ 这里一并钉住它未变）。 */
+    XgStatus (*askBounds)(XgWidget, XgRectF*) = &XgWidget_AskBounds;
+    XgStatus (*syncGeometry)(XgWidget, XgLayout) = &XgWidget_SyncLayoutGeometry;
+    CHECK(!XG_SUCCEEDED(askBounds(XG_HANDLE_NULL, nullptr)));
+    CHECK(!XG_SUCCEEDED(syncGeometry(XG_HANDLE_NULL, XG_HANDLE_NULL)));
+}
+
+XG_CONTRACT_TEST(Headers, Batch6FontSourceInjectionPublicSurfaceIsFrozen) {
+    /* ⚠ 本用例是**批次 6 议题一**（18 篇 §2.3.1）的契约钉子：
+     *   ① 三个新增错误码的**段内序号**（TEXT 6/7/8，只追加不复用）；
+     *   ② 新增导出的**签名**（赋值即编译期类型检查）；
+     *   ③ 以"**调用必失败**"写法钉住"**绝不伪成功**"——该断言在骨架期桩
+     *      （`XG_NOT_IMPLEMENTED`）与真实实现两种状态下**都成立**，
+     *      不会随实现落地而失效；
+     *   ④ 钉住**既有导出未变**（既有字体查询与字体库导出的签名一个字未改）。 */
+
+    /* ① 错误码编号：新增三个**只追加**（既有 1..5 一个未动）。 */
+    CHECK_EQ(XG_TEXT_NO_FONT, XG_MAKE_STATUS(XG_SEG_TEXT, 1));
+    CHECK_EQ(XG_TEXT_ENCODING, XG_MAKE_STATUS(XG_SEG_TEXT, 2));
+    CHECK_EQ(XG_TEXT_TOO_LONG, XG_MAKE_STATUS(XG_SEG_TEXT, 3));
+    CHECK_EQ(XG_TEXT_LAYOUT_LIMIT, XG_MAKE_STATUS(XG_SEG_TEXT, 4));
+    CHECK_EQ(XG_TEXT_GLYPH_MISSING, XG_MAKE_STATUS(XG_SEG_TEXT, 5));
+    CHECK_EQ(XG_TEXT_FONT_PARSE, XG_MAKE_STATUS(XG_SEG_TEXT, 6));
+    CHECK_EQ(XG_TEXT_FONT_LIMIT, XG_MAKE_STATUS(XG_SEG_TEXT, 7));
+    CHECK_EQ(XG_TEXT_FONT_UNSUPPORTED, XG_MAKE_STATUS(XG_SEG_TEXT, 8));
+
+    /* ② 能力位（常量即契约：位值不可重排，宿主按位探测）。 */
+    CHECK_EQ(XG_FONT_CAP_MEMORY, 0x0001u);
+    CHECK_EQ(XG_FONT_CAP_PATH, 0x0002u);
+    CHECK_EQ(XG_FONT_CAP_TRUETYPE, 0x0004u);
+    CHECK_EQ(XG_FONT_CAP_OUTLINE, 0x0008u);
+    CHECK_EQ(XG_FONT_CAP_DB_SOURCE, 0x0010u);
+
+    /* ③ 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*askCaps)(uint32_t*) = &XgFont_AskCapabilities;
+    XgStatus (*openMemory)(const uint8_t*, size_t, XgFont*) = &XgFont_OpenMemory;
+    XgStatus (*askLastError)(XgTextErrorInfo*) = &XgFont_AskLastOpenError;
+    XgStatus (*openPath)(const char*, XgFont*) = &XgFont_OpenPath;
+    XgStatus (*closeFont)(XgFont) = &XgFont_Close;
+    XgStatus (*askOutline)(XgFont, uint32_t, XgArena*, XgPath**) = &XgFont_AskOutline;
+    XgStatus (*addSource)(XgFontDb*, const uint8_t*, size_t) = &XgFontDb_AddSource;
+    XgStatus (*addSourcePath)(XgFontDb*, const char*) = &XgFontDb_AddSourcePath;
+
+    /* ⚠ **调用必失败**：每条都必须是**失败**（不是"碰巧没崩"）。
+     *   桩期返回 `XG_NOT_IMPLEMENTED`（MILD，绝不伪成功）；
+     *   实现期对非法参数返回 `XG_BAD_PARAM`、对不可用能力返回
+     *   `XG_UNSUPPORTED` ⇒ 两者都是**失败** ⇒ 断言恒成立。 */
+    XgFont font = XG_HANDLE_NULL;
+    CHECK(!XG_SUCCEEDED(askCaps(nullptr)));
+    CHECK(!XG_SUCCEEDED(openMemory(nullptr, 0u, &font)));
+    CHECK(!XG_SUCCEEDED(openMemory(nullptr, 0u, nullptr)));
+    CHECK(!XG_SUCCEEDED(askLastError(nullptr)));
+    CHECK(!XG_SUCCEEDED(openPath("some/font.ttf", &font)));
+    CHECK(!XG_SUCCEEDED(openPath(nullptr, &font)));
+    CHECK(!XG_SUCCEEDED(closeFont(XG_HANDLE_NULL)));
+    CHECK(!XG_SUCCEEDED(askOutline(XG_HANDLE_NULL, 0u, nullptr, nullptr)));
+    CHECK(!XG_SUCCEEDED(addSource(nullptr, nullptr, 0u)));
+    CHECK(!XG_SUCCEEDED(addSourcePath(nullptr, "some/font.ttf")));
+
+    /* ④ **既有导出未变**：字体查询与字体库导出仍是原签名。 */
+    XgStatus (*askDesc)(XgFont, XgFontDesc*) = &XgFont_AskDesc;
+    XgStatus (*askMetrics)(XgFont, float, XgFontMetrics*) = &XgFont_AskMetrics;
+    XgStatus (*askGlyphId)(XgFont, uint32_t, uint32_t*) = &XgFont_AskGlyphId;
+    XgStatus (*askErrorInfo)(XgFont, XgTextErrorInfo*) = &XgFont_AskErrorInfo;
+    XgStatus (*dbOpen)(XgFontDb**) = &XgFontDb_Open;
+    XgStatus (*dbMatch)(XgFontDb*, const XgFontDesc*, XgHandle*) = &XgFontDb_Match;
+    XgStatus (*dbAskFamily)(XgFontDb*, const char*, XgHandle*, int32_t, int32_t*) =
+        &XgFontDb_AskFamily;
+    CHECK(!XG_SUCCEEDED(askDesc(XG_HANDLE_NULL, nullptr)));
+    CHECK(!XG_SUCCEEDED(askMetrics(XG_HANDLE_NULL, 0.0f, nullptr)));
+    CHECK(!XG_SUCCEEDED(askGlyphId(XG_HANDLE_NULL, 0u, nullptr)));
+    CHECK(!XG_SUCCEEDED(askErrorInfo(XG_HANDLE_NULL, nullptr)));
+    CHECK(!XG_SUCCEEDED(dbOpen(nullptr)));
+    CHECK(!XG_SUCCEEDED(dbMatch(nullptr, nullptr, nullptr)));
+    CHECK(!XG_SUCCEEDED(dbAskFamily(nullptr, nullptr, nullptr, 0, nullptr)));
+
+    /* ⑤ 轮廓载体是 **L2 的 `XgPath`**（不另立与 Path 平行的点序列格式）：
+     *   公共面上**不存在**自有的字形点/轮廓结构体 ⇒ 只有一处轮廓格式。
+     *   （`XgPath` 是**不透明类型** ⇒ 公共面没有暴露其布局，宿主也拿不到
+     *   内部点数组——格式的唯一性由"公共面只有 `XgPath` 一种轮廓载体"保证。） */
+    XgStatus (*askOutlineByPath)(XgFont, uint32_t, XgArena*, XgPath**) = &XgFont_AskOutline;
+    CHECK(!XG_SUCCEEDED(askOutlineByPath(XG_HANDLE_NULL, 0u, nullptr, nullptr)));
 }

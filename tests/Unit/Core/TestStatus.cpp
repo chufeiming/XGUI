@@ -48,7 +48,7 @@ struct ExpectedRow {
     const char* text;
 };
 
-/* ── 期望表：**公共头的每一个错误码各一行**（81 条，按段序，与登记表同序） ──
+/* ── 期望表：**公共头的每一个错误码各一行**（84 条，按段序，与登记表同序） ──
  * ⚠ 这张表同时是"公共头 ⇄ 实现侧登记表"的对账面：公共头加码而实现侧漏登记，
  *   本表就与实现分叉（本次补登记的两条码正是这样暴露出来的）。
  *   ⇒ **公共头新增/改动错误码时，本表必须同步增改**（否则门禁全绿而行为已漂）。
@@ -97,6 +97,9 @@ const ExpectedRow kExpected[] = {
     { XG_TEXT_TOO_LONG,                XG_SEV_SERIOUS, "TEXT_TOO_LONG" },
     { XG_TEXT_LAYOUT_LIMIT,            XG_SEV_SERIOUS, "TEXT_LAYOUT_LIMIT" },
     { XG_TEXT_GLYPH_MISSING,           XG_SEV_SERIOUS, "TEXT_GLYPH_MISSING" },
+    { XG_TEXT_FONT_PARSE,               XG_SEV_SERIOUS, "TEXT_FONT_PARSE" },
+    { XG_TEXT_FONT_LIMIT,               XG_SEV_SERIOUS, "TEXT_FONT_LIMIT" },
+    { XG_TEXT_FONT_UNSUPPORTED,         XG_SEV_MILD,    "TEXT_FONT_UNSUPPORTED" },
     { XG_RENDER_BACKEND_LOST,          XG_SEV_FATAL, "RENDER_BACKEND_LOST" },
     { XG_RENDER_NO_TARGET,             XG_SEV_SERIOUS, "RENDER_NO_TARGET" },
     { XG_RENDER_COMMAND_LIMIT,         XG_SEV_SERIOUS, "RENDER_COMMAND_LIMIT" },
@@ -186,9 +189,9 @@ void checkOne(XgStatus st) {
 /* ── 逐码：文本与严重级逐条比对期望值 ──────────────────────────────────────── */
 
 XG_TEST(Core, StatusTextPerCodeUnchanged) {
-    /* 期望表条数 == **公共头错误码总数**（81）：少一条 ⇒ 公共头加了码而本表没同步
+    /* 期望表条数 == **公共头错误码总数**（84）：少一条 ⇒ 公共头加了码而本表没同步
      * （那正是本次补登记暴露的那类偏差）；多一条 ⇒ 本表有公共头不存在的码。 */
-    CHECK_EQ(kExpectedCount, 81);
+    CHECK_EQ(kExpectedCount, 84);
     for (int i = 0; i < kExpectedCount; ++i) {
         const char* got = XgStatus_Text(kExpected[i].code);
         CHECK(got != nullptr);

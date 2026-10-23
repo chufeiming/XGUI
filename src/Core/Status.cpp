@@ -47,6 +47,10 @@
  *      2026-10-21  rev2  查表由线性扫描改为 O(1) 直查（性能回退修复，语义不变）
  *      2026-10-21  rev3  补登记 XG_DRAW_IMAGE_OFFSET / XG_APP_IO_OPEN_FAILED
  *      2026-10-23  rev4  「说明」段数收敛：4→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-23  rev5  补登记三个文本段错误码（批次 6 议题一）：XG_TEXT_FONT_PARSE(6) /
+ *                      XG_TEXT_FONT_LIMIT(7) / XG_TEXT_FONT_UNSUPPORTED(8)——
+ *                      **公共头加了码而本表没登记 ⇒ 该码查表落哨兵 "XG_UNKNOWN"**
+ *                      （见本文件「未登记码一律按 SERIOUS 处理」段的纪律）
  *============================================================================*/
 #include "XGUI/Core/Status.h"
 
@@ -116,6 +120,9 @@ constexpr StatusEntry kStatusTable[] = {
     { XG_SEG_TEXT, 3, XG_SEV_SERIOUS, "TEXT_TOO_LONG" },
     { XG_SEG_TEXT, 4, XG_SEV_SERIOUS, "TEXT_LAYOUT_LIMIT" },
     { XG_SEG_TEXT, 5, XG_SEV_SERIOUS, "TEXT_GLYPH_MISSING" },
+    { XG_SEG_TEXT, 6, XG_SEV_SERIOUS, "TEXT_FONT_PARSE" },
+    { XG_SEG_TEXT, 7, XG_SEV_SERIOUS, "TEXT_FONT_LIMIT" },
+    { XG_SEG_TEXT, 8, XG_SEV_MILD,    "TEXT_FONT_UNSUPPORTED" },
 
     /* ── Render 段 ── */
     { XG_SEG_RENDER, 1, XG_SEV_FATAL,   "RENDER_BACKEND_LOST" },

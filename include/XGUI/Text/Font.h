@@ -21,12 +21,13 @@
  *      "解析失败"——否则宿主无法定位到损坏的表。本头用 `XgTextErrorInfo` 承载
  *      偏移、错误类别与相关表名（12 篇 §3「失败可定位」）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle
+ *  依赖:   core/status、core/handle、core/mem、draw/path
  *  导出:   XgFontFormat、XgFontStyle、XgFontWeight、XgFontStretch、
  *          XgGlyphColorSource、XgTextErrorKind、XgFontDesc、XgFontMetrics、
  *          XgFontVariation、XgTextErrorInfo、XgFont_AskDesc/AskMetrics/
  *          AskGlyphId/AskCoverage/AskColorSource/AskVariations/
- *          AskEmbeddingRights/AskErrorInfo
+ *          AskEmbeddingRights/AskErrorInfo、XgFont_AskCapabilities/
+ *          OpenMemory/AskLastOpenError/OpenPath/Close/AskOutline
  *  不变量: 码点查询失败时不得改写 *outGlyphId；覆盖率数组长度与入参 count 一致；
  *          解析错误信息的 byteOffset 落在字体文件范围内
  *  线程:   thread-affine（字体对象绑定创建线程；度量表为 immutable 数据，
@@ -39,15 +40,28 @@
  *                      `numGlyphs` 必须用 u32（u16 路径上该闸门结构上不可达 ⇒
  *                      不得依赖它做防线，须另设等价且真实的闸门）。依据：06 篇 §2.3
  *                      同步订正（此前把 65536 改成 65535 的推理**不成立**，已撤回）。
+ *      2026-10-23  rev3  **纯追加**（批次 6 议题一：宿主注入字体源）：
+ *                      ① 能力位 `XG_FONT_CAP_*`（宿主能力探测）；
+ *                      ② `XgFont_OpenMemory` / `XgFont_OpenPath` / `XgFont_Close`：
+ *                         宿主把**自己的**字体字节交给引擎（独立实例，不经字体库）；
+ *                      ③ `XgFont_AskOutline`：字形轮廓 → **L2 `XgPath`**（06 篇 §0
+ *                         把"字形轮廓转路径"归 L2 ⇒ 复用 Path，**不另立平行点序列**）；
+ *                      ④ 依赖增补 core/mem（arena）与 draw/path（轮廓载体）。
+ *      2026-10-23  rev4  **注释级订正**（零 ABI 改动）：「内核不执行文件系统
+ *                      IO」的出处由「12 篇 §7」（实为「隐私」章）改为
+ *                      **01 篇 §8**（最小权限：内核不执行文件系统/网络操作）。
  *============================================================================*/
 #ifndef XGUI_TEXT_FONT_H
 #define XGUI_TEXT_FONT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Status.h"
+#include "XGUI/Draw/Path.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -290,6 +304,105 @@ XgStatus XgFont_AskEmbeddingRights(XgFont font, uint32_t* outFlags);
  * @see XgTextErrorInfo
  */
 XgStatus XgFont_AskErrorInfo(XgFont font, XgTextErrorInfo* out);
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 字体源能力位（宿主能力探测用；`XgFont_AskCapabilities` 返回当前值）
+ * 说明：位为 0 ⇒ **该能力当前不可用**，调用方应**换一条路**而不是重试
+ *       （与 MILD 级语义一致：能力缺失不是操作失败）。
+ * ──────────────────────────────────────────────────────────────────────── */
+#define XG_FONT_CAP_MEMORY    0x0001u  ///< 支持从内存字节打开单个字体
+#define XG_FONT_CAP_PATH      0x0002u  ///< 支持从路径打开单个字体（**本波不支持 ⇒ 恒 0**）
+#define XG_FONT_CAP_TRUETYPE  0x0004u  ///< 支持 TrueType（glyf+loca）字体
+#define XG_FONT_CAP_OUTLINE   0x0008u  ///< 支持字形轮廓提取（转 L2 路径）
+#define XG_FONT_CAP_DB_SOURCE 0x0010u  ///< 字体库支持宿主注入字体源
+
+/**
+ * @brief 查询字体源相关能力位（宿主能力探测）。[STABLE]
+ * @param[out] outCaps 能力位掩码（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM outCaps 为空。
+ * @note 位为 0 表示该能力**当前不可用**（例如 `XG_FONT_CAP_PATH`）⇒ 调用方
+ *       应改走别的路径，而不是把失败当成故障重试。
+ * @see XG_FONT_CAP_MEMORY
+ */
+XgStatus XgFont_AskCapabilities(uint32_t* outCaps);
+
+/**
+ * @brief 从内存字节打开单个字体（宿主注入）。[STABLE]
+ * @param[in]  bytes    字体字节（不可空；内核**拷贝持有**，调用方可立即释放）。
+ * @param[in]  size     字节数（> 0 且不超过 `XG_FONT_MAX_FILE_BYTES`）。
+ * @param[out] outFont  新建的字体句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM        bytes/outFont 为空，或 size == 0。
+ * @retval XG_TEXT_FONT_PARSE  字节不是可解析的字体（结构非法/损坏/非字体）。
+ * @retval XG_TEXT_FONT_LIMIT  触及解析限额（字节数/字形数/轮廓点数/坐标范围）。
+ * @retval XG_TEXT_FONT_UNSUPPORTED 格式本波不支持（如 'OTTO' 即 CFF/CFF2）。
+ * @note 打开的字体**独立于字体库**：宿主持有句柄，用 `XgFont_Close` 释放。
+ * @note **内核不做文件系统 IO**（12 篇 §7）⇒ 宿主读出字节后调用本接口。
+ * @note **失败不写出参**：失败时 *outFont **原样不动**；失败细节（字节偏移/
+ *       表名）经 `XgFont_AskLastOpenError` 取回（12 篇 §3「失败可定位」）。
+ * @see XgFont_Close
+ * @see XgFont_AskLastOpenError
+ */
+XgStatus XgFont_OpenMemory(const uint8_t* bytes, size_t size, XgFont* outFont);
+
+/**
+ * @brief 取最近一次字体打开**失败**的定位信息。[STABLE]
+ * @param[out] out 错误信息（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM out 为空。
+ * @note 记录的是**当前线程**最近一次失败的打开/注入尝试；本线程没有失败
+ *       记录时 `kind` 为 `XG_TEXT_ERROR_NONE`、`byteOffset` 为 -1。
+ * @note `tableTag` 是**借用**指针（指向内核内部存储，下次失败即被覆盖）。
+ * @see XgTextErrorInfo
+ */
+XgStatus XgFont_AskLastOpenError(XgTextErrorInfo* out);
+
+/**
+ * @brief 从路径打开单个字体（**本波不支持**）。[STABLE]
+ * @param[in]  path    字体文件路径（UTF-8；本波仅用于校验参数）。
+ * @param[out] outFont 新建的字体句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   path/outFont 为空。
+ * @retval XG_UNSUPPORTED 内核最小权限、**不做文件系统 IO**（01 篇 §8 最小权限）：
+ *                      宿主读出字节后调用 `XgFont_OpenMemory`。
+ * @note 该能力位 `XG_FONT_CAP_PATH` **恒为 0** ⇒ 宿主可先探测再调用。
+ * @see XgFont_OpenMemory
+ */
+XgStatus XgFont_OpenPath(const char* path, XgFont* outFont);
+
+/**
+ * @brief 关闭注入字体（释放其资源）。[STABLE]
+ * @param[in] font 字体句柄（由 `XgFont_OpenMemory` 取得）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    font 为空句柄。
+ * @retval XG_STALE_HANDLE 句柄已失效（重复关闭）。
+ * @retval XG_WRONG_THREAD 字体对象绑定创建线程（跨线程关闭被拒）。
+ * @retval XG_UNSUPPORTED  该字体由**字体库**管理（应由 `XgFontDb_Close` 释放）。
+ * @note 关闭后该句柄的一切访问返回 `XG_STALE_HANDLE`。
+ * @see XgFont_OpenMemory
+ */
+XgStatus XgFont_Close(XgFont font);
+
+/**
+ * @brief 取字形轮廓（转换为 L2 路径）。[STABLE]
+ * @param[in]  font    字体句柄。
+ * @param[in]  glyphId 字形编号。
+ * @param[in]  arena   路径的分配域（不可空；路径为 **arena-scoped**）。
+ * @param[out] out     新建的路径（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM        arena/out 为空。
+ * @retval XG_STALE_HANDLE     字体句柄悬空。
+ * @retval XG_WRONG_THREAD     字体对象绑定创建线程（跨线程访问被拒）。
+ * @retval XG_RANGE            字形编号越界。
+ * @retval XG_TEXT_FONT_UNSUPPORTED 该字体无轮廓数据（位图字体）。
+ * @retval XG_TEXT_FONT_LIMIT  轮廓超出限额（点数上限或坐标超出可表示范围）。
+ * @note 坐标为**字体单位**（未按字号缩放）⇒ 调用方按目标字号自行缩放。
+ * @note 轮廓表达为 L2 `XgPath`（二次贝塞尔段）——**不另立与 Path 平行的点序列
+ *       格式**（06 篇 §0：字形轮廓转路径归 L2）。
+ * @see XgPath
+ */
+XgStatus XgFont_AskOutline(XgFont font, uint32_t glyphId, XgArena* arena, XgPath** out);
 
 #ifdef __cplusplus
 } /* extern "C" */

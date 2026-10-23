@@ -76,6 +76,38 @@ XGUI/App/Plugin.h	STRUCT	XgPluginDesc	const	char* version
 XGUI/App/Plugin.h	STRUCT	XgPluginDesc	uint32_t	abiVersion
 XGUI/App/Plugin.h	STRUCT	XgPluginDesc	uint32_t	providedCaps
 XGUI/App/Plugin.h	STRUCT	XgPluginDesc	uint32_t	requiredCaps
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_BASELINE	2
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_COUNT	4
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_EXTENDED	3
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_PORTABLE	1
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_UNKNOWN	0
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_ARCH_UNKNOWN	5
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_ARCH_UNSUPPORTED	6
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_CAPABILITY_MISSING	7
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_COUNT	10
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_METADATA_CONFLICT	3
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_NONE	0
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_POLICY	9
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_STRUCT_TOO_SMALL	4
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_SYMBOL_MISSING	8
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_VERSION_INCOMPATIBLE	1
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_VERSION_TOO_NEW	2
+XGUI/App/PluginAbi.h	FUNC	XgPluginAbi_Explain	uint32_t reason
+XGUI/App/PluginAbi.h	FUNC	XgPluginAbi_Verify	uint32_t hostAbiVersion, uint32_t hostArchLevel, uint32_t hostCaps, const XgPluginAbiInfo* info, const XgPluginDesc* desc, XgPluginAbiVerdict* verdict
+XGUI/App/PluginAbi.h	MACRO	XG_PLUGIN_ABI_INFO_SYMBOL	"xg_plugin_abi_info_v1"
+XGUI/App/PluginAbi.h	MACRO	XG_PLUGIN_ENTRY_SYMBOL	"xg_plugin_entry_v1"
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	uint32_t	abiVersion
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	uint32_t	archLevel
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	uint32_t	flags
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	uint32_t	structSize
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	archLevel
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	hostAbiVersion
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	missingCaps
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	pluginAbiVersion
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	providedExtensions
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	rejectReason
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	requiredCaps
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	uint32_t	structSize
 XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_FONT	2
 XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_KIND_IMAGE	1
 XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_LAYOUT	5
@@ -251,6 +283,9 @@ XGUI/Core/Status.h	MACRO	XG_SEG_WIDGET	0x0007
 XGUI/Core/Status.h	MACRO	XG_STALE_HANDLE	XG_MAKE_STATUS(XG_SEG_CORE, 3)
 XGUI/Core/Status.h	MACRO	XG_SUCCEEDED	(st) (((st) & 0xFFFF) == 0)
 XGUI/Core/Status.h	MACRO	XG_TEXT_ENCODING	XG_MAKE_STATUS(XG_SEG_TEXT, 2)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_LIMIT	XG_MAKE_STATUS(XG_SEG_TEXT, 7)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_PARSE	XG_MAKE_STATUS(XG_SEG_TEXT, 6)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_TEXT, 8)
 XGUI/Core/Status.h	MACRO	XG_TEXT_GLYPH_MISSING	XG_MAKE_STATUS(XG_SEG_TEXT, 5)
 XGUI/Core/Status.h	MACRO	XG_TEXT_LAYOUT_LIMIT	XG_MAKE_STATUS(XG_SEG_TEXT, 4)
 XGUI/Core/Status.h	MACRO	XG_TEXT_NO_FONT	XG_MAKE_STATUS(XG_SEG_TEXT, 1)
@@ -1752,14 +1787,25 @@ XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_NONE	0
 XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_TABLE_MISSING	3
 XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_TABLE_RANGE	2
 XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_UNICODE	6
+XGUI/Text/Font.h	FUNC	XgFont_AskCapabilities	uint32_t* outCaps
 XGUI/Text/Font.h	FUNC	XgFont_AskColorSource	XgFont font, uint32_t glyphId, XgGlyphColorSource* out
 XGUI/Text/Font.h	FUNC	XgFont_AskCoverage	XgFont font, const uint32_t* codepoints, int32_t count, uint8_t* outCovered
 XGUI/Text/Font.h	FUNC	XgFont_AskDesc	XgFont font, XgFontDesc* out
 XGUI/Text/Font.h	FUNC	XgFont_AskEmbeddingRights	XgFont font, uint32_t* outFlags
 XGUI/Text/Font.h	FUNC	XgFont_AskErrorInfo	XgFont font, XgTextErrorInfo* out
 XGUI/Text/Font.h	FUNC	XgFont_AskGlyphId	XgFont font, uint32_t codepoint, uint32_t* outGlyphId
+XGUI/Text/Font.h	FUNC	XgFont_AskLastOpenError	XgTextErrorInfo* out
 XGUI/Text/Font.h	FUNC	XgFont_AskMetrics	XgFont font, float pixelSize, XgFontMetrics* out
+XGUI/Text/Font.h	FUNC	XgFont_AskOutline	XgFont font, uint32_t glyphId, XgArena* arena, XgPath** out
 XGUI/Text/Font.h	FUNC	XgFont_AskVariations	XgFont font, XgFontVariation* out, int32_t max, int32_t* outCount
+XGUI/Text/Font.h	FUNC	XgFont_Close	XgFont font
+XGUI/Text/Font.h	FUNC	XgFont_OpenMemory	const uint8_t* bytes, size_t size, XgFont* outFont
+XGUI/Text/Font.h	FUNC	XgFont_OpenPath	const char* path, XgFont* outFont
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_DB_SOURCE	0x0010u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_MEMORY	0x0001u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_OUTLINE	0x0008u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_PATH	0x0002u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_TRUETYPE	0x0004u
 XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_NO_EMBEDDING	0x0002u
 XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_PREVIEW_AND_PRINT	0x0008u
 XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_RESTRICTED_LICENSE	0x0004u
@@ -1794,6 +1840,8 @@ XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	const	char* tableTag
 XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	int32_t	byteOffset
 XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	int32_t	codepoint
 XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	uint32_t	kind
+XGUI/Text/FontDb.h	FUNC	XgFontDb_AddSource	XgFontDb* db, const uint8_t* bytes, size_t size
+XGUI/Text/FontDb.h	FUNC	XgFontDb_AddSourcePath	XgFontDb* db, const char* path
 XGUI/Text/FontDb.h	FUNC	XgFontDb_AskFamily	XgFontDb* db, const char* family, XgHandle* outFonts, int32_t capacity, int32_t* outCount
 XGUI/Text/FontDb.h	FUNC	XgFontDb_BuildFallbackChain	XgFontDb* db, uint32_t localeHash, const XgFontDesc* desc, XgArena* arena, XgFontFallbackChain* out
 XGUI/Text/FontDb.h	FUNC	XgFontDb_Close	XgFontDb* db
@@ -2628,6 +2676,7 @@ XGUI/Widget/Widget.h	FUNC	XgWidget_PumpDeferredDeletes	void
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRelayout	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRepaint	XgWidget w
 XGUI/Widget/Widget.h	FUNC	XgWidget_RequestDestroy	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetBounds	XgWidget w, const XgRectF* rect
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetFocus	XgWidget w, bool focus
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetHooks	XgWidget w, const XgWidgetHooks* hooks
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetKind	XgWidget w, XgWidgetKind kind

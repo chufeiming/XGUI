@@ -33,6 +33,10 @@
  *  变更:
  *      2026-10-20  rev1  初版（W1-O100：Core 底座第一片）
  *      2026-10-23  rev2  「说明」4→3 段：合并「错误码即契约」与「分段编码便于诊断路由」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-23  rev3  **纯追加**三个文本段错误码（批次 6 议题一：宿主注入字体源）：
+ *                      XG_TEXT_FONT_PARSE(6) / XG_TEXT_FONT_LIMIT(7) /
+ *                      XG_TEXT_FONT_UNSUPPORTED(8)——序号**只追加不复用**
+ *                      （18 篇 §2.3.1「待核事项 ③」的幻影引用由此变成事实）
  *============================================================================*/
 #ifndef XGUI_CORE_STATUS_H
 #define XGUI_CORE_STATUS_H
@@ -144,6 +148,9 @@ typedef enum XgSeverity {
 #define XG_TEXT_TOO_LONG         XG_MAKE_STATUS(XG_SEG_TEXT, 3)  ///< 文本超出长度限额（防 DoS）
 #define XG_TEXT_LAYOUT_LIMIT     XG_MAKE_STATUS(XG_SEG_TEXT, 4)  ///< 排版迭代超出限额（断行不收敛）
 #define XG_TEXT_GLYPH_MISSING    XG_MAKE_STATUS(XG_SEG_TEXT, 5)  ///< 字形缺失且未找到回退（渲染豆腐块）
+#define XG_TEXT_FONT_PARSE       XG_MAKE_STATUS(XG_SEG_TEXT, 6)  ///< 字体字节解析失败（结构非法/损坏/非字体）
+#define XG_TEXT_FONT_LIMIT       XG_MAKE_STATUS(XG_SEG_TEXT, 7)  ///< 字体解析触及限额（字节/字形数/轮廓点数/坐标）
+#define XG_TEXT_FONT_UNSUPPORTED XG_MAKE_STATUS(XG_SEG_TEXT, 8)  ///< 字体格式不受支持（CFF/CFF2 等，MILD 级）
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 渲染段错误码（L）

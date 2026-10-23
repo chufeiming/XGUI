@@ -9,11 +9,10 @@
  *  说明:
  *      **字体库是长生命周期对象**：由宿主创建、持有并关闭；关闭后所有由它
  *      派生的字体句柄失效（`XG_STALE_HANDLE`），不做"隐式重建"。
- *
  *      **字体来源**：① 内建兜底位图字体（自研，无第三方二进制）；② 宿主
- *      注册的字体字节（`fontRegistry().addSource`，**内部入口**——冻结的
- *      FontDb.h 没有公共注入点，待负责人裁定）。**内核不做文件系统 IO**
- *      （12 篇 §2）。
+ *      **注入的字体源**（`XgFontDb_AddSource`，TrueType 字节，公共入口——
+ *      冻结面原先只有 `XgFontDb_Open` 扫描系统源，宿主无法注入自己的字体）。
+ *      **内核不做文件系统 IO**（12 篇 §2）：宿主读出字节后交给引擎。
  *
  *      **匹配必须确定性**：同分候选按"字体加入顺序 + face 下标"取第一个，
  *      否则"同一描述两次调用返回不同字体"会让排版缓存键与实际渲染错位。
@@ -23,9 +22,12 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、core/thread、core/diag、
  *          text/fontdb、text/font、text/internal/fontstore、
- *          text/internal/builtinfont、text/internal/unicode
- *  导出:   XgFontDb_Open/Close/Scan/Match/BuildFallbackChain/AskFamily
- *  不变量: 链的 fontCount >= chainCount；chainOffsets[0] == 0；匹配结果确定
+ *          text/internal/fontsource、text/internal/builtinfont、
+ *          text/internal/unicode
+ *  导出:   XgFontDb_Open/Close/Scan/Match/BuildFallbackChain/AskFamily/
+ *          AddSource/AddSourcePath
+ *  不变量: 链的 fontCount >= chainCount；chainOffsets[0] == 0；匹配结果确定；
+ *          注入字体与库内 face **分池**（扫描不误伤注入源）
  *  线程:   thread-affine（字体库绑定创建线程；跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
@@ -34,6 +36,23 @@
  *                       三个暂存数组（kept/added/stale）**整体零初始化** ⇒
  *                       消除 `-Werror=maybe-uninitialized`（只在 -O2/-O3 + UBSan
  *                       的内联优化下暴露 ⇒ **挡住 UBSan 全仓构建**）；语义不变。
+ *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-23  rev4  **宿主注入字体源**（批次 6 议题一）：新增
+ *                      `XgFontDb_AddSource`（注入字体参与匹配/回退链/族列举，
+ *                      按内容哈希去重）与 `XgFontDb_AddSourcePath`（本波
+ *                      **不支持** ⇒ 恒返回 `XG_UNSUPPORTED`）；注入 face 与
+ *                      库内 face **分池** ⇒ `XgFontDb_Scan` 不误伤注入源。
+ *      2026-10-23  rev5  **限额闸门前置**（接管核验发现）：`XgFontDb_AddSource`
+ *                      原先**先算内容哈希、后查字节限额** ⇒ `hashBytes` 会按
+ *                      声明的 size **逐字节读满** ⇒ 宿主传"声明 size 很大、
+ *                      实际缓冲很小"的指针时**越界读 32 MiB**（12 篇 §2.2/
+ *                      §3「不信任长度字段」）⇒ 闸门前移到**第一处字节读取之前**
+ *                      （并排在「注入源数量上限」之前 ⇒ 同一类失败恒定同一个码）。
+ *                      注释订正：「内核不执行文件系统 IO」的出处由「12 篇 §7」
+ *                      （实为隐私）改为 **01 篇 §8**（最小权限）。
+ *      2026-10-23  rev6  `XgFontDb_AddSource` 注入的字体标记为「**由字体库
+ *                      持有**」⇒ 宿主单独 `XgFont_Close` 被拒（`XG_UNSUPPORTED`，
+ *                      公共头已承诺）⇒ 不会让字体从库里**静默消失**。
  *============================================================================*/
 #include "XGUI/Text/FontDb.h"
 
@@ -47,11 +66,15 @@
 #include "XGUI/Core/Thread.h"
 
 #include "Text/Internal/BuiltinFont.h"
+#include "Text/Internal/FontSource.h"
 #include "Text/Internal/FontStore.h"
 #include "Text/Internal/Unicode.h"
 
 /// 单个字体库最多持有的 face 数（内建 1 个 + 宿主来源上限 64 个 + 余量）。
 constexpr int32_t kMaxDbFaces = 72;
+
+/// 宿主注入字体（TrueType）的数量上限（注入源由宿主持有，不是系统视图）。
+constexpr int32_t kMaxDbInjected = 32;
 
 /// 字体库对象（**全局作用域**：公共头以 `typedef struct XgFontDb XgFontDb`
 /// 声明了不透明类型 ⇒ 此处补全它；由 XgMem 分配，**owned** 所有权）。
@@ -60,6 +83,9 @@ struct XgFontDb {
     uint32_t generation;     ///< 代次（变更即令回退链缓存失效）
     int32_t faceCount;       ///< 本库持有的 face 数
     XgHandle faces[kMaxDbFaces];  ///< 本库派生的 face 句柄
+    int32_t injectedCount;   ///< 宿主注入的字体数（TrueType；**独立分池**）
+    XgHandle injectedFaces[kMaxDbInjected];  ///< 注入字体的句柄
+    uint32_t injectedHashes[kMaxDbInjected]; ///< 注入字体的内容哈希（去重）
 };
 
 namespace {
@@ -111,12 +137,12 @@ char foldAscii(char c) {
 }
 
 /// 家族名是否相等（大小写不敏感）。
-bool familyEquals(const std::string& a, const char* b) {
-    if (b == nullptr) {
+bool familyEquals(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
         return false;
     }
     size_t i = 0;
-    for (; i < a.size(); ++i) {
+    for (; a[i] != '\0'; ++i) {
         if (b[i] == '\0') {
             return false;
         }
@@ -128,12 +154,12 @@ bool familyEquals(const std::string& a, const char* b) {
 }
 
 /// 家族名别名匹配（a ≈ b ⇒ "Noto Sans CJK SC" 之于 "Noto Sans CJK"）。
-bool familyAlias(const std::string& a, const char* b) {
-    if (b == nullptr) {
+bool familyAlias(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
         return false;
     }
     const size_t len = strlen(b);
-    if (len == 0u || len >= a.size()) {
+    if (len == 0u || len >= strlen(a)) {
         return false;
     }
     for (size_t i = 0; i < len; ++i) {
@@ -145,12 +171,12 @@ bool familyAlias(const std::string& a, const char* b) {
 }
 
 /// 家族名别名匹配（b 以 a 开头）。
-bool familyAliasOf(const char* a, const std::string& b) {
-    if (a == nullptr) {
+bool familyAliasOf(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
         return false;
     }
     const size_t len = strlen(a);
-    if (len == 0u || len >= b.size()) {
+    if (len == 0u || len >= strlen(b)) {
         return false;
     }
     for (size_t i = 0; i < len; ++i) {
@@ -198,7 +224,10 @@ XgStatus registerFace(XgFontDb* db, xgui::text::FontFace* face) {
 }
 
 /// face 对某脚本取样字符的覆盖率（0..1）。
-float scriptCoverage(const xgui::text::FontFace* face, const char* sample) {
+///
+/// 说明：走**统一入口**（库内位图字体与注入的 TrueType 字体同一条路）⇒
+/// 注入字体参与脚本链排序（06 篇 §3.3 的回退链按脚本分链）。
+float scriptCoverage(XgHandle handle, const char* sample) {
     if (sample == nullptr || sample[0] == '\0') {
         return 0.0f;
     }
@@ -212,7 +241,7 @@ float scriptCoverage(const xgui::text::FontFace* face, const char* sample) {
             break;
         }
         ++total;
-        if (xgui::text::findGlyph(face, ch.codepoint) != nullptr) {
+        if (xgui::text::faceCoversCodepoint(handle, ch.codepoint)) {
             ++covered;
         }
         pos += ch.length;
@@ -221,6 +250,23 @@ float scriptCoverage(const xgui::text::FontFace* face, const char* sample) {
         return 0.0f;
     }
     return static_cast<float>(covered) / static_cast<float>(total);
+}
+
+/// 收集库内**全部** face 句柄（库内位图字体 + 宿主注入字体）。
+///
+/// 说明：两类 face **分池存放**（注入源不是系统视图 ⇒ 扫描逻辑不误伤），
+/// 但对外是**同一个字体池**（匹配/回退链/族列举一视同仁）。
+int32_t collectFaces(const XgFontDb* db, XgHandle* out, int32_t capacity) {
+    int32_t count = 0;
+    for (int32_t i = 0; i < db->faceCount && count < capacity; ++i) {
+        out[count] = db->faces[i];
+        ++count;
+    }
+    for (int32_t i = 0; i < db->injectedCount && count < capacity; ++i) {
+        out[count] = db->injectedFaces[i];
+        ++count;
+    }
+    return count;
 }
 
 }  // namespace
@@ -283,6 +329,11 @@ void XgFontDb_Close(XgFontDb* db) {
         xgui::text::fontRegistry().invalidate(db->faces[i]);
     }
     db->faceCount = 0;
+    /* 宿主注入的字体随库关闭一并失效（它们由本库持有 ⇒ 宿主不能再用）。 */
+    for (int32_t i = 0; i < db->injectedCount; ++i) {
+        xgui::text::injectedFonts().invalidate(db->injectedFaces[i]);
+    }
+    db->injectedCount = 0;
     XgMem_Free(db);
 }
 
@@ -409,35 +460,37 @@ XgStatus XgFontDb_Match(XgFontDb* db, const XgFontDesc* desc, XgHandle* outFont)
     XG_PROPAGATE(checkAffinity(db));
 
     const char* want = (desc->family != nullptr) ? desc->family : "";
+    XgHandle all[kMaxDbFaces + kMaxDbInjected];
+    const int32_t faceTotal = collectFaces(db, all, static_cast<int32_t>(sizeof(all) / sizeof(all[0])));
     int32_t bestIndex = -1;
     int32_t bestScore = 0;
-    for (int32_t i = 0; i < db->faceCount; ++i) {
-        xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(db->faces[i]);
-        if (face == nullptr) {
-            continue;
+    for (int32_t i = 0; i < faceTotal; ++i) {
+        xgui::text::FaceView view;
+        if (!xgui::text::describeFace(all[i], &view)) {
+            continue;  /* 句柄已失效 ⇒ 不是候选 */
         }
         int32_t score = 0;
-        if (familyEquals(face->family, want)) {
+        if (familyEquals(view.family, want)) {
             score = 1000;
-        } else if (familyAlias(face->family, want) || familyAliasOf(want, face->family)) {
+        } else if (familyAlias(view.family, want) || familyAliasOf(want, view.family)) {
             score = 800;
         } else {
             continue;  /* 家族不匹配 ⇒ 不是候选 */
         }
-        if (face->style == desc->style) {
+        if (view.style == desc->style) {
             score += 100;
         } else {
             score -= 50;  /* 降级候选（可合成斜体） */
         }
         const int32_t weightDelta = static_cast<int32_t>(desc->weight) -
-                                    static_cast<int32_t>(face->weight);
+                                    static_cast<int32_t>(view.weight);
         if (weightDelta == 0) {
             score += 50;
         } else {
             score -= (weightDelta < 0 ? -weightDelta : weightDelta) / 100;
         }
         const int32_t stretchDelta = static_cast<int32_t>(desc->stretch) -
-                                     static_cast<int32_t>(face->stretch);
+                                     static_cast<int32_t>(view.stretch);
         if (stretchDelta == 0) {
             score += 20;
         } else {
@@ -451,14 +504,20 @@ XgStatus XgFontDb_Match(XgFontDb* db, const XgFontDesc* desc, XgHandle* outFont)
     if (bestIndex < 0) {
         return XG_TEXT_NO_FONT;
     }
-    xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(db->faces[bestIndex]);
-    if (face == nullptr) {
-        return XG_TEXT_NO_FONT;
-    }
+    const XgHandle matched = all[bestIndex];
     /* 字体本身不携带字号，但**整形输出以逻辑像素给出** ⇒ face 绑定本次
        描述的字号，供整形阶段换算推进量（见 FontStore.h 的 sizePx 说明）。 */
-    face->sizePx = desc->sizePx;
-    *outFont = db->faces[bestIndex];
+    xgui::text::InjectedFont* injected = xgui::text::injectedFonts().resolve(matched);
+    if (injected != nullptr) {
+        injected->sizePx = desc->sizePx;
+    } else {
+        xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(matched);
+        if (face == nullptr) {
+            return XG_TEXT_NO_FONT;
+        }
+        face->sizePx = desc->sizePx;
+    }
+    *outFont = matched;
     return XG_OK;
 }
 
@@ -474,6 +533,9 @@ XgStatus XgFontDb_BuildFallbackChain(XgFontDb* db, uint32_t localeHash,
     XG_PROPAGATE(checkAffinity(db));
 
     /* ── 收集候选 ─────────────────────────────────────────────────────────── */
+    XgHandle all[kMaxDbFaces + kMaxDbInjected];
+    const int32_t allCount =
+        collectFaces(db, all, static_cast<int32_t>(sizeof(all) / sizeof(all[0])));
     XgHandle fonts[kMaxDbFaces * 2];
     uint32_t chainOffsets[16];
     uint8_t chainCounts[16];
@@ -491,18 +553,14 @@ XgStatus XgFontDb_BuildFallbackChain(XgFontDb* db, uint32_t localeHash,
         fonts[fontCount] = preferred;
         ++fontCount;
     }
-    for (int32_t i = 0; i < db->faceCount && fontCount < kMaxDbFaces; ++i) {
-        if (db->faces[i] == preferred) {
+    for (int32_t i = 0; i < allCount && fontCount < kMaxDbFaces; ++i) {
+        if (all[i] == preferred) {
             continue;
         }
-        xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(db->faces[i]);
-        if (face == nullptr) {
+        if (scriptCoverage(all[i], kAsciiSample) < XG_FONT_COVERAGE_MIN) {
             continue;
         }
-        if (scriptCoverage(face, kAsciiSample) < XG_FONT_COVERAGE_MIN) {
-            continue;
-        }
-        fonts[fontCount] = db->faces[i];
+        fonts[fontCount] = all[i];
         ++fontCount;
     }
     chainOffsets[chainCount] = 0u;
@@ -521,19 +579,15 @@ XgStatus XgFontDb_BuildFallbackChain(XgFontDb* db, uint32_t localeHash,
         if (chainCount >= 16) {
             break;
         }
-        XgHandle candidates[kMaxDbFaces];
-        float scores[kMaxDbFaces];
+        XgHandle candidates[kMaxDbFaces + kMaxDbInjected];
+        float scores[kMaxDbFaces + kMaxDbInjected];
         int32_t candidateCount = 0;
-        for (int32_t i = 0; i < db->faceCount; ++i) {
-            xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(db->faces[i]);
-            if (face == nullptr) {
-                continue;
-            }
-            const float coverage = scriptCoverage(face, sample.sample);
+        for (int32_t i = 0; i < allCount; ++i) {
+            const float coverage = scriptCoverage(all[i], sample.sample);
             if (coverage <= 0.0f) {
                 continue;
             }
-            candidates[candidateCount] = db->faces[i];
+            candidates[candidateCount] = all[i];
             scores[candidateCount] = coverage;
             ++candidateCount;
         }
@@ -617,16 +671,19 @@ XgStatus XgFontDb_AskFamily(XgFontDb* db, const char* family, XgHandle* outFonts
     XG_PROPAGATE(checkAffinity(db));
 
     int32_t count = 0;
-    for (int32_t i = 0; i < db->faceCount; ++i) {
-        xgui::text::FontFace* face = xgui::text::fontRegistry().resolve(db->faces[i]);
-        if (face == nullptr) {
+    XgHandle all[kMaxDbFaces + kMaxDbInjected];
+    const int32_t allCount =
+        collectFaces(db, all, static_cast<int32_t>(sizeof(all) / sizeof(all[0])));
+    for (int32_t i = 0; i < allCount; ++i) {
+        xgui::text::FaceView view;
+        if (!xgui::text::describeFace(all[i], &view)) {
             continue;
         }
-        if (!familyEquals(face->family, family)) {
+        if (!familyEquals(view.family, family)) {
             continue;
         }
         if (count < capacity) {
-            outFonts[count] = db->faces[i];
+            outFonts[count] = all[i];
         }
         ++count;
     }
@@ -636,4 +693,68 @@ XgStatus XgFontDb_AskFamily(XgFontDb* db, const char* family, XgHandle* outFonts
     }
     *outCount = count;
     return XG_OK;
+}
+
+XgStatus XgFontDb_AddSource(XgFontDb* db, const uint8_t* bytes, size_t size) {
+    if (db == nullptr || bytes == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (size == 0u) {
+        return XG_BAD_PARAM;
+    }
+    XG_PROPAGATE(checkAffinity(db));
+    /* ⚠ **字节限额必须先于任何"按 size 读字节"的动作**（12 篇 §2.2）：
+     *   紧跟着的一步是 `hashBytes(bytes, size)` ⇒ 它**逐字节读满 size** ⇒
+     *   若限额闸门放在它之后，宿主传一个"声明 size 很大、实际缓冲很小"的
+     *   指针 ⇒ **越界读 32 MiB**（12 篇 §3「不信任长度字段」）⇒ 限额形同虚设。
+     *   ⇒ 闸门前置到**本函数的第一处字节读取之前**。
+     *   ⚠ 闸门排在"注入源数量上限"**之前**：否则"同一份超限字节"会因库的
+     *     满/不满而返回**不同的码**（TOO_LONG vs FONT_LIMIT）⇒ 违反
+     *     01 篇 §6「同一类失败必须是同一个码」⇒ 参数域判据只依赖入参。 */
+    if (size > XG_FONT_MAX_FILE_BYTES) {
+        xgui::text::FontEngineError err;
+        err.kind = XG_TEXT_ERROR_LIMIT_EXCEEDED;
+        err.byteOffset = 0;
+        xgui::text::recordOpenFailure(err);
+        return XG_TEXT_FONT_LIMIT;
+    }
+    if (db->injectedCount >= kMaxDbInjected) {
+        return XG_TEXT_TOO_LONG;  /* 注入源数量上限（不是解析限额） */
+    }
+
+    /* 先按内容哈希去重：同一份字节重复注入**不产生重复 face**。 */
+    const uint32_t hash = xgui::text::hashBytes(bytes, size);
+    for (int32_t i = 0; i < db->injectedCount; ++i) {
+        if (db->injectedHashes[i] == hash) {
+            return XG_OK;  /* 已注入 ⇒ 幂等 */
+        }
+    }
+
+    xgui::text::FontEngineError err;
+    XgHandle handle = XG_HANDLE_NULL;
+    const XgStatus st = xgui::text::injectedFonts().open(bytes, size, &handle, &err);
+    if (st != XG_OK) {
+        /* 失败**不改库状态**（不写出参）；细节另辟通道。 */
+        xgui::text::recordOpenFailure(err);
+        return st;
+    }
+    db->injectedFaces[db->injectedCount] = handle;
+    db->injectedHashes[db->injectedCount] = hash;
+    /* 标记为「**由字体库持有**」⇒ 宿主不得单独 `XgFont_Close` 它
+       （公共头承诺：由字体库管理的字体返回 `XG_UNSUPPORTED`）。 */
+    xgui::text::injectedFonts().markDbOwned(handle);
+    ++db->injectedCount;
+    ++db->generation;  /* 代次递增 ⇒ 回退链缓存整体失效 */
+    return XG_OK;
+}
+
+XgStatus XgFontDb_AddSourcePath(XgFontDb* db, const char* path) {
+    if (db == nullptr || path == nullptr || path[0] == '\0') {
+        return XG_BAD_PARAM;
+    }
+    XG_PROPAGATE(checkAffinity(db));
+    /* 能力位 `XG_FONT_CAP_PATH` 恒为 0 ⇒ 本路径**当前不可用**（MILD 级）。
+       内核最小权限、不做文件系统 IO（01 篇 §8）：宿主读出字节后调用
+       `XgFontDb_AddSource`。 */
+    return XG_UNSUPPORTED;
 }

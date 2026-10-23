@@ -43,26 +43,20 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Widget.h 全部导出）
- *      2026-10-22  rev2  补三条公共导出：XgWidget_PaintTree / _SetFocus /
- *                      _AskFocusOrder
- *      2026-10-22  rev3  **槽位表去墓碑化**（L7 残余泄漏归零）：开放寻址哈希表，
- *                      退役即摘除 ⇒ 表规模由"并发存活控件数"封顶；句柄/回收/查找
- *                      语义逐条不变（ABA 防护强度不变）
- *      2026-10-22  rev4  **Panel 子项裁剪真正生效**：子项裁剪 = "父裁剪 ∩ 内容区"
- *                      ⇒ 越界子项的**像素**被裁掉；布局几何不变
- *      2026-10-22  rev5  **树的空间合成接入绘制**（E8 批次 1）：录制期平移几何 +
- *                      裁剪链归一为**一条树空间链**；绘制期禁重入（`XG_WIDGET_BUSY`）；
- *                      详见 09 篇 §3.1.1
- *      2026-10-22  rev6  **批次 2 公共面冻结 B2-3**：新增 `XgWidget_PaintTreeEx`
- *                      （带缩放入口 ⇒ 兑现 D-08）；`XgWidget_PaintTree` 委托之
- *      2026-10-23  rev7  **批次 4 公共面冻结 B2-6**：新增
- *                      `XgWidget_SyncLayoutGeometry`（布局几何 → 控件分配矩形
- *                      的**真实实现** ⇒ 兑现 D-13/D-16；同时兑现 D-09
- *                      （`XgPaintCtx.style` 不再恒传 NULL ⇒ 绘制期拿得到本控件
- *                      编译后的样式属性表（借用视图））。
- *      2026-10-23  rev8  **坐标换算补一层**：容器被该布局管辖时，容器自身的分配
- *                      矩形要减去**父控件在布局空间里的原点**（差一层 ⇒ 不再双重
- *                      计入父子偏移）
+ *      2026-10-22  rev2  补三条公共导出：XgWidget_PaintTree / _SetFocus / _AskFocusOrder
+ *      2026-10-22  rev3  **槽位表去墓碑化**（L7 残余泄漏归零）：开放寻址哈希表，退役即摘除
+ *                      ⇒ 表规模由"并发存活控件数"封顶；句柄/回收/查找语义逐条不变（ABA 防护强度不变）
+ *      2026-10-22  rev4  **Panel 子项裁剪真正生效**：子项裁剪 = "父裁剪 ∩ 内容区" ⇒ 越界子项的**像素**被裁掉；布局几何不变
+ *      2026-10-22  rev5  **树的空间合成接入绘制**（E8 批次 1）：录制期平移几何 + 裁剪链归一为**一条树空间链**；
+ *                      绘制期禁重入（`XG_WIDGET_BUSY`）；详见 09 篇 §3.1.1
+ *      2026-10-22  rev6  **批次 2 公共面冻结 B2-3**：新增 `XgWidget_PaintTreeEx`（带缩放入口 ⇒ 兑现 D-08）；
+ *                      `XgWidget_PaintTree` 委托之
+ *      2026-10-23  rev7  **批次 4 公共面冻结 B2-6**：新增 `XgWidget_SyncLayoutGeometry`（布局几何 → 控件分配矩形的**真实实现** ⇒
+ *                      兑现 D-13/D-16；同时兑现 D-09（`XgPaintCtx.style` 不再恒传 NULL ⇒ 绘制期拿得到本控件编译后的样式属性表（借用视图））。
+ *      2026-10-23  rev8  **坐标换算补一层**：容器被该布局管辖时，容器自身的分配矩形要减去**父控件在布局空间里的原点**
+ *                      （差一层 ⇒ 不再双重计入父子偏移）
+ *      2026-10-23  rev9  **批次 6 公共面冻结**（18 篇 §2.3.4 议题四）：新增 `XgWidget_SetBounds`（宿主写根容器矩形 ⇒ 根尺寸有公共来源；
+ *                      负宽/NaN/Inf 拒收且不改 bounds；读回逐位相等；失效传播复用 `XgWidget_QueueRelayout`/`XgWidget_QueueRepaint`）
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -1589,6 +1583,64 @@ XgStatus XgWidget_AskBounds(XgWidget w, XgRectF* out) {
         return st;
     }
     *out = node->bounds;
+    return XG_OK;
+}
+
+XgStatus XgWidget_SetBounds(XgWidget w, const XgRectF* rect) {
+    /* ① 入参校验（**先于句柄解析**：与邻近导出的口径一致）。
+     *   · 空指针 ⇒ 参数错误；
+     *   · 宽/高为负 ⇒ 参数错误。⚠ `XgRectF_Make` 会把负值**归零** ⇒ 这里若不
+     *     拒，"负宽"会被静默变成 0 宽 ⇒ 宿主以为自己摆了一个 100 宽的控件；
+     *   · NaN/Inf ⇒ 参数错误。⚠ 负宽检查对 NaN **恒假**（NaN 的任何比较都是
+     *     false）⇒ 必须显式查有限性，否则 NaN 会一路写进 bounds ⇒ 后续几何
+     *     运算整条链被污染（且绘制期不报错 ⇒ 静默画不出东西）。
+     *   ⇒ 失败一律**在写之前**返回 ⇒ 现有 bounds 一个字节都不动。 */
+    if (rect == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!std::isfinite(rect->origin.x) || !std::isfinite(rect->origin.y) ||
+        !std::isfinite(rect->size.width) || !std::isfinite(rect->size.height)) {
+        return XG_BAD_PARAM;
+    }
+    if (rect->size.width < 0.0f || rect->size.height < 0.0f) {
+        return XG_BAD_PARAM;
+    }
+
+    /* ② 句柄解析（**既有**错误码口径：空句柄/异分区 ⇒ XG_BAD_PARAM、悬空 ⇒
+     *    XG_STALE_HANDLE、异线程 ⇒ XG_WRONG_THREAD；不新造错误码）。 */
+    XgWNode* node = nullptr;
+    XgStatus st = coreResolve(w, true, &node);
+    if (st != XG_OK) {
+        return st;
+    }
+    /* ③ 已摘除待释放 ⇒ 不可再写几何（与 `XgWidgetCore_Arrange` 同口径）。 */
+    if (node->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;
+    }
+    /* ④ 绘制期禁改（09 篇 §3.3）：半更新画面 ⇒ 拒绝，且**不改** bounds。 */
+    if (corePaintActive()) {
+        gMutated.fetch_add(1, std::memory_order_relaxed);
+        return XG_WIDGET_STATE_MUTATED;
+    }
+
+    /* ⑤ 写入。
+     *   ⚠ **直接写**（不走 arrange 回调）：本导出是"宿主写矩形"的**权威**入口 ⇒
+     *     读回必须**逐位**相等；而 arrange 回调是**布局阶段**的通知（回调本身
+     *     不写 bounds）⇒ 走它会让"读回逐位相等"变成有条件承诺。
+     *   ⇒ bounds 的写入者因此有**两个**：布局侧（`XgWidgetCore_Arrange`，子树
+     *     几何）与本导出（宿主侧，根容器/自由摆放）⇒ 所有权边界由公共面契约
+     *     表达：**宿主写根、布局写子**（受管辖子项的值会被下一次求解覆盖）。 */
+    node->bounds = *rect;
+    if (node->state < XG_WIDGET_STATE_ARRANGED) {
+        node->state = XG_WIDGET_STATE_ARRANGED;
+    }
+
+    /* ⑥ 失效传播：**复用**既有通路（几何 ⇒ 重排；外观 ⇒ 重绘），不另造一套。
+     *   ⚠ `XgWidget_QueueRelayout` 的既有语义会把 ARRANGED/RENDERED **回退**到
+     *     MEASURED（"几何失效 ⇒ 回退"）⇒ 设置之后本控件处于"待重排"态 ⇒ 布局
+     *     求解（`XgWidget_SyncLayoutGeometry`）后回到 ARRANGED。 */
+    (void)XgWidget_QueueRelayout(w);
+    (void)XgWidget_QueueRepaint(w);
     return XG_OK;
 }
 

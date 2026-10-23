@@ -21,7 +21,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、text/font
  *  导出:   XgFontDb、XgFontFallbackChain、XgFontDb_Open/Close/Scan/Match/
- *          BuildFallbackChain/AskFamily
+ *          BuildFallbackChain/AskFamily/AddSource/AddSourcePath
  *  不变量: 链的 fontCount 不小于 chainCount；chainOffsets[0] == 0；
  *          同一 localeHash + desc 的链在字体库代次不变时可复用
  *  线程:   thread-affine（字体库绑定创建线程；链快照为 immutable 数据）
@@ -32,11 +32,20 @@
  *                      `src/Text/Font/FontDb.cpp` → `src/Text/FontDb.cpp`
  *                      （`src/Text/Font/` 目录不存在；设计资料/公共头注释
  *                      不得指向不存在的路径）
+ *      2026-10-23  rev3  **纯追加**（批次 6 议题一：宿主注入字体源）：
+ *                      `XgFontDb_AddSource`（把宿主提供的字体字节**加入本库**，
+ *                      参与匹配/回退链/族列举）与 `XgFontDb_AddSourcePath`
+ *                      （**本波不支持** ⇒ 恒返回 `XG_UNSUPPORTED`，内核不做
+ *                      文件系统 IO，01 篇 §8 最小权限）
+ *      2026-10-23  rev4  **注释级订正**（零 ABI 改动）：「内核不执行文件系统
+ *                      IO」的出处由「12 篇 §7」（实为「隐私」章）改为
+ *                      **01 篇 §8**（最小权限：内核不执行文件系统/网络操作）。
  *============================================================================*/
 #ifndef XGUI_TEXT_FONTDB_H
 #define XGUI_TEXT_FONTDB_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "XGUI/Core/Handle.h"
@@ -148,6 +157,46 @@ XgStatus XgFontDb_BuildFallbackChain(XgFontDb* db, uint32_t localeHash,
  */
 XgStatus XgFontDb_AskFamily(XgFontDb* db, const char* family, XgHandle* outFonts,
                              int32_t capacity, int32_t* outCount);
+
+/**
+ * @brief 把宿主提供的字体源**加入本字体库**。[STABLE]
+ * @param[in]  db       字体库。
+ * @param[in]  bytes    字体字节（不可空；内核**拷贝持有**，调用方可立即释放）。
+ * @param[in]  size     字节数（> 0 且不超过 `XG_FONT_MAX_FILE_BYTES`）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM        db/bytes 为空，或 size == 0。
+ * @retval XG_TEXT_FONT_PARSE  字节不是可解析的字体（结构非法/损坏/非字体）。
+ * @retval XG_TEXT_FONT_LIMIT  触及解析限额（字节数/字形数/轮廓点数）。
+ * @retval XG_TEXT_FONT_UNSUPPORTED 格式本波不支持（如 'OTTO' 即 CFF/CFF2）。
+ * @retval XG_TEXT_TOO_LONG    注入源数量已达上限。
+ * @note 注入的字体参与 `XgFontDb_Match` / `XgFontDb_BuildFallbackChain` /
+ *       `XgFontDb_AskFamily`（与系统字体同池匹配）。
+ * @note **注入源独立于系统字体源**：`XgFontDb_Scan`（重扫系统字体）**不移除**
+ *       它们——它们由宿主持有生命周期，不是系统视图的一部分。
+ * @note 库代次递增 ⇒ 依赖代次的回退链缓存整体失效。
+ * @note 同一份字节重复注入**不产生重复 face**（按内容哈希去重）。
+ * @note **失败不写出参**：失败时库状态**不变**；失败细节经
+ *       `XgFont_AskLastOpenError` 取回。
+ * @note ⚠ **排版管线的 Interim 限制**：注入的是 TrueType 字体，而**排版/整形
+ *       管线当前只认库内位图字体** ⇒ 正文族名若命中注入字体，排版返回
+ *       `XG_TEXT_NO_FONT`（**明确失败**，不是静默错渲）；回退链里的注入字体
+ *       会被排版层**跳过**（解析不到 face）⇒ 既有排版行为不受影响。
+ *       把排版管线接到 TrueType 是**下一批**的工作。
+ * @see XgFont_OpenMemory
+ */
+XgStatus XgFontDb_AddSource(XgFontDb* db, const uint8_t* bytes, size_t size);
+
+/**
+ * @brief 从路径把字体源加入字体库（**本波不支持**）。[STABLE]
+ * @param[in]  db       字体库。
+ * @param[in]  path     字体文件路径（UTF-8；本波仅用于校验参数）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM   db/path 为空。
+ * @retval XG_UNSUPPORTED 内核最小权限、**不做文件系统 IO**（01 篇 §8）：
+ *                      宿主读出字节后调用 `XgFontDb_AddSource`。
+ * @see XgFontDb_AddSource
+ */
+XgStatus XgFontDb_AddSourcePath(XgFontDb* db, const char* path);
 
 #ifdef __cplusplus
 } /* extern "C" */

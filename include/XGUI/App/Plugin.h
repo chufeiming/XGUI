@@ -13,8 +13,9 @@
  *      语言插件无从下手。XGUI 把 ABI 冻结在 C 层后，插件与语言绑定共用
  *      同一套扩展点。
  *
- *      **插件导出符号唯一**：只导出 `xg_plugin_entry_v1` 一个符号，其余
- *      能力通过它返回的描述与实现表传递。符号越少 ⇒ 冲突面越小。
+ *      **插件导出符号唯一**：唯一**必需**的代码符号是 `xg_plugin_entry_v1`，
+ *      其余能力通过它返回的描述与实现表传递；**可选**的只读元数据符号
+ *      （`xg_plugin_abi_info_v1`）见 `App/PluginAbi.h`。符号越少 ⇒ 冲突面越小。
  *      扩展点槽位固定、冲突显式报错：同一扩展点同一优先级只允许一个
  *      实现，后来者返回 `XG_ALREADY_EXISTS`——不允许隐式覆盖。
  *      隐式覆盖会让"宿主 A 注册的扩展被插件 B 悄悄顶掉"，症状极难定位。
@@ -33,6 +34,11 @@
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L9 应用与扩展）
  *      2026-10-23  rev2  「说明」4→3 段：合并「插件导出符号唯一」与「扩展点槽位固定、冲突显式报错」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-23  rev3  注释级订正（批次 6 议题二，19 篇 §2.3.2）：「说明」补
+ *                      "唯一必需符号 + 可选只读元数据符号见 App/PluginAbi.h"；
+ *                      `XgPluginEntryFn` 返回值补 `XG_PLUGIN_REJECT_*` 取值域；
+ *                      `providedCaps` 补"bit N（N<6）= 提供扩展点 N"
+ *                      （**签名与布局零改动**）
  *============================================================================*/
 #ifndef XGUI_APP_PLUGIN_H
 #define XGUI_APP_PLUGIN_H
@@ -68,7 +74,9 @@ typedef struct XgPluginDesc {
     const char* version;       ///< 插件版本（UTF-8）
     const char* author;        ///< 作者（UTF-8，可空）
     uint32_t    requiredCaps;  ///< 所需宿主能力位（宿主校验）
-    uint32_t    providedCaps;  ///< 提供的扩展点/能力位
+    uint32_t    providedCaps;  ///< 提供的扩展点/能力位；**bit N（N<6）= 提供扩展点 N**
+                               ///< （bit 6..15 为其它插件能力位；不维护映射表，见
+                               ///< `App/PluginAbi.h`）
 } XgPluginDesc;
 
 /// 宿主提供的能力表（**只追加字段**；size 打头供插件判定可见范围）[STABLE]
@@ -81,7 +89,9 @@ typedef struct XgHostApi {
     int32_t (*queryCap)(uint32_t capId);       ///< 查询宿主能力位
 } XgHostApi;
 
-/// 插件入口函数（插件唯一导出符号的实现）[STABLE]
+/// 插件入口函数（插件唯一**必需**导出符号的实现）[STABLE]
+/// @note 返回值：0 = 成功；非 0 = 拒绝加载（取值域见 `XG_PLUGIN_REJECT_*`，
+///       定义在 `App/PluginAbi.h`）——宿主据此给出可诊断的原因。
 typedef int32_t (*XgPluginEntryFn)(const XgPluginDesc** desc, void* hostApi);
 
 /**
