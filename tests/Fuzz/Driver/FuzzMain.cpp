@@ -24,11 +24,9 @@
  *             真的被接受 ⇒ 证明判据在**真实引擎**上会咬，且不是"一律报错"）；
  *          ③ 变异自证（每种变异的"已应用"模式在变异后命中、变异前不命中）。
  *        · 默认：**语料模式**——跑种子集 + 固定迭代数的确定性变异。
- *
  *      **语料模式也做双向变异自证**：每轮变异除"变异后必须命中"外，还对
  *      **未变异**的同一份字节再判一次 ⇒ 必须是 false（命中即**量具坏了**
  *      ⇒ 响亮地红，不是被测行为坏了）。
- *
  *      **"输入变了"与"语义变了"是两件事**：`input` 数的是**输入字节**的变化，
  *      `semantic` 数的是**引擎观测量**的变化（靶子的语义指纹里**不含**任何
  *      输入派生的量）⇒ 否则 `semantic` 会退化成"变异次数"，证明不了引擎行为
@@ -82,10 +80,11 @@ constexpr size_t kMaxPayloadBytes = 1u << 20;
 /// 报告行的前缀（便于机器抓取）。
 constexpr const char* kTag = "[XGUI-FUZZ]";
 
-/// 五个靶子（顺序固定 ⇒ 报告顺序固定）。
+/// 八个靶子（顺序固定 ⇒ 报告顺序固定）。
 const fuzz::TargetApi* const kTargets[] = {
     fuzz::StyleTarget(), fuzz::ImageTarget(), fuzz::TextTarget(),
     fuzz::LayoutTarget(), fuzz::EventTarget(), fuzz::FontTarget(), fuzz::PngTarget(),
+    fuzz::BundleTarget(),
 };
 constexpr int32_t kTargetCount = static_cast<int32_t>(sizeof(kTargets) / sizeof(kTargets[0]));
 
@@ -442,11 +441,16 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
 int dumpCorpus(const char* root) {
     struct Group {
         const char* dir;
+        const char* suffix;
+        bool hex;  ///< true = 十六进制文本（可带注释头）；false = 原始字节（**不得**加头）
         std::vector<fuzz::corpus::Sample> samples;
     };
     std::vector<Group> groups;
-    groups.push_back(Group{"font", fuzz::corpus::FontSamples()});
-    groups.push_back(Group{"png", fuzz::corpus::PngSamples()});
+    groups.push_back(Group{"font", ".hex", true, fuzz::corpus::FontSamples()});
+    groups.push_back(Group{"png", ".hex", true, fuzz::corpus::PngSamples()});
+    /* ⚠ 资源包是**文本格式**（`XGUIBUNDLE1`）⇒ 语料落盘为**原始文本**、
+     *   **不得**加注释头（引擎会把头当成格式错误）⇒ `hex=false`。 */
+    groups.push_back(Group{"bundle", ".txt", false, fuzz::corpus::BundleSamples()});
 
     for (size_t g = 0; g < groups.size(); ++g) {
         std::error_code ec;
@@ -458,18 +462,22 @@ int dumpCorpus(const char* root) {
         }
         for (size_t i = 0; i < groups[g].samples.size(); ++i) {
             const fuzz::corpus::Sample& s = groups[g].samples[i];
-            const std::string path = dir + "/" + s.name + ".hex";
+            const std::string path = dir + "/" + s.name + groups[g].suffix;
             std::FILE* fp = std::fopen(path.c_str(), "wb");
             if (fp == nullptr) {
                 (void)std::printf("%s ERROR corpusWriteFailed name=%s\n", kTag, s.name.c_str());
                 return 1;
             }
-            const std::string header =
-                "# XGUI 模糊测试对抗语料（由 tests/Fuzz/Common/FuzzCorpus.cpp 现造）\n"
-                "# 十六进制文本：本机无 git-lfs ⇒ 二进制种子不入库\n";
-            (void)std::fwrite(header.data(), 1u, header.size(), fp);
-            const std::string body = fuzz::corpus::EncodeHexText(s.bytes);
-            (void)std::fwrite(body.data(), 1u, body.size(), fp);
+            if (groups[g].hex) {
+                const std::string header =
+                    "# XGUI 模糊测试对抗语料（由 tests/Fuzz/Common/FuzzCorpus.cpp 现造）\n"
+                    "# 十六进制文本：本机无 git-lfs ⇒ 二进制种子不入库\n";
+                (void)std::fwrite(header.data(), 1u, header.size(), fp);
+                const std::string body = fuzz::corpus::EncodeHexText(s.bytes);
+                (void)std::fwrite(body.data(), 1u, body.size(), fp);
+            } else {
+                (void)std::fwrite(s.bytes.data(), 1u, s.bytes.size(), fp);
+            }
             (void)std::fclose(fp);
             (void)std::printf("%s corpus target=%s name=%s bytes=%zu\n", kTag, groups[g].dir,
                               s.name.c_str(), s.bytes.size());
@@ -519,6 +527,7 @@ int runSelfCheck(fuzz::FuzzContext* ctx) {    int64_t failures = 0;
 
 int main(int argc, char** argv) {
     std::string seedRoot = XGUI_FUZZ_SEED_ROOT;
+    std::string workDir = ".";
     int32_t iterations = kIterations;
     uint64_t baseSeed = kBaseSeed;
     bool selfCheck = false;
@@ -527,6 +536,11 @@ int main(int argc, char** argv) {
         const char* arg = argv[i];
         if (std::strncmp(arg, "--seeds=", 8) == 0) {
             seedRoot = arg + 8;
+        } else if (std::strncmp(arg, "--work-dir=", 11) == 0) {
+            /* ⚠ 资源包靶子要把载荷**落成文件**再按路径打开（公共面只有
+             *   `XgResource_Open(path, out)`）⇒ 需要一个可写目录。
+             *   ⚠ 报告里**只出现 basename** ⇒ 绝对路径不破坏确定性承诺。 */
+            workDir = arg + 11;
         } else if (std::strncmp(arg, "--iterations=", 13) == 0) {
             iterations = static_cast<int32_t>(std::atoi(arg + 13));
             if (iterations < 0) {
@@ -542,7 +556,7 @@ int main(int argc, char** argv) {
             selfCheck = true;
         } else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
             std::printf("用法: %s [--selfcheck] [--target=<name>] [--seeds=<dir>] "
-                        "[--iterations=<n>] [--seed=<n>]\n",
+                        "[--work-dir=<dir>] [--iterations=<n>] [--seed=<n>]\n",
                         argv[0]);
             return 0;
         } else {
@@ -562,7 +576,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!matched) {
-            std::printf("未知靶子：%s（可用：style image text layout event font png）\n",
+            std::printf("未知靶子：%s（可用：style image text layout event font png bundle）\n",
                         g_targetFilter);
             return 2;
         }
@@ -573,6 +587,7 @@ int main(int argc, char** argv) {
         std::printf("%s ERROR cannotCreateContext\n", kTag);
         return 1;
     }
+    ctx.workDir = workDir;
 
     int rc = 0;
     if (selfCheck) {

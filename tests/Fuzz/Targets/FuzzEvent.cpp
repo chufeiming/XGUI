@@ -12,7 +12,6 @@
  *        其后每行：`<类型下标> <阶段> <xQ> <yQ> <按键码> <标志>`
  *      类型下标是本文件内的一张**固定表**（不用裸枚举值 ⇒ 种子文本稳定、
  *      变异不会跑出表的范围）。
- *
  *      **不变量（可观测）**：
  *        E1 状态码必须在公共面登记过；
  *        E2 **队列长度不得超过限额**：每投一条就查一次 `AskCount()`；
@@ -37,6 +36,15 @@
  *
  *      **状态清理**：事件队列是**进程级**状态 ⇒ 每个用例**自己收尾**
  *      （取净队列 + 恢复限额）⇒ 用例之间互不污染 ⇒ 结果可复现。
+ *
+ *      **靶子专属变异（2026-10-23，W-Y）**：**一半的概率把"事件数行"里的
+ *      一个数字 +1**。⚠ **为什么必须有**（实测踩中）：通用变异 `kDigitShift`
+ *      打的是**载荷里的第一个数字** ⇒ 而每个种子的**注释里都有数字**（类型
+ *      下标表）⇒ 那个变异**永远落在注释上** ⇒ **事件数行永远变不了** ⇒
+ *      事件条数不变 ⇒ "投递条数 / 队列是否满 / 被拒或被合并"这些**引擎可观
+ *      测量**一个都不变 ⇒ **队列限额、合并、拒绝这些深路径不可达**
+ *      （实测：事件靶子 `semantic` 只有 5/96）。定向打到事件数行 ⇒ 事件条数
+ *      ±1 ⇒ 深路径被真正走到。
  *------------------------------------------------------------------------------
  *  依赖:   Targets/FuzzTarget.h、xgui（公共头）
  *  导出:   EventTarget()
@@ -51,6 +59,8 @@
  *                      · 峰值改为与**本轮开始前的峰值**比较（进程级累计峰值只增不减
  *                        ⇒ 一次真超限会让之后每个用例都报红）。
  *                      · 语义指纹移出输入分量（`semanticChanged` 不再退化为「输入变了」）。
+ *      2026-10-23  rev3  加**靶子专属变异**（一半定向打到"事件数行"）⇒
+ *                      队列限额 / 合并 / 拒绝这些**深路径**从"不可达"变为可达。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -681,6 +691,88 @@ bool eventSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     return true;
 }
 
+/// 找到"事件数行"在载荷里的字节区间（首行**非空、非注释**的那一行）。
+///
+/// @param[in]  payload 载荷字节。
+/// @param[out] begin   行首（含）。
+/// @param[out] end     行尾（不含）。
+/// @return true 表示找到了。
+/// @note 与 `parseEvents` 的行切分口径一致（`#` 起注释到行尾；`\r` 忽略）。
+bool FindCountLine(const std::vector<uint8_t>& payload, size_t* begin, size_t* end) {
+    if (begin == nullptr || end == nullptr) {
+        return false;
+    }
+    size_t i = 0u;
+    while (i < payload.size()) {
+        size_t lineStart = i;
+        while (i < payload.size() && payload[i] != static_cast<uint8_t>('\n')) {
+            i += 1u;
+        }
+        size_t lineEnd = i;
+        if (i < payload.size()) {
+            i += 1u;  /* 跳过 '\n' */
+        }
+        while (lineEnd > lineStart && payload[lineEnd - 1u] == static_cast<uint8_t>('\r')) {
+            lineEnd -= 1u;
+        }
+        size_t s = lineStart;
+        while (s < lineEnd && (payload[s] == static_cast<uint8_t>(' ') ||
+                               payload[s] == static_cast<uint8_t>('\t'))) {
+            s += 1u;
+        }
+        if (s < lineEnd && payload[s] != static_cast<uint8_t>('#')) {
+            *begin = s;
+            *end = lineEnd;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 靶子专属变异：**一半的概率把"事件数行"里的一个数字 +1**。
+///
+/// @note ⚠ **为什么必须靶子专属**（实测踩中）：通用变异 `kDigitShift` 打的是
+///       **载荷里的第一个数字**（`FuzzCommon.cpp` 的 `findDigit`）⇒ 而每个
+///       事件种子的**注释里都有数字**（类型下标表）⇒ 那个变异**永远落在
+///       注释上** ⇒ **事件数行永远变不了** ⇒ 事件条数不变 ⇒ "投递条数 /
+///       队列是否满 / 被拒或被合并"这些**引擎观测量**一个都不变 ⇒
+///       **队列限额、合并、拒绝这些深路径在通用变异下不可达**
+///       （实测：事件靶子的 `semantic` 计数只有个位数 / 96）。
+///       ⇒ 定向打到事件数行 ⇒ 事件条数 ±1 ⇒ 深路径被真正走到。
+/// @note ⚠ **必须兜底**：驱动层把"变异没生效"当**失败**报 ⇒ 找不到事件数行
+///       时必须回落到通用变异（与 `FuzzPng.cpp` 的 `pngMutate` 同口径）。
+bool eventMutate(std::vector<uint8_t>* payload, Rng* rng, Mutation* kind, MutationMark* mark) {
+    if (payload == nullptr || rng == nullptr || mark == nullptr) {
+        return false;
+    }
+    if (rng->below(2u) == 0u) {
+        size_t begin = 0u;
+        size_t end = 0u;
+        if (FindCountLine(*payload, &begin, &end)) {
+            for (size_t i = begin; i < end; ++i) {
+                const uint8_t c = (*payload)[i];
+                if (c < static_cast<uint8_t>('0') || c > static_cast<uint8_t>('9')) {
+                    continue;
+                }
+                const uint8_t digit = static_cast<uint8_t>(c - static_cast<uint8_t>('0'));
+                const uint8_t after = static_cast<uint8_t>('0' + ((digit + 1u) % 10u));
+                (*payload)[i] = after;
+                mark->kind = Mutation::kDigitShift;
+                mark->offset = i;
+                mark->before = c;
+                mark->after = after;
+                mark->length = 0u;
+                mark->applied = (c != after);
+                if (kind != nullptr) {
+                    *kind = mark->kind;
+                }
+                return mark->applied;
+            }
+        }
+    }
+    return Mutate(payload, rng, kind, mark);
+}
+
 /// 靶子描述。
 const TargetApi kEventApi = {
     "event",                 /* name */
@@ -688,7 +780,7 @@ const TargetApi kEventApi = {
     ".txt",                  /* seedSuffix */
     &eventDecodeSeed,        /* decodeSeed */
     &eventRun,               /* run */
-    nullptr,                 /* mutate（用通用变异） */
+    &eventMutate,            /* mutate（**一半定向打到事件数行** ⇒ 深路径可达） */
     &eventNegativeControl,   /* negativeControl */
     &eventSelfCheck,         /* selfCheck */
 };

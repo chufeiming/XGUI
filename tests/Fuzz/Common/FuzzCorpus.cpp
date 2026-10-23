@@ -9,26 +9,34 @@
  *  说明:
  *      **PNG 侧自带 CRC32 与 zlib stored 块**（不借被测引擎的编码器）
  *      ⇒ 语料是独立判据：引擎解不出我们造的合法 PNG ⇒ 引擎坏了。
- *
  *      **字体侧按 sfnt 规范拼装**，每个样本对应一条明确的对抗点（见
  *      `FontSamples()` 的逐条注释）⇒ 复核者能"按图索骥"地重放。
  *
  *      **点数超限样本用"重复标志位"压缩**（flags 的 REPEAT 位）⇒ 两个
  *      32769 点的子字形只占几百字节，却能把复合展开的点数推到 65538
  *      ⇒ 限额闸门真的被走到（不是"没崩就算过"）。
+ *
+ *      **资源包侧按 `XGUIBUNDLE1` 文本格式拼装** ⇒ 限额越界与结构损坏各自
+ *      成样本；**限额样本刻意不带载荷** ⇒ 引擎必须**在读载荷之前**拒绝 ⇒
+ *      证明限额闸门真的前置（12 篇 §2.2）。`Expect` 期望判定让语料同时是
+ *      **回归语料**（合法输入必须被接受 **且** 畸形输入必须被拒 ⇒ 两向）。
  *------------------------------------------------------------------------------
  *  依赖:   Common/FuzzCorpus.h
- *  导出:   fuzz::corpus::{DecodeHexText, EncodeHexText, FontSamples, PngSamples}
- *  不变量: 同一输入恒得同一组字节；`FontSamples()`/`PngSamples()` 每次调用
- *          返回**完全相同**的字节序列
+ *  导出:   fuzz::corpus::{DecodeHexText, EncodeHexText, FontSamples, PngSamples,
+ *                          BundleSamples}
+ *  不变量: 同一输入恒得同一组字节；`FontSamples()`/`PngSamples()`/
+ *          `BundleSamples()` 每次调用返回**完全相同**的字节序列
  *  线程:   reentrant（纯函数）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（TrueType / PNG 对抗语料现造器）
+ *      2026-10-23  rev2  加**资源包**（`XGUIBUNDLE1`）对抗语料 + `Expect`
+ *                      期望判定 ⇒ 语料同时充当**回归语料**。
  *============================================================================*/
 #include "Common/FuzzCorpus.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace fuzz {
 namespace corpus {
@@ -568,6 +576,7 @@ std::vector<Sample> FontSamples() {
     {
         Sample s;
         s.name = "font_minimal_ok";
+        s.expect = Expect::kAccept;  /* 唯一合法的字体样本（其余默认 kReject） */
         s.bytes = AssembleFont(MakeValidFontParts(), 0x00010000u);
         out.push_back(s);
     }
@@ -740,6 +749,7 @@ std::vector<Sample> PngSamples() {
     {
         Sample s;
         s.name = "png_minimal_ok";
+        s.expect = Expect::kAccept;  /* 唯一合法的 PNG 样本（其余默认 kReject） */
         const std::vector<uint8_t> raw = MakeRawScanlines(2u, 2u, 4u, 0u);
         s.bytes = MakePng(2u, 2u, 6u, 8u, raw, 0u, true);
         out.push_back(s);
@@ -884,6 +894,294 @@ std::vector<Sample> PngSamples() {
         AppendChunk(&png, "IDAT", ZlibStored(raw));
         AppendChunk(&png, "IEND", std::vector<uint8_t>());
         s.bytes = png;
+        out.push_back(s);
+    }
+
+    return out;
+}
+
+// ── 资源包（XGUIBUNDLE1 文本格式）对抗语料 ──────────────────────────────────
+
+/// 资源包里的一条条目（**声明值与实际写入的字节可以不同** ⇒ 制造"截断/越限"）。
+struct BundleEntry {
+    std::string path;            ///< 资源路径（不得含换行）
+    uint32_t kind = 0u;          ///< 种类（`XgResourceKind` 值）
+    uint64_t declaredBytes = 0u; ///< **声明**的字节数（可与实际写入的不同）
+    std::string payload;         ///< 实际写入的字节（**可以多于** declaredBytes）
+};
+
+/// 拼一个资源包文本（`XGUIBUNDLE1` 格式）。
+///
+/// @param[in] magic           魔数行（不含换行）。
+/// @param[in] countLine       条目数行（不含换行；刻意允许非十进制）。
+/// @param[in] entries         条目列表。
+/// @param[in] trailingNewline 末条载荷后是否补换行（false ⇒ 制造"缺换行"）。
+/// @return 包字节。
+/// @note 载荷**不得含换行**（解析器要求载荷后紧跟一个 `\n`）⇒ 需要"缺换行"
+///       的样本时，把多余字节塞进 `payload` 并让 `trailingNewline=false`。
+std::vector<uint8_t> MakeBundle(const char* magic, const std::string& countLine,
+                                 const std::vector<BundleEntry>& entries,
+                                 bool trailingNewline = true) {
+    std::string text;
+    text += magic;
+    text += "\n";
+    text += countLine;
+    text += "\n";
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const BundleEntry& e = entries[i];
+        text += e.path;
+        text += "\n";
+        text += std::to_string(e.kind);
+        text += "\n";
+        text += std::to_string(e.declaredBytes);
+        text += "\n";
+        text += e.payload;
+        if (trailingNewline || (i + 1u) < entries.size()) {
+            text += "\n";
+        }
+    }
+    return std::vector<uint8_t>(text.begin(), text.end());
+}
+
+std::vector<Sample> BundleSamples() {
+    std::vector<Sample> out;
+
+    /* ① 合法：单条目。 */
+    {
+        Sample s;
+        s.name = "bundle_minimal_ok";
+        s.expect = Expect::kAccept;
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "app.txt";
+        e.kind = 6u;  /* XG_RESOURCE_TEXT */
+        e.declaredBytes = 5u;
+        e.payload = "hello";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ② 合法：多条目（不同种类）。 */
+    {
+        Sample s;
+        s.name = "bundle_multi_ok";
+        s.expect = Expect::kAccept;
+        std::vector<BundleEntry> entries;
+        BundleEntry a;
+        a.path = "icons/logo.png";
+        a.kind = 1u;  /* XG_RESOURCE_KIND_IMAGE */
+        a.declaredBytes = 3u;
+        a.payload = "PNG";
+        entries.push_back(a);
+        BundleEntry b;
+        b.path = "theme/theme.qss";
+        b.kind = 3u;  /* XG_RESOURCE_STYLE */
+        b.declaredBytes = 4u;
+        b.payload = "QSS!";
+        entries.push_back(b);
+        BundleEntry c;
+        c.path = "locale/zh.txt";
+        c.kind = 6u;
+        c.declaredBytes = 2u;
+        c.payload = "zh";
+        entries.push_back(c);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "3", entries);
+        out.push_back(s);
+    }
+
+    /* ③ 合法：空包（0 条目）——条目数为 0 不是错误。 */
+    {
+        Sample s;
+        s.name = "bundle_empty_ok";
+        s.expect = Expect::kAccept;
+        s.bytes = MakeBundle("XGUIBUNDLE1", "0", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ④ 合法：零字节载荷的条目（`bytes=0` 不是错误）。 */
+    {
+        Sample s;
+        s.name = "bundle_zero_payload_ok";
+        s.expect = Expect::kAccept;
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "empty.bin";
+        e.kind = 7u;  /* XG_RESOURCE_RAW */
+        e.declaredBytes = 0u;
+        e.payload = "";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑤ 魔数不符（版本号写错）。 */
+    {
+        Sample s;
+        s.name = "bundle_bad_magic";
+        s.bytes = MakeBundle("XGUIBUNDLE2", "0", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑥ 末行没有换行（魔数行本身不完整）。
+     * ⚠ **"空文件"这条不进语料**：0 字节的种子**没有任何字节可变异**
+     *   ⇒ 驱动层会报 `MUTATION_NOT_APPLIED`（变异必须自证生效 ⇒ 这是**正确**
+     *   的行为，不是缺陷）⇒ 该路径改由靶子的 `selfCheck` **现造空文件**覆盖
+     *   （见 `FuzzBundle.cpp` 的 ⑦）。 */
+    {
+        Sample s;
+        s.name = "bundle_magic_no_newline";
+        const char* text = "XGUIBUNDLE1";
+        s.bytes.assign(text, text + std::strlen(text));
+        out.push_back(s);
+    }
+
+    /* ⑧ 条目数不是十进制。 */
+    {
+        Sample s;
+        s.name = "bundle_bad_count";
+        s.bytes = MakeBundle("XGUIBUNDLE1", "abc", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑨ 条目数带负号（十进制解析器不接受符号）。 */
+    {
+        Sample s;
+        s.name = "bundle_count_with_sign";
+        s.bytes = MakeBundle("XGUIBUNDLE1", "-1", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑩ 条目数溢出 uint64（20 位数字 ⇒ 解析器判"不是合法十进制"）。 */
+    {
+        Sample s;
+        s.name = "bundle_count_decimal_overflow";
+        s.bytes = MakeBundle("XGUIBUNDLE1", "99999999999999999999",
+                             std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑪ 条目数越限（4097 > 4096）⇒ 必须是**限额码**，不是"内容损坏"。 */
+    {
+        Sample s;
+        s.name = "bundle_count_over_limit";
+        s.bytes = MakeBundle("XGUIBUNDLE1", "4097", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑫ 条目数**恰好等于**上限（4096）⇒ 越限检查**不触发** ⇒ 落进
+     *     "内容损坏"（没有条目数据）⇒ 与 ⑪ 构成**边界对**。 */
+    {
+        Sample s;
+        s.name = "bundle_count_at_limit";
+        s.bytes = MakeBundle("XGUIBUNDLE1", "4096", std::vector<BundleEntry>());
+        out.push_back(s);
+    }
+
+    /* ⑬ 种类越界（8 > XG_RESOURCE_RAW=7）。 */
+    {
+        Sample s;
+        s.name = "bundle_kind_out_of_range";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "a.txt";
+        e.kind = 8u;
+        e.declaredBytes = 1u;
+        e.payload = "x";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑭ 单条目字节数越限（1 MiB + 1）⇒ 必须是**限额码**
+     *     （且样本**不带载荷** ⇒ 证明限额在"读载荷之前"判）。 */
+    {
+        Sample s;
+        s.name = "bundle_entry_bytes_over_limit";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "big.bin";
+        e.kind = 7u;
+        e.declaredBytes = 1024u * 1024u + 1u;
+        e.payload = "";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑮ 单条目字节数**恰好等于**上限（1 MiB）⇒ 越限检查**不触发**
+     *     ⇒ 落进"载荷缺失"⇒ 与 ⑭ 构成**边界对**。 */
+    {
+        Sample s;
+        s.name = "bundle_entry_bytes_at_limit";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "big.bin";
+        e.kind = 7u;
+        e.declaredBytes = 1024u * 1024u;
+        e.payload = "";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑯ 载荷被截断（声明 100 字节、只给 3 字节）。 */
+    {
+        Sample s;
+        s.name = "bundle_truncated_payload";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "a.bin";
+        e.kind = 7u;
+        e.declaredBytes = 100u;
+        e.payload = "hel";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑰ 路径为空。 */
+    {
+        Sample s;
+        s.name = "bundle_path_empty";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "";
+        e.kind = 7u;
+        e.declaredBytes = 1u;
+        e.payload = "x";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑱ 路径超长（1025 字节 > 1024）。 */
+    {
+        Sample s;
+        s.name = "bundle_path_too_long";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = std::string(1025u, 'a');
+        e.kind = 7u;
+        e.declaredBytes = 1u;
+        e.payload = "x";
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries);
+        out.push_back(s);
+    }
+
+    /* ⑲ 载荷后缺换行（末字节不是 `\n`）。 */
+    {
+        Sample s;
+        s.name = "bundle_payload_no_newline";
+        std::vector<BundleEntry> entries;
+        BundleEntry e;
+        e.path = "a.bin";
+        e.kind = 7u;
+        e.declaredBytes = 5u;
+        e.payload = "helloX";  /* 载荷 5 字节 + 一个非换行的多余字节 */
+        entries.push_back(e);
+        s.bytes = MakeBundle("XGUIBUNDLE1", "1", entries, false);
         out.push_back(s);
     }
 

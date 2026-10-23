@@ -36,6 +36,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（PNG 解码器靶子 + 尺寸炸弹前置拒绝自证）
+ *      2026-10-23  rev2  加**回归语料钉子**（逐样本期望判定）⇒ 语料同时防回归
+ *                      （口径与资源包靶子同：解码要么成功、要么失败 ⇒ 两向都钉）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -504,6 +506,45 @@ bool checkCorpusOnDisk(const std::vector<corpus::Sample>& samples, const char* d
 bool pngSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     (void)ctx;
     const std::vector<corpus::Sample> samples = corpus::PngSamples();
+
+    /* ⓪ **回归语料钉子**：每个样本的期望判定都必须兑现。
+     *   ⚠ **png 的口径与 bundle 相同**：解码要么成功、要么失败 ⇒
+     *     `kAccept` ⇒ 必须解码成功；`kReject` ⇒ **必须解码失败**
+     *     （默认限额下：尺寸炸弹 ⇒ 限额码；其余 ⇒ 解码错误码）。
+     */
+    {
+        int32_t accepted = 0;
+        int32_t rejected = 0;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const corpus::Sample& s = samples[i];
+            std::vector<uint8_t> buffer(2u * 2u * 4u, kBufferFill);
+            XgI_DrawPngDiag diag;
+            std::memset(&diag, 0, sizeof(diag));
+            diag.error = XG_I_DRAW_PNG_OK;
+            const XgStatus st = XgI_DrawPng_Decode(s.bytes.data(), s.bytes.size(), nullptr,
+                                                   buffer.data(), 8, 2u, 2u, &diag);
+            if (st == XG_OK) {
+                accepted += 1;
+                if (s.expect == corpus::Expect::kReject) {
+                    (void)std::snprintf(report, reportCap, "malformedAccepted=%s", s.name.c_str());
+                    return false;
+                }
+            } else {
+                rejected += 1;
+                if (s.expect == corpus::Expect::kAccept) {
+                    (void)std::snprintf(report, reportCap, "legalRejected=%s status=%d err=%d",
+                                        s.name.c_str(), static_cast<int>(st),
+                                        static_cast<int>(diag.error));
+                    return false;
+                }
+            }
+        }
+        if (accepted < 1 || rejected < 1) {
+            (void)std::snprintf(report, reportCap, "corpusExpectSplit accepted=%d rejected=%d",
+                                static_cast<int>(accepted), static_cast<int>(rejected));
+            return false;
+        }
+    }
 
     /* ① 合法最小 PNG ⇒ 必须解码成功（2×2 ⇒ 16 字节输出）。 */
     const corpus::Sample* ok = FindSample(samples, "png_minimal_ok");

@@ -11,7 +11,6 @@
  *      （`bindStyleSnapshot` 随 `XgWidgetCore_Attach` 调用）⇒ 游离控件
  *      （无父）**不在**样式引擎的绑定表里 ⇒ `XgStyleSheet_Compile` 会返回
  *      `XG_BAD_PARAM`。⇒ 夹具建"根面板 + 子按钮"，用**子按钮**做编译目标。
- *
  *      **字体库总有内建兜底字体**：`XgFontDb_Open` 先注册内建字体
  *      （自研位图/TrueType blob，走与宿主字体**同一个**解析器）⇒ 即使容器里
  *      一个系统字体都没有，字体库照样开得起来。

@@ -1,0 +1,14 @@
+XGUIBUNDLE1
+3
+icons/logo.png
+1
+3
+PNG
+theme/theme.qss
+3
+4
+QSS!
+locale/zh.txt
+6
+2
+zh

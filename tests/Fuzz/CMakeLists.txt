@@ -42,7 +42,8 @@ set(xgui_fuzz_target_srcs
     Targets/FuzzLayout.cpp
     Targets/FuzzEvent.cpp
     Targets/FuzzFont.cpp
-    Targets/FuzzPng.cpp)
+    Targets/FuzzPng.cpp
+    Targets/FuzzBundle.cpp)
 
 # 语料根目录（**必须用正斜杠**：反斜杠会落进 C 字符串字面量变成转义序列）。
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/Seeds" _xgui_fuzz_seed_root)
@@ -95,6 +96,16 @@ if(NOT _xgui_fuzz_libfuzzer)
     set_tests_properties(xgui_fuzz_png PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     add_test(NAME xgui_fuzz_png_selfcheck COMMAND xgui_fuzz --selfcheck --target=png)
     set_tests_properties(xgui_fuzz_png_selfcheck PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+
+    # ── 资源包解析器的**单靶子条目**（2026-10-23，W-Y）───────────────────────
+    #
+    # ⚠ 资源包（`XGUIBUNDLE1`）是**公共头已承诺、却曾无人 fuzz 兑现**的
+    #   安全契约（`include/XGUI/App/Resource.h`：「资源包是不可信输入……
+    #   限额检查必须在分配之前」）⇒ 单开一条目，让复核者能只看它的读数。
+    add_test(NAME xgui_fuzz_bundle COMMAND xgui_fuzz --target=bundle)
+    set_tests_properties(xgui_fuzz_bundle PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    add_test(NAME xgui_fuzz_bundle_selfcheck COMMAND xgui_fuzz --selfcheck --target=bundle)
+    set_tests_properties(xgui_fuzz_bundle_selfcheck PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -105,8 +116,8 @@ endif()
 #     本机无 clang ⇒ 该路径**未经实跑验证**（只交付代码）。
 # ─────────────────────────────────────────────────────────────────────────────
 if(_xgui_fuzz_libfuzzer)
-    set(_xgui_fuzz_names style image text layout event font png)
-    set(_xgui_fuzz_files FuzzStyle FuzzImage FuzzText FuzzLayout FuzzEvent FuzzFont FuzzPng)
+    set(_xgui_fuzz_names style image text layout event font png bundle)
+    set(_xgui_fuzz_files FuzzStyle FuzzImage FuzzText FuzzLayout FuzzEvent FuzzFont FuzzPng FuzzBundle)
     list(LENGTH _xgui_fuzz_names _xgui_fuzz_count)
     set(_xgui_fuzz_index 0)
     while(_xgui_fuzz_index LESS _xgui_fuzz_count)

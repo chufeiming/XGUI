@@ -17,17 +17,20 @@
  *      **共享夹具由驱动层持有**（`FuzzContext`）⇒ 靶子层不持有任何静态可变
  *      状态（禁静态全局可变状态，见 17 篇）。
  *
- *      **两个解析器靶子已补齐（2026-10-23）**：本波 L3 落地了 TrueType 解析器
+ *      **解析器靶子（2026-10-23）**：L3 落地了 TrueType 解析器
  *      （`src/Text/Internal/FontEngine.h`），入口 `xgui::text::TrueTypeFace::open()`；
  *      L2 落地了自研 PNG 编解码器（`src/Draw/Internal/PngCodec.h`），入口
- *      `XgI_DrawPng_Decode()`。两者的**字节级装载入口都在层内**
- *      （`include/XGUI/Text/` 只有只读查询；`include/XGUI/Draw/Image.h` 只有
- *      插件式解码器表）⇒ 这两个靶子**白盒调用层内入口**。
+ *      `XgI_DrawPng_Decode()`；L9 落地了资源包解析器（`src/App/Resource.cpp` 的
+ *      `parseBundle()`，格式 `XGUIBUNDLE1`）。三者的**字节级装载入口都在层内**
+ *      （公共面只有只读查询 / 插件式解码器表 / **按路径**的 `XgResource_Open`）
+ *      ⇒ 这三个靶子**白盒调用层内入口**。其中资源包那一条是**公共头已承诺、
+ *      却曾无人 fuzz 兑现**的安全契约（`include/XGUI/App/Resource.h` 明写
+ *      "资源包是不可信输入……限额检查必须在分配之前"）。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（公共头）、Common/FuzzCommon.h
  *  导出:   namespace fuzz { FuzzContext, TargetApi, StyleTarget, ImageTarget,
  *                          TextTarget, LayoutTarget, EventTarget, FontTarget,
- *                          PngTarget }
+ *                          PngTarget, BundleTarget }
  *  不变量: 每个靶子的判定函数对"合法观测"恒不报红，对"伪造违规观测"恒报红
  *  线程:   单线程
  *------------------------------------------------------------------------------
@@ -40,6 +43,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "Common/FuzzCommon.h"
 
@@ -58,6 +62,12 @@ struct FuzzContext {
     XgFontDesc    fontDesc = {};            ///< 排版用字体描述（内建字体）
     XgHandle      eventTarget = XG_HANDLE_NULL; ///< 事件靶子（已登记处理器的句柄）
     uint32_t      handleSeq = 0u;           ///< 假句柄槽位分配器（单调递增 ⇒ 句柄两两不同）
+    /// 靶子可写的**工作目录**（资源包靶子要把载荷落成文件再按路径打开）。
+    ///
+    /// ⚠ 默认 `"."`（当前目录）⇒ ctest 的工作目录是构建目录 ⇒ 可写。
+    /// ⚠ **报告里只出现 basename**：绝对路径跨机器不一致 ⇒ 会破坏"输出可逐
+    ///   字节比对"的确定性承诺。
+    std::string workDir = ".";
 };
 
 /// 创建共享夹具。
@@ -132,6 +142,8 @@ const TargetApi* EventTarget();
 const TargetApi* FontTarget();
 /// **PNG 解码器靶子**（白盒调用层内 `XgI_DrawPng_Decode()`）。
 const TargetApi* PngTarget();
+/// **资源包解析器靶子**（白盒调用层内 `parseBundle()`；`XGUIBUNDLE1` 文本格式）。
+const TargetApi* BundleTarget();
 
 #if defined(XGUI_FUZZ_LIBFUZZER)
 /// libFuzzer 入口的进程级上下文（**登记例外**：入口签名无用户数据参数）。

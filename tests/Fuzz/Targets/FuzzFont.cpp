@@ -36,6 +36,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（TrueType 解析器靶子 + 深度/点数限额自证）
+ *      2026-10-23  rev2  加**回归语料钉子**（逐样本期望判定）⇒ 语料同时防回归。
+ *                      ⚠ 口径是"**逐字形全探**"：字体解析器是**惰性**的 ⇒
+ *                        `font_loca_short` / `font_composite_selfref` /
+ *                        `font_points_over_limit` **都能打开**，对抗点在**轮廓
+ *                        展开**这一步；且 `font_points_over_limit` 的对抗点在
+ *                        **字形 0**（字形 1 的轮廓是成功的）⇒ 用固定字形号探
+ *                        会误判 ⇒ 必须遍历全部字形。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -570,6 +577,60 @@ bool checkCorpusOnDisk(const std::vector<corpus::Sample>& samples, const char* d
 bool fontSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     (void)ctx;
     const std::vector<corpus::Sample> samples = corpus::FontSamples();
+
+    /* ⓪ **回归语料钉子**：每个样本的期望判定都必须兑现。
+     *   ⚠ **font 的口径与 bundle/png 不同**：字体解析器是**惰性**的 ⇒ 很多对抗点
+     *     不在"打开"这一步，而在"**轮廓展开**"这一步 ⇒ 实测（逐样本探测）：
+     *       · `font_loca_short`：**能打开**，但每个字形的轮廓都失败；
+     *       · `font_points_over_limit`：**能打开**，且**字形 1 的轮廓成功**
+     *         （对抗点在**字形 0** —— 65538 点那个）⇒ **用固定字形号去探是错的**；
+     *       · `font_composite_selfref`：**能打开**，轮廓失败。
+     *     ⇒ 故本靶子的口径是：**逐字形全探**——
+     *       `kAccept` ⇒ 打开成功 **且** 每个字形的轮廓都成功（字体完全可用）；
+     *       `kReject` ⇒ 打开失败 **或** 至少有一个字形的轮廓失败（不得完全可用）。
+     */
+    {
+        int32_t accepted = 0;
+        int32_t rejected = 0;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const corpus::Sample& s = samples[i];
+            xgui::text::TrueTypeFace face;
+            xgui::text::FontEngineError err;
+            const XgStatus openStatus = face.open(s.bytes.data(), s.bytes.size(), &err);
+            bool allGlyphsOk = (openStatus == XG_OK);
+            if (allGlyphsOk) {
+                const uint32_t glyphs = face.numGlyphs();
+                for (uint32_t g = 0u; g < glyphs; ++g) {
+                    xgui::text::GlyphOutline outline;
+                    xgui::text::FontEngineError outlineErr;
+                    if (face.outlineOf(g, &outline, &outlineErr) != XG_OK) {
+                        allGlyphsOk = false;
+                        break;
+                    }
+                }
+            }
+            if (allGlyphsOk) {
+                accepted += 1;
+                if (s.expect == corpus::Expect::kReject) {
+                    (void)std::snprintf(report, reportCap, "malformedFullyAccepted=%s",
+                                        s.name.c_str());
+                    return false;
+                }
+            } else {
+                rejected += 1;
+                if (s.expect == corpus::Expect::kAccept) {
+                    (void)std::snprintf(report, reportCap, "legalRejected=%s open=%d",
+                                        s.name.c_str(), static_cast<int>(openStatus));
+                    return false;
+                }
+            }
+        }
+        if (accepted < 1 || rejected < 1) {
+            (void)std::snprintf(report, reportCap, "corpusExpectSplit accepted=%d rejected=%d",
+                                static_cast<int>(accepted), static_cast<int>(rejected));
+            return false;
+        }
+    }
 
     /* ① 合法最小 TTF ⇒ 必须打开成功，且字形 1 的轮廓是 3 个点。 */
     const corpus::Sample* ok = FindSample(samples, "font_minimal_ok");
