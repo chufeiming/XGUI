@@ -33,6 +33,12 @@
  *                      缓冲的唯一公共通路 ⇒ 宿主此前**无法**从离屏表面取像素），
  *                      另补 `XgWindow_Show` 的 `XG_UNSUPPORTED` 一档（后端没有
  *                      窗口系统时**明确拒绝**，不谎报可见；**纯文档**、不改签名）。
+ *      2026-10-23  rev4  **升 minor 0.7.0 → 0.8.0**（批次 4 公共面冻结落地）：
+ *                      公共面**纯追加**（`XgWidget_SyncLayoutGeometry`：把 L6 布局
+ *                      算出的几何**回写**到 L7 控件 bounds 的唯一公共通路 ⇒
+ *                      在此之前控件 bounds 恒 0×0 ⇒ 默认绘制器一条命令都不产出
+ *                      ⇒ 公共面「样式 → 绘制」链结构性不可达，缺口 D-13/D-16），
+ *                      **不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H
@@ -48,7 +54,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 7
+#define XGUI_VERSION_MINOR 8
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

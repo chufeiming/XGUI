@@ -2621,6 +2621,7 @@ XGUI/Widget/Widget.h	FUNC	XgWidget_SetKind	XgWidget w, XgWidgetKind kind
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetPaintHandler	XgWidget w, XgWidgetPaintFn fn, void* user
 XGUI/Widget/Widget.h	FUNC	XgWidget_SetParent	XgWidget w, XgHandle parent
 XGUI/Widget/Widget.h	FUNC	XgWidget_Shutdown	void
+XGUI/Widget/Widget.h	FUNC	XgWidget_SyncLayoutGeometry	XgWidget container, XgLayout layout
 XGUI/Widget/Widget.h	MACRO	XG_WIDGET_TREE_DEPTH_MAX	1000
 XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	const	XgRectF* clip
 XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	const	XgStyleTable* style

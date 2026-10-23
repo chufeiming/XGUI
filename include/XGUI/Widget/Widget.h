@@ -45,6 +45,14 @@
  *                      · B2-3 **追加** `XgPaintTreeOpts` ＋ `XgWidget_PaintTreeEx`
  *                        （带设备缩放的绘制入口 ⇒ 兑现 `XgPaintCtx.scale` 的公共面
  *                        承诺，缺口 D-08）；**不改任何既有签名**。
+ *      2026-10-23  rev4  **批次 4 公共面冻结**（09 篇 §3.1.3）：
+ *                      · B2-6 **追加** `XgWidget_SyncLayoutGeometry`（缺口 D-13/D-16）：
+ *                        L6 算出的几何到 L7 控件 bounds 之间**缺一座桥** ⇒
+ *                        `XgWidgetCore_Arrange`（bounds 的**唯一**写入者）在生产
+ *                        路径上**零调用** ⇒ 控件 bounds 恒 0×0 ⇒ 默认绘制器在
+ *                        "bounds 为零"处直接返回 ⇒ 公共面「样式 → 绘制」链
+ *                        **结构性不可达**。本导出是那条链上唯一缺的一段。
+ *                        **只新增一个导出，不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_WIDGET_WIDGET_H
 #define XGUI_WIDGET_WIDGET_H
@@ -445,6 +453,33 @@ typedef struct XgPaintTreeOpts {
  */
 XgStatus XgWidget_PaintTreeEx(XgWidget root, void* cmdSink, const XgRectI* viewport,
                                const XgPaintTreeOpts* opts);
+
+/**
+ * @brief 把布局求解出的几何**回写**到控件树的分配矩形。[STABLE]
+ * @param[in] container 控件树的根容器（不可空）。
+ * @param[in] layout    布局器句柄（不可空；须已对其求解过）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    container/layout 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **为什么需要它**（批次 4 公共面冻结 B2-6；缺口 D-13/D-16）：
+ *       `XgWidgetCore_Arrange`（控件 bounds 的**唯一**写入者）在生产路径上
+ *       **零调用** ⇒ 布局层算出的几何**永远进不了控件 bounds** ⇒ 控件 bounds
+ *       恒 0×0 ⇒ 各 kind 的默认绘制器在"bounds 为零"处**直接返回** ⇒ 公共面
+ *       「样式 → 绘制」链**结构性不可达**。本导出是那条链上**唯一缺的一段**。
+ * @note **用法**（应用帧循环，三步缺一不可）：
+ *       ① `XgLayout_Solve(layout, container, &unsatisfied)` 求出几何；
+ *       ② **本函数**把几何写进控件 bounds；
+ *       ③ `XgWidget_PaintTree(root, sink, viewport)` 出像素。
+ *       ⚠ 只 ① 不 ② ⇒ 几何算出来没人用；只 ② 不 ① ⇒ 写进去的是上一次的旧
+ *       几何 ⇒ **两步必须成对**。
+ * @note 本函数**只写 bounds**：**不**触发重排、**不**触发重绘、**不**做失效
+ *       传播；调用方负责按需调用 `XgLayout_Invalidate` 与重绘调度。
+ * @see XgLayout_Solve()
+ * @see XgLayout_AskGeometry()
+ * @see XgWidget_PaintTree()
+ */
+XgStatus XgWidget_SyncLayoutGeometry(XgWidget container, XgLayout layout);
 
 /**
  * @brief 请求/撤销某控件的键盘焦点。[STABLE]
