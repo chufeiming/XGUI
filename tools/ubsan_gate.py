@@ -39,7 +39,12 @@
 #     （口径同 `asan_gate.py` 的 `judge_compile_commands`：**部分目标没带 ⇒
 #     覆盖面残缺 ⇒ 那些目标的缺陷照样漏过** ⇒ 是"每一条"不是"至少一条"），
 #     并核验每条**可执行文件**的链接命令同样带旗（口径同 `judge_link_flags`）。
-#     ⇒ cmake 不可用 / 配置失败 ⇒ **77 = SKIPPED**，**绝不**当成通过。
+#     ⇒ cmake 不可用 / 配置失败 / 临时根建不出来 ⇒ **77 = SKIPPED**，**绝不**
+#       当成通过。
+#     ⚠ **临时根建不出来时 `workdir` 是 None** ⇒ 清理临时目录**必须判空**：
+#       `shutil.rmtree(None, ignore_errors=True)` 在 Python 3.14 上**照样抛
+#       TypeError**（`os.lstat(None)`）⇒ 未捕获异常 ⇒ rc=1 ⇒ **伪装成"门禁
+#       判红"**（假红）⇒ 而"建不出来"是**环境未就绪**，必须落到 77。
 #
 #   **L3 运行层**（可选，`--build-dir DIR`）：核验一个**已存在**的 UBSan 构建树：
 #     跑该树里的 `xgui_contract_tests` / `xgui_unit_tests` /
@@ -56,6 +61,10 @@
 #       自检立刻抓住（"尺子口径坏了必须被抓住"）。
 #     ⚠ 自检还编译一个**对照组**（去掉转硬记号 ⇒ 可恢复模式）⇒ 断言对照组的
 #       退出码是 0 ⇒ 证明"判红"确实是**转硬记号**带来的，不是别的偶然因素。
+#     ⚠ **"环境未就绪"与"判据坏了"必须分开**（与 asan / tsan 两档**同构**）：
+#       没有编译器 / 本机工具链做不出 UBSan 二进制 / 探针跑不起来 ⇒
+#       **77 = SKIPPED**（不是红）；带旗却抓不住 UB、退出码仍是 0、对照组
+#       不听话 ⇒ **判红**（尺子坏了是真缺陷，不能稀释成"环境未就绪"）。
 #     ⚠ 探针 TU 落在 `tempfile` 临时目录里，**不进仓库**。
 #
 #  用法：
@@ -606,6 +615,11 @@ def self_check() -> tuple[str, str]:
       ① 转硬版探针运行时确实打印了 `runtime error:`（UB 被抓住）；
       ② 转硬版探针的退出码**非 0**（遇错即止 ⇒ 红灯）；
       ③ 对照组（去掉转硬记号）退出码是 0（可恢复模式 ⇒ 证明差异来自转硬记号）。
+
+    ⚠ "环境未就绪"（没有编译器 / 编译器做不出 UBSan 二进制 / 探针跑不起来）
+      一律报 **skip** ⇒ 上层报 77；"判据本身坏了"（带旗却抓不住 / 抓住了
+      却不红 / 对照组不听话）报 **fail** ⇒ 上层报红。两者的处置完全不同，
+      **不可混**（口径与 `tools/asan_gate.py` / `tools/tsan_gate.py` 的 L0 同构）。
     """
     cxx = find_cxx()
     if cxx is None:
@@ -622,10 +636,15 @@ def self_check() -> tuple[str, str]:
         hard_exe = os.path.join(workdir, "probe_hard")
         ok, detail = _compile_probe(cxx, probe_flags(), src, hard_exe)
         if not ok:
-            return ("fail", "转硬探针编译失败：%s" % detail)
+            # ⚠ 探针用的是**本门禁自己的**旗串（不是仓库的）⇒ 编译失败只说明
+            #   **这台机器的编译器/运行时**做不出 UBSan 二进制 ⇒ 环境未就绪
+            #   ⇒ 77，**不是红**（口径与 `tools/asan_gate.py` /
+            #   `tools/tsan_gate.py` 的 L0 同构）。
+            return ("skip", "UBSan 探针编译失败（⇒ 本机工具链做不出 UBSan 二进制，"
+                            "属环境未就绪）：%s" % detail)
         hrc, hout = _run_probe(hard_exe)
         if hrc is None:
-            return ("fail", "转硬探针跑不了：%s" % hout)
+            return ("skip", "转硬探针跑不了 ⇒ 环境未就绪：%s" % hout)
         if "runtime error:" not in hout:
             return ("fail", "转硬探针运行后**没有**打印 `runtime error:` ⇒ "
                             "UB 没被抓住（旗串根本没生效？）")
@@ -637,10 +656,10 @@ def self_check() -> tuple[str, str]:
         soft_exe = os.path.join(workdir, "probe_soft")
         ok2, detail2 = _compile_probe(cxx, probe_flags_soft(), src, soft_exe)
         if not ok2:
-            return ("fail", "对照探针编译失败：%s" % detail2)
+            return ("skip", "对照探针编译失败 ⇒ 自检无法下结论：%s" % detail2)
         src_rc, sout = _run_probe(soft_exe)
         if src_rc is None:
-            return ("fail", "对照探针跑不了：%s" % sout)
+            return ("skip", "对照探针跑不了 ⇒ 自检无法下结论：%s" % sout)
         if src_rc != 0:
             return ("fail", "对照探针（去掉 %s）退出码 = %d（期望 0：可恢复模式）"
                             " ⇒ 本机 UBSan 的可恢复行为与预期不符，自检结论不可信"
@@ -875,7 +894,14 @@ def main() -> int:
                     l2_state = "ok"
                     print("[ubsan] L2 探针层：%s；%s" % (jd, jd2))
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            # ⚠ **必须判 `workdir` 为空**：`shutil.rmtree(None, ignore_errors=True)`
+            #   在 Python 3.14 上**照样抛 TypeError**（`os.lstat(None)`）⇒ 若临时
+            #   目录建不出来（根存在但不可写 / 空间耗尽），这里会抛未捕获异常 ⇒
+            #   Python 以 rc=1 退出 ⇒ **伪装成"门禁判红"**（假红）⇒ 而"建不出来"
+            #   是**环境未就绪**，必须落到 77。
+            #   ⇒ 口径与 `tools/asan_gate.py` / `tools/tsan_gate.py` 的 L2 守卫一致。
+            if workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
 
     # ── L0 判别力自检（默认跑） ──
     l0_state = "skipped"
