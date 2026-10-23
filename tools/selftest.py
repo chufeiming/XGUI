@@ -82,6 +82,42 @@ def mut_lint(root: str) -> str:
     return "新增一个含 200 字符超长行的源文件（L003）"
 
 
+def mut_lint_recursion(root: str) -> str:
+    """注入「**对别的类的同名成员调用**」＋「**真递归**」⇒ L018 只许报后者。
+
+    ⚠ 这条负例守护的是「递归检出**没有被我的订正改弱**」：
+      2026-10-23 我为消除误报（「对别的类的同名成员调用」被当成递归）
+      重写了 L018 判据（类型感知 ＋ 排除跨类成员访问）⇒ **必须有一条负例
+      证明它仍然咬得住真递归**，否则「修误报」很容易悄悄变成「把判据改没了」。
+
+    ★ **为什么要两个函数、两种形态**：断言只按关键词匹配 ⇒ 若判据退化成
+      "见到同名调用就报"，它会先报出**那个良性调用**（函数名 `open`）
+      ⇒ 关键词 `xgui_selftest_rec` **不出现** ⇒ 负例判红 ⇒ **有判别力**；
+      若判据退化成"什么都不报"，关键词同样不出现 ⇒ 也判红。
+      ⇒ 只有「**只报真递归、不报良性调用**」这一种实现能让本负例转绿。
+    """
+    p = os.path.join(root, "src", "Core", "__Selftest_recursion.cpp")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("/* 自检用：真递归应被 L018 抓到；跨类同名成员调用不应被报 */\n"
+                "struct XguiSelftestOther {\n"
+                "    int open(int n);\n"
+                "};\n"
+                "struct XguiSelftestHost {\n"
+                "    int open(int n) {\n"
+                "        XguiSelftestOther probe;\n"
+                "        return probe.open(n);   /* 良性：对别的类的同名成员调用 */\n"
+                "    }\n"
+                "    int xgui_selftest_rec(int n) {\n"
+                "        if (n <= 0) {\n"
+                "            return 0;\n"
+                "        }\n"
+                "        return xgui_selftest_rec(n - 1);  /* 真递归：必须报 */\n"
+                "    }\n"
+                "};\n")
+    return ("新增一个同时含「跨类同名成员调用」与「真递归」的源文件"
+            "（L018 只许报后者 ⇒ 关键词 xgui_selftest_rec）")
+
+
 def mut_depscan(root: str) -> str:
     p = os.path.join(root, "include", "XGUI", "Core", "__Selftest.h")
     with open(p, "w", encoding="utf-8") as f:
@@ -787,6 +823,8 @@ CASES = [
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
     ("G-幽灵/XgI前缀盲区", "ghostapi.py", (), mut_ghostapi_xgi, "XgIconProbe_Ask"),
     ("G3-lint", "lint.py", (), mut_lint, "L003"),
+    ("G3-lint/真递归必须仍然被抓住", "lint.py", (), mut_lint_recursion,
+     "xgui_selftest_rec"),
     ("G4-depscan", "depscan.py", (), mut_depscan, "向上依赖"),
     ("G4-plancheck", "plancheck.py", (), mut_plancheck, "盒式头"),
     ("G4-plancheck/尺子口径坏了必须被抓住", "planck_selftest.py", (),

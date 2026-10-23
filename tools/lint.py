@@ -50,8 +50,14 @@ L004_EXEMPT = {
 }
 
 # 递归检出的候选：函数定义行（以 { 结尾、含参数表）
+#
+# ⚠ **允许前导空白**（2026-10-23 订正）：原正则要求定义**顶格**
+#   （`^[A-Za-z_]`）⇒ **类体内缩进的成员函数定义根本进不了检查**
+#   ⇒ 递归规则对"最可能发生递归"的那一类定义**完全失明**。
+#   放宽后由 NOT_A_FUNC 兜住控制流关键字（if/for/while/switch/catch/…）
+#   ⇒ 它们即使匹配到也会被跳过。
 FUNC_DEF = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_:<>\*&\s]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{]*)\)\s*\{",
+    r"^[ \t]*[A-Za-z_][A-Za-z0-9_:<>\*&\s]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{]*)\)\s*\{",
     re.M)
 # 明显不是函数名的记号
 NOT_A_FUNC = {
@@ -81,8 +87,24 @@ def all_files() -> list[str]:
 
 
 def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", "", text)
+    """去掉注释内容，但**逐行保留行数**。
+
+    ⚠ **为什么要保留行数**（2026-10-23 实测教训，责任在门禁量具本身）：
+      原实现用 `re.sub(r"/\\*.*?\\*/", "", text, flags=re.S)` **整段删除**块注释
+      ⇒ 注释里的换行也一起没了 ⇒ 之后所有用
+      `text.count("\\n", 0, <偏移>)` 算行号的判据**整体偏移**
+      ⇒ 实测：`src/Text/FontSource.cpp` 的 L018 报 **139**，真实位置是 **169**
+      ⇒ 差 30 行（正好是该文件盒式头块注释的行数）
+      ⇒ **复核者按报出的行号去看，会看到完全无关的代码**
+      ⇒ 量具报的行号必须是**真实行号**，否则它比没有量具更坏。
+    ⇒ 修法：把注释里的**非换行字符**替换成空格，换行**原样保留**
+      ⇒ 行数不变、行号不变，内容等价于「注释已被去语义的空白」。
+    """
+    def _blank(m: "re.Match[str]") -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+
+    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.S)
+    text = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
     return text
 
 
@@ -118,13 +140,139 @@ def check_empty_assert(path: str, text: str) -> list[str]:
     return out
 
 
+_C_KEYWORDS = frozenset({
+    "return", "if", "else", "for", "while", "do", "switch", "case", "break",
+    "continue", "const", "static", "extern", "inline", "virtual", "explicit",
+    "new", "delete", "sizeof", "alignof", "typedef", "struct", "class", "union",
+    "enum", "public", "private", "protected", "template", "typename", "operator",
+    "unsigned", "signed", "void", "bool", "char", "short", "int", "long",
+    "float", "double", "auto", "constexpr", "noexcept", "throw", "try",
+    "catch", "using", "namespace", "friend", "mutable", "register", "goto",
+})
+
+
+def _enclosing_class(matched: str) -> str:
+    """从函数定义文本里取**所属类名**（`Cls::name(...)` ⇒ `Cls`）；自由函数 ⇒ ""。"""
+    q = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*::\s*[A-Za-z_][A-Za-z0-9_]*\s*\(",
+                  matched)
+    return q.group(1) if q else ""
+
+
+_CLASS_HEAD_RE = re.compile(
+    r"\b(?:struct|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:final\b)?\s*[:{]")
+
+
+def _brace_depth(text: str, pos: int) -> int:
+    """`pos` 处的花括号嵌套深度（注释已被剥离 ⇒ 只需数花括号）。"""
+    return text.count("{", 0, pos) - text.count("}", 0, pos)
+
+
+def _enclosing_class_at(text: str, pos: int) -> str:
+    """找出 `pos` 处定义**所属的类**（**类体内缩进定义**的情形）。
+
+    ⇒ `int open(int n) {` 写在 `struct Self1 {` 内部时，函数定义文本里**没有**
+      `Cls::` 前缀 ⇒ 上一版取不到所属类 ⇒ 无法判断 `Other::open()` 是不是
+      自身递归 ⇒ 只能保守（照报）⇒ 会留下误报。
+    ⇒ 本函数用**花括号深度**反查：取「类体起始深度 < 定义处深度」且**最深**的那
+      一个类 ⇒ 即**最内层**的包围类。找不到 ⇒ 返回 ""（走保守分支）。
+    """
+    depth = _brace_depth(text, pos)
+    best, best_depth = "", -1
+    for m in _CLASS_HEAD_RE.finditer(text[:pos]):
+        ob = text.find("{", m.end() - 1)
+        if ob < 0:
+            continue
+        d = _brace_depth(text, ob + 1)
+        # 类体起始深度 d ≤ 定义处深度 ⇒ 该类**包围**定义；取**最深**的那个
+        # （d == depth ⇒ 定义直接写在该类体里；d < depth ⇒ 外面还有别的层）。
+        # ⚠ 同深度时取**靠后**的那个（并列 ⇒ 后写的类是更内层的那一个）：
+        #   `struct A { int f(); }; struct B { int f() { … } };` ⇒ 属 B 而非 A。
+        if best_depth <= d <= depth:
+            best_depth, best = d, m.group(1)
+    return best
+
+
+def _local_types(body: str) -> dict:
+    """函数体内**局部变量名 → 声明类型**（只收简单声明 `Type var;` / `Type var =`）。
+
+    ★ 这是**保守**的：取不到的类型**不登记** ⇒ 后续按"无法证明不是自身递归"
+      处理（照报）⇒ **绝不因为信息不足而放过真递归**。
+    """
+    out: dict = {}
+    for mm in re.finditer(
+            r"\b([A-Za-z_][A-Za-z0-9_]*)\s+\*?([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)",
+            body):
+        typ, var = mm.group(1), mm.group(2)
+        if typ in _C_KEYWORDS:
+            continue
+        out.setdefault(var, typ)
+    return out
+
+
+def _call_is_other_class(body: str, call_start: int, own_class: str,
+                         types: dict) -> bool:
+    """这个 `name(` 调用点是否**可证明**不是对自身的递归。
+
+    判据（**只在能证明时才返回 True** ⇒ 判据整体保持保守）：
+      · 裸调用 `name(...)`            ⇒ 自身 ⇒ False（要报）
+      · `this.name(...)`/`this->name(...)` ⇒ 自身 ⇒ False（要报）
+      · `var.name(...)`/`var->name(...)`：
+        若 `var` 的**声明类型已知且 ≠ 自身类** ⇒ 可证明是**别的类**的同名成员
+        ⇒ True（不报）；类型未知 ⇒ False（保守，要报）
+      · `Other::name(...)`：若 `Other` ≠ 自身类 ⇒ True（不报）
+    """
+    i = call_start - 1
+    while i >= 0 and body[i] in " \t":
+        i -= 1
+    if i < 0:
+        return False
+    ch = body[i]
+    if ch == ".":
+        end = i
+    elif ch == ">":
+        if i == 0 or body[i - 1] != "-":
+            return False
+        end = i - 1
+    elif ch == ":":
+        if i == 0 or body[i - 1] != ":":
+            return False
+        end = i - 1
+    else:
+        return False
+    k = end - 1
+    while k >= 0 and (body[k].isalnum() or body[k] == "_"):
+        k -= 1
+    qual = body[k + 1:end]
+    if not qual or qual == "this":
+        return False
+    if ch == ":":
+        # ⚠ **类内定义**的所属类名不在函数定义文本里（`int open(int n) {` 在
+        #   `struct Self1 {` 内部）⇒ own_class 为空 ⇒ **无法证明**它不是自身
+        #   ⇒ 保守（照报）。同类名限定符调用在真实代码里极罕见 ⇒ 误报代价低。
+        if not own_class:
+            return False
+        return qual != own_class
+    typ = types.get(qual)
+    if typ is None:
+        return False          # 类型未知 ⇒ 无法证明 ⇒ 保守（要报）
+    return typ != own_class
+
+
 def check_recursion(path: str, text: str) -> list[str]:
-    """递归检出：函数**定义体内部**出现同名调用。
+    """递归检出：函数**定义体内部**出现**对自身**的同名调用。
 
     做法：先定位函数定义（形如 `... name(...) {`），再用花括号配平取出函数体，
     在体内检索 `name(`。只看定义体可避免把"同一行出现两次的类型构造"
     （如 `std::string(a) == std::string(b)`）误判为递归——那正是本规则
-    最初的误报来源（本次实测踩中）。
+    最初的误报来源。
+
+    ⚠ **2026-10-23 订正**：原判据只要体内出现 `name(` 就报 ⇒ 把
+      `InjectedFontTable::open` 里的 `probe.open(...)`（`probe` 是**另一个类**
+      `TrueTypeFace` 的实例）也判成递归 ⇒ **误报** ⇒ 门禁在真实交付上变红
+      ⇒ **组员被无辜卡住**。现改为**类型感知**：
+      只有**能证明**该调用不是对自身的（局部变量类型已知且 ≠ 自身类 /
+      `Other::` 的限定符 ≠ 自身类）才放过 ⇒ **判据只收紧"误报"，
+      绝不放松"真递归"**（裸调用与 `this->` 调用照报）。
     """
     rel = os.path.relpath(path, REPO).replace("\\", "/")
     out = []
@@ -154,10 +302,21 @@ def check_recursion(path: str, text: str) -> list[str]:
         if body_end < 0:
             continue
         body = text[body_start:body_end]
-        if re.search(r"\b%s\s*\(" % re.escape(name), body):
-            lineno = text.count("\n", 0, m.start()) + 1
+        own_class = _enclosing_class(m.group(0))
+        if not own_class:
+            # 类体内缩进定义 ⇒ 从定义文本取不到所属类 ⇒ 反查包围类
+            own_class = _enclosing_class_at(text, m.start())
+        types = _local_types(body)
+        call_re = re.compile(r"\b%s\s*\(" % re.escape(name))
+        for cm in call_re.finditer(body):
+            if _call_is_other_class(body, cm.start(), own_class, types):
+                continue
+            # ⚠ 行号必须算**真实**行号：strip_comments 已逐行保留行数，
+            #   故 body_start + cm.start() 的偏移可直接换算。
+            lineno = text.count("\n", 0, body_start + cm.start()) + 1
             out.append(f"{rel}:{lineno}: L018 疑似递归调用 `{name}`"
                        f"（禁递归，须改显式栈/迭代）")
+            break
     return out
 
 
