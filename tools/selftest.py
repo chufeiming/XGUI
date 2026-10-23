@@ -912,9 +912,16 @@ def _load_abi(root: str):
         "abi_under_test", os.path.join(tools_dir, "abi.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.path.insert(0, tools_dir)
+    # ⚠ **不要在仓里留下 `__pycache__`**：自检会把仓复制到临时目录再执行，
+    #   但这个加载动作发生在**宿主仓**里 ⇒ Python 默认写字节码缓存
+    #   ⇒ `tools/__pycache__/*.pyc` 落进仓内（虽被 .gitignore 覆盖，不进提交，
+    #   但它是**运行产物**，不该常驻在工作区）⇒ 从源头关掉。
+    prev = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         spec.loader.exec_module(mod)
     finally:
+        sys.dont_write_bytecode = prev
         try:
             sys.path.remove(tools_dir)
         except ValueError:
