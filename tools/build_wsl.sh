@@ -57,6 +57,20 @@ case "${cmd}" in
         cmake --build "${BIN_DIR}"
         ctest --test-dir "${BIN_DIR}" --output-on-failure
         ;;
+    ubsan)
+        cmake -S . -B "${BIN_DIR}" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug -DXGUI_SANITIZE=undefined -DXGUI_WITH_GTEST=OFF
+        cmake --build "${BIN_DIR}"
+        ctest --test-dir "${BIN_DIR}" --output-on-failure
+        ;;
+    tsan)
+        # ⚠ TSan 需要 PIE（gcc 默认开；若换工具链不默认 PIE ⇒ 链接失败）。
+        #   旗串在根 CMakeLists 的 `XGUI_SANITIZE STREQUAL "thread"` 分支里。
+        cmake -S . -B "${BIN_DIR}" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug -DXGUI_SANITIZE=thread -DXGUI_WITH_GTEST=OFF
+        cmake --build "${BIN_DIR}"
+        ctest --test-dir "${BIN_DIR}" --output-on-failure
+        ;;
     clean)
         rm -rf build build-release build-debug build-fuzz
         ;;

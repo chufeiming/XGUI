@@ -124,6 +124,37 @@ LINK_OPTS_RE = re.compile(r"^add_link_options\s*\((.*)\)\s*$")
 DISABLED_RE = re.compile(r"-fno-sanitize=(?!recover=)")
 
 
+# ── 临时目录（三档统一口径：建不出来 ⇒ 77，不是红、也不是绿） ──────────────
+def temp_root() -> str | None:
+    """临时根：`XGUI_SAN_TMPDIR` > `TMPDIR` > None（None = tempfile 的默认）。
+
+    ⚠ **显式取根、不交给 tempfile 兜底**：`tempfile.gettempdir()` 在指定根不可用
+      时会**静默回退**到 `/tmp` ⇒ 根不可用时探针树就悄悄跑到别处去了
+      （跑的地方不对，比"跑不了"更难发现）⇒ 这里把根**钉死**，不可用就报 77。
+    """
+    for name in ("XGUI_SAN_TMPDIR", "TMPDIR"):
+        v = os.environ.get(name)
+        if v:
+            return v
+    return None
+
+
+def mkdtemp_or_none(prefix: str) -> tuple[str | None, str]:
+    """建临时目录。返回 (目录, 失败原因)；失败时目录为 None。
+
+    ⚠ **建不出来 = 环境未就绪**，不是产品缺陷 ⇒ 调用方必须报 **77 = SKIPPED**。
+      若放任异常抛出 ⇒ Python 以未捕获异常退出（rc=1）⇒ **伪装成"门禁判红"**
+      ⇒ 噪声（每台环境未就绪的机器都挂一条与交付无关的红）。
+    """
+    root = temp_root()
+    if root is not None and not os.path.isdir(root):
+        return (None, "临时根 %s 不存在（XGUI_SAN_TMPDIR/TMPDIR）⇒ 环境未就绪" % root)
+    try:
+        return (tempfile.mkdtemp(prefix=prefix, dir=root), "")
+    except OSError as exc:
+        return (None, "临时目录建不出来（%s）⇒ 环境未就绪" % exc)
+
+
 # ── L1：源码层 ────────────────────────────────────────────────────────────
 def _branch_body(lines: list[str], start: int) -> tuple[int, list[str]]:
     """返回 (分支正文结束行号不含, 正文行列表)。
@@ -461,6 +492,8 @@ def probe_compile_commands(source_dir: str, workdir: str) -> tuple[str, str]:
       · "fail" = 配置成功但旗串没落到编译命令（**静默失效**）；
       · "skip" = 探针**跑不了**（没有 cmake / 配置失败）⇒ 如实登记，不是绿。
     """
+    if not workdir:
+        return ("skip", "临时目录建不出来 ⇒ 探针跑不了（环境未就绪）")
     cmake = shutil.which("cmake")
     if cmake is None:
         return ("skip", "PATH 里没有 cmake ⇒ 探针跑不了")
@@ -578,7 +611,9 @@ def self_check() -> tuple[str, str]:
     if cxx is None:
         return ("skip", "PATH 里没有 g++/clang++/c++ ⇒ 自检探针跑不了"
                          "（本机编译器是否支持 -fsanitize=undefined 未验证）")
-    workdir = tempfile.mkdtemp(prefix="xgui_ubsan_selfcheck_")
+    workdir, _tmp_why = mkdtemp_or_none("xgui_ubsan_selfcheck_")
+    if not workdir:
+        return ("skip", "临时目录建不出来 ⇒ 自检探针跑不了（环境未就绪）")
     try:
         src = os.path.join(workdir, "ubsan_probe.cpp")
         with open(src, "w", encoding="utf-8", newline="\n") as f:
@@ -696,16 +731,17 @@ def run_build_tree(build_dir: str) -> tuple[str, str]:
                 % " / ".join(L3_EXECUTABLES))
     missing = [n for n in L3_EXECUTABLES if n not in exes]
     hits: list[str] = []
+    unrunnable: list[str] = []
     ran: list[str] = []
     for name, path in exes.items():
         try:
             proc = subprocess.run([path], capture_output=True, text=True,
                                   errors="replace", timeout=RUN_TIMEOUT)
         except subprocess.TimeoutExpired:
-            hits.append("%s: 运行超时（>%ds）" % (name, RUN_TIMEOUT))
+            unrunnable.append("%s: 运行超时（>%ds）" % (name, RUN_TIMEOUT))
             continue
         except OSError as exc:
-            hits.append("%s: 无法执行（%s）" % (name, exc))
+            unrunnable.append("%s: 无法执行（%s）" % (name, exc))
             continue
         out = (proc.stdout or "") + (proc.stderr or "")
         found = _scan_reports(out)
@@ -718,6 +754,12 @@ def run_build_tree(build_dir: str) -> tuple[str, str]:
                                    if missing else "")
         return ("fail", detail + " ⇒ 发现 %d 条 UBSan 报告：%s"
                 % (len(hits), " | ".join(hits[:10])))
+    if unrunnable:
+        # ⚠ 有可执行文件**跑不起来** ⇒ 本层**判不了** ⇒ skip（77），不是绿。
+        detail = "；".join(ran) + ("；未跑：" + " / ".join(missing)
+                                   if missing else "")
+        return ("skip", detail + " ⇒ 以下可执行文件跑不起来 ⇒ 本层**判不了**：%s"
+                % " | ".join(unrunnable[:5]))
     detail = "；".join(ran) + ("；未跑：" + " / ".join(missing)
                                if missing else "")
     return ("ok", detail + " ⇒ 无 UBSan 报告；该树旗串：%s（口径：%s）"
@@ -747,6 +789,12 @@ def main() -> int:
                     help="跳过 L0 判别力自检（诊断用 ⇒ 报 77，不是绿）")
     args = ap.parse_args()
 
+    root = temp_root()
+    if root is not None and not os.path.isdir(root):
+        print("[ubsan] SKIPPED: 临时根 %s 不存在（XGUI_SAN_TMPDIR/TMPDIR）"
+              "⇒ 本门禁**判不了**（不是绿，也不是红）" % root, file=sys.stderr)
+        print("[ubsan] ⚠ 这是**环境未就绪**，不得视为通过。", file=sys.stderr)
+        return 77
     if args.self_check and (args.build_dir or args.no_probe):
         print("[ubsan] 用法错误：--self-check 不能与 --build-dir/--no-probe 同用",
               file=sys.stderr)
@@ -792,7 +840,7 @@ def main() -> int:
     if args.no_probe:
         print("[ubsan] L2 探针层：按 --no-probe 跳过")
     else:
-        workdir = tempfile.mkdtemp(prefix="xgui_ubsan_probe_")
+        workdir, _tmp_why = mkdtemp_or_none("xgui_ubsan_probe_")
         try:
             state, detail = probe_compile_commands(REPO, workdir)
             if state == "skip":

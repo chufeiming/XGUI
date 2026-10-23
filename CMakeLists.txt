@@ -97,8 +97,12 @@ elseif(XGUI_SANITIZE STREQUAL "undefined")
     add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
     add_link_options(-fsanitize=undefined -fno-sanitize-recover=undefined)
 elseif(XGUI_SANITIZE STREQUAL "thread")
-    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=thread)
+    # ⚠ TSan 需要 **PIE**：gcc 15 默认开，但若换工具链不默认 PIE ⇒ 链接期
+    #   直接失败（TSan 运行时要求可重定位的地址空间）。显式钉住，免得换机器
+    #   时才发现"TSan 构型编不过"。（实测：本机 gcc 15.2 默认 PIE ⇒ 显式加与
+    #   不加行为一致，纯粹是健壮性。）
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -fPIE)
+    add_link_options(-fsanitize=thread -pie)
 elseif(XGUI_SANITIZE STREQUAL "fuzz")
     add_compile_options(-fsanitize=address,fuzzer -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,fuzzer)
@@ -528,6 +532,23 @@ if(Python3_FOUND)
     #     统一的 SKIP_RETURN_CODE 77 声明显示为 "Skipped"，**不得**显示成 Failed
     #     （"跑不了"与"门禁坏了"的处置完全不同），也**不得**当成绿。
     list(APPEND XGUI_GATE_SCRIPTS ubsan_gate.py)
+    # G-线程（TSan 侧）：**必须进 ctest 列表**——此前仓内**只有** asan/ubsan 两档
+    #   门禁 ⇒ TSan 档**完全没有机器检查** ⇒ "旗串写错/写偏/被关掉"这类静默失效
+    #   在 TSan 上不可见（而 14 篇 §10「消毒器常驻（ASan/UBSan/TSan）」是三档的
+    #   **并集** ⇒ 缺一档，整格只是"看起来常驻"）。
+    #   · 根因能力已在：上方 `XGUI_SANITIZE STREQUAL "thread"` 分支**已**有
+    #     `-fsanitize=thread` 的编译旗与链接旗 ⇒ **能力在，门禁缺**。
+    #   · tools/tsan_gate.py 的**默认行为**就是核验（不传参数也成立）：
+    #     ① L1 源码层：thread 分支的编译旗与链接旗齐备且未被条件包住；
+    #     ② L2 探针层：cmake **只配置不编译**一个临时树，断言 `-fsanitize=thread`
+    #        真落在**每一条**编译命令与可执行文件链接命令上；
+    #     ③ L0 判别力自检：用**同一套旗串**编译并运行一个**故意数据竞争**的探针
+    #        ⇒ 断言它确实打印 ThreadSanitizer 竞争报告且**退出码非 0**；
+    #     ④ L3 运行层：核验真 TSan 构建树的旗串并扫全量套件的竞争报告。
+    #   · 它返回 77 = SKIPPED（跑不了，如没有 cmake / TSan 运行时起不来）⇒ 由下方
+    #     统一的 SKIP_RETURN_CODE 77 声明显示为 "Skipped"，**不得**显示成 Failed，
+    #     也**不得**当成绿。
+    list(APPEND XGUI_GATE_SCRIPTS tsan_gate.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"

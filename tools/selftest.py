@@ -261,6 +261,48 @@ def mut_asan_flag_disabled(root: str) -> str:
     return "给 xgui_Core 追加 `-fno-sanitize=address`（消毒器被显式关闭）"
 
 
+def mut_tsan_flag_typo(root: str) -> str:
+    """G-线程：把 TSan 旗名**拼错**（`-fsanitize=thrad`）。
+
+    ⚠ 这条负例打的是「旗串落位」的**判红能力**：拼错的旗名不会报错，只会**静默
+      不生效** ⇒ 编译出来的二进制**没有**消毒器 ⇒ 全量套件照样"全绿"（跑的是
+      没消毒的二进制）⇒ 没有机器检查就永远发现不了。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = ("    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)\n"
+           "    add_link_options(-fsanitize=thread)\n")
+    new = ("    add_compile_options(-fsanitize=thrad -fno-omit-frame-pointer)\n"
+           "    add_link_options(-fsanitize=thrad)\n")
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "把 TSan 旗名拼错（-fsanitize=thrad ⇒ 消毒器静默失效）"
+
+
+def mut_tsan_flag_nested(root: str) -> str:
+    """G-线程：把 TSan 旗串**包进一个恒假的条件**里（= 消毒器静默失效）。
+
+    与 asan 的同名负例同型：`if(TARGET …)` 恒假 ⇒ 旗串永不生效。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = ("    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)\n"
+           "    add_link_options(-fsanitize=thread)\n")
+    new = ("    if(TARGET xgui_wf_never_exists)\n"
+           "        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)\n"
+           "    endif()\n"
+           "    add_link_options(-fsanitize=thread)\n")
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "把 TSan 编译旗包进 `if(TARGET xgui_wf_never_exists)`（恒假 ⇒ 消毒器静默失效）"
+
+
 def mut_ubsan_hard_token_removed(root: str) -> str:
     """G-未定义行为：把 UBSan 的**转硬**记号从 undefined 分支里删掉。
 
@@ -842,6 +884,8 @@ CASES = [
      "显式关闭"),
     ("G-未定义行为/转硬记号被删掉", "ubsan_gate.py", (),
      mut_ubsan_hard_token_removed, "缺记号"),
+    ("G-线程/旗名拼错", "tsan_gate.py", (), mut_tsan_flag_typo, "缺记号"),
+    ("G-线程/旗串被条件包住", "tsan_gate.py", (), mut_tsan_flag_nested, "被包在第"),
     ("G-未定义行为/判据被改坏必须被抓住", "ubsan_gate.py", (),
      mut_ubsan_ruler_broken, "红灯"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),

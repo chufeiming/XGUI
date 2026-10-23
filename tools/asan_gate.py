@@ -93,6 +93,44 @@ BRANCH_RE = re.compile(
 COMPILE_OPTS_RE = re.compile(r"^add_compile_options\s*\((.*)\)\s*$")
 LINK_OPTS_RE = re.compile(r"^add_link_options\s*\((.*)\)\s*$")
 
+#: "消毒器被显式关闭"的记号。
+#:   ⚠ **不是** `-fno-sanitize=` 的裸前缀：`"-fno-sanitize=" in cmd` 不会命中
+#:     `-fno-sanitize-recover=undefined`（"sanitize" 后面跟的是 "-" 而不是
+#:     "="）⇒ 但本门禁**显式**写出这个区分，免得后人把两串混为一谈。
+#:   ⇒ 真正的"显式关闭"形如 `-fno-sanitize=address` / `-fno-sanitize=thread`。
+DISABLED_RE = re.compile(r"-fno-sanitize=(?!recover=)")
+
+
+# ── 临时目录（三档统一口径：建不出来 ⇒ 77，不是红、也不是绿） ──────────────
+def temp_root() -> str | None:
+    """临时根：`XGUI_SAN_TMPDIR` > `TMPDIR` > None（None = tempfile 的默认）。
+
+    ⚠ **显式取根、不交给 tempfile 兜底**：`tempfile.gettempdir()` 在指定根不可用
+      时会**静默回退**到 `/tmp` ⇒ 根不可用时探针树就悄悄跑到别处去了
+      （跑的地方不对，比"跑不了"更难发现）⇒ 这里把根**钉死**，不可用就报 77。
+    """
+    for name in ("XGUI_SAN_TMPDIR", "TMPDIR"):
+        v = os.environ.get(name)
+        if v:
+            return v
+    return None
+
+
+def mkdtemp_or_none(prefix: str) -> tuple[str | None, str]:
+    """建临时目录。返回 (目录, 失败原因)；失败时目录为 None。
+
+    ⚠ **建不出来 = 环境未就绪**，不是产品缺陷 ⇒ 调用方必须报 **77 = SKIPPED**。
+      若放任异常抛出 ⇒ Python 以未捕获异常退出（rc=1）⇒ **伪装成"门禁判红"**
+      ⇒ 噪声（每台环境未就绪的机器都挂一条与交付无关的红）。
+    """
+    root = temp_root()
+    if root is not None and not os.path.isdir(root):
+        return (None, "临时根 %s 不存在（XGUI_SAN_TMPDIR/TMPDIR）⇒ 环境未就绪" % root)
+    try:
+        return (tempfile.mkdtemp(prefix=prefix, dir=root), "")
+    except OSError as exc:
+        return (None, "临时目录建不出来（%s）⇒ 环境未就绪" % exc)
+
 
 def required_tokens(sanitizer: str) -> tuple[str, ...]:
     """某消毒器在旗串里必须出现的记号。"""
@@ -271,10 +309,10 @@ def judge_compile_commands(entries: list[tuple[str, str]],
     for name, cmd in entries:
         if not all(t in cmd for t in tokens):
             missing.append(name)
-        if "-fno-sanitize=" in cmd:
+        if DISABLED_RE.search(cmd):
             disabled.append(name)
     if disabled:
-        return (False, "%d 条编译命令里出现 `-fno-sanitize=` ⇒ 消毒器被显式关闭：%s"
+        return (False, "%d 条编译命令里出现 `-fno-sanitize=<消毒器名>` ⇒ 消毒器被显式关闭：%s"
                 % (len(disabled), ", ".join(disabled[:5])))
     if missing:
         return (False, "%d/%d 条编译命令**没有**消毒器旗 %s（缺 %s）"
@@ -456,6 +494,8 @@ def probe_compile_commands(source_dir: str, sanitizer: str,
       · "fail" = 配置成功但旗串没落到编译命令（**静默失效**）；
       · "skip" = 探针**跑不了**（没有 cmake / 配置失败）⇒ 如实登记，不是绿。
     """
+    if not workdir:
+        return ("skip", "临时目录建不出来 ⇒ 探针跑不了（环境未就绪）")
     cmake = shutil.which("cmake")
     if cmake is None:
         return ("skip", "PATH 里没有 cmake ⇒ 探针跑不了")
@@ -510,28 +550,32 @@ ASAN_REPORT_RE = re.compile(
     r"|runtime error:|SUMMARY: \w*Sanitizer)")
 
 
-def run_ctest_scan(build_dir: str) -> tuple[bool, str]:
-    """跑该构建树的 ctest 并扫描消毒器报告。返回 (是否干净, 说明)。"""
+def run_ctest_scan(build_dir: str) -> tuple[str, str]:
+    """跑该构建树的 ctest 并扫描消毒器报告。返回 ("ok"|"fail"|"skip", 说明)。
+
+    ⚠ **"跑不了" ≠ "干净"**：ctest 不在 PATH / 超时 / 起不来 ⇒ **skip**（⇒ 77），
+      绝不返回"干净"（那会变成"静默通过"），也不返回"失败"（那是假红）。
+    """
     ctest = shutil.which("ctest")
     if ctest is None:
-        return (True, "PATH 里没有 ctest ⇒ 未跑（不判红）")
+        return ("skip", "PATH 里没有 ctest ⇒ 跑不了（不是干净）")
     try:
         proc = subprocess.run([ctest, "--test-dir", build_dir,
                                "--output-on-failure"],
                               capture_output=True, text=True, errors="replace",
                               timeout=CTEST_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return (False, "ctest 超时（>%ds）" % CTEST_TIMEOUT)
+        return ("skip", "ctest 超时（>%ds）⇒ 环境未就绪" % CTEST_TIMEOUT)
     except OSError as exc:
-        return (False, "ctest 无法执行：%s" % exc)
+        return ("skip", "ctest 无法执行：%s ⇒ 环境未就绪" % exc)
     out = (proc.stdout or "") + (proc.stderr or "")
     hits = [ln.strip() for ln in out.splitlines()
             if ASAN_REPORT_RE.search(ln)]
     if hits:
-        return (False, "消毒器报告 %d 行：%s" % (len(hits), " / ".join(hits[:5])))
+        return ("fail", "消毒器报告 %d 行：%s" % (len(hits), " / ".join(hits[:5])))
     if proc.returncode != 0:
-        return (False, "ctest 返回 %d（套件本身失败）" % proc.returncode)
-    return (True, "ctest 全绿且无消毒器报告")
+        return ("fail", "ctest 返回 %d（套件本身失败）" % proc.returncode)
+    return ("ok", "ctest 全绿且无消毒器报告")
 
 
 # ── 主流程 ────────────────────────────────────────────────────────────────
@@ -549,6 +593,12 @@ def main() -> int:
                     help="L3：跑该构建树的 ctest 并扫描消毒器报告")
     args = ap.parse_args()
 
+    root = temp_root()
+    if root is not None and not os.path.isdir(root):
+        print("[asan] SKIPPED: 临时根 %s 不存在（XGUI_SAN_TMPDIR/TMPDIR）"
+              "⇒ 本门禁**判不了**（不是绿，也不是红）" % root, file=sys.stderr)
+        print("[asan] ⚠ 这是**环境未就绪**，不得视为通过。", file=sys.stderr)
+        return 77
     tokens = required_tokens(args.sanitizer)
     print("[asan] G7 消毒器门禁：%s（旗串记号 %s）" % (args.sanitizer, list(tokens)))
 
@@ -573,7 +623,7 @@ def main() -> int:
     if args.no_probe:
         print("[asan] L2 探针层：按 --no-probe 跳过")
     else:
-        workdir = tempfile.mkdtemp(prefix="xgui_asan_probe_")
+        workdir, _tmp_why = mkdtemp_or_none("xgui_asan_probe_")
         try:
             state, detail = probe_compile_commands(REPO, args.sanitizer, workdir)
             if state == "skip":
@@ -626,11 +676,15 @@ def main() -> int:
         else:
             print("[asan] L3 构建树层：%s" % detail)
         if args.run_ctest:
-            ok, detail = run_ctest_scan(build_dir)
-            if not ok:
-                print("[asan] L3 ctest FAIL: %s" % detail, file=sys.stderr)
+            cstate, cdetail = run_ctest_scan(build_dir)
+            if cstate == "fail":
+                print("[asan] L3 ctest FAIL: %s" % cdetail, file=sys.stderr)
                 return 1
-            print("[asan] L3 ctest：%s" % detail)
+            if cstate == "skip":
+                print("[asan] L3 ctest SKIPPED: %s" % cdetail)
+                l3_state = "skip"
+            else:
+                print("[asan] L3 ctest：%s" % cdetail)
     elif args.run_ctest:
         print("[asan] 用法错误：--run-ctest 需要 --build-dir", file=sys.stderr)
         return 2

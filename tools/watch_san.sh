@@ -91,6 +91,28 @@ sanitizer_pattern() {
     esac
 }
 
+# synthetic_dirty_line <档位> ⇒ 打印一条**该档**的消毒器报告行
+#
+# ⚠ **必须按档位生成**：此前这里写死 AddressSanitizer ⇒ 对 undefined / thread
+#   档，判定器匹配的是别的模式 ⇒ "判定器不会咬"（假失败）⇒ 每一档都必须
+#   拿**自己那档**的标记去验"判定器确实会红"。
+synthetic_dirty_line() {
+    case "$1" in
+        address)
+            echo '==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602'
+            ;;
+        undefined)
+            echo 'probe.cpp:5:24: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type int'
+            ;;
+        thread)
+            echo '==1==WARNING: ThreadSanitizer: data race (pid=1)'
+            ;;
+        *)
+            echo '==1==ERROR: Sanitizer: synthetic marker'
+            ;;
+    esac
+}
+
 # classify_log <日志文件> ⇒ 打印 "GREEN" / "RED <原因>"
 #
 # ⚠ **"测试失败"的判定必须看数字，不能看子串**：ctest 的摘要行是
@@ -143,15 +165,15 @@ run_selftest() {
     local rc=0
     local probe_dir="${REPO_ROOT}/build/watch/selftest"
     mkdir -p "${probe_dir}"
-    local probe_src="${probe_dir}/asan_probe.cpp"
-    local probe_bin="${probe_dir}/asan_probe"
+    local probe_src="${probe_dir}/san_probe.cpp"
+    local probe_bin="${probe_dir}/san_probe"
 
     # ① 合成日志：干净 ⇒ 绿；带消毒器标记 ⇒ 红；测试失败 ⇒ 红（判定器不是"永远红"）
     local clean_log="${probe_dir}/clean.log"
     local dirty_log="${probe_dir}/dirty.log"
     local failed_log="${probe_dir}/failed.log"
     printf '100%% tests passed, 0 tests failed out of 43\n' > "${clean_log}"
-    printf '==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602\n' > "${dirty_log}"
+    synthetic_dirty_line "${SANITIZER}" > "${dirty_log}"
     printf '98%% tests passed, 1 tests failed out of 44\n' > "${failed_log}"
     local verdict
     verdict="$(classify_log "${clean_log}" || true)"
@@ -176,9 +198,20 @@ run_selftest() {
         echo "[selftest] OK: 有失败条目的日志判红"
     fi
 
-    # ② **真探针**：真的编译一个越界程序并跑它 ⇒ 消毒器必须报（证明检测路径通）
+    # ② **真探针**：真的编译一个**该档特有**的缺陷程序并跑它 ⇒ 消毒器必须报
+    #    （证明检测路径通）。
+    #    ⚠ **探针必须与档位对应**：ASan 的"堆越界"探针在 UBSan / TSan 下**根本
+    #      不会**被报出来（UBSan 只管 UB、TSan 只管数据竞争）⇒ 拿同一支探针跑
+    #      三档 ⇒ 后两档"真探针没被判红" ⇒ 看门狗对那两档**不会咬**。
+    #    ⚠ UBSan 档必须带**转硬**记号 `-fno-sanitize-recover=undefined`（与根
+    #      CMakeLists.txt 的 undefined 分支一致）⇒ 遇错即止 ⇒ 退出码非 0；
+    #      否则 UBSan 只打印一行就继续跑 ⇒ 退出码 0 ⇒ "判红"形同虚设。
     if command -v g++ >/dev/null 2>&1; then
-        cat > "${probe_src}" <<'PROBE'
+        local san_flag=""
+        local san_extra=""
+        case "${SANITIZER}" in
+            address)
+                cat > "${probe_src}" <<'PROBE'
 #include <cstdlib>
 int main() {
     char* p = static_cast<char*>(std::malloc(8));
@@ -187,10 +220,36 @@ int main() {
     return 0;
 }
 PROBE
-        local san_flag="-fsanitize=address"
-        if [ "${SANITIZER}" = "undefined" ]; then san_flag="-fsanitize=undefined"; fi
-        if [ "${SANITIZER}" = "thread" ]; then san_flag="-fsanitize=thread"; fi
-        if g++ -std=c++20 -g -O0 "${san_flag}" -o "${probe_bin}" "${probe_src}" >/dev/null 2>&1; then
+                san_flag="-fsanitize=address"
+                ;;
+            undefined)
+                cat > "${probe_src}" <<'PROBE'
+#include <climits>
+int main() {
+    volatile int a = INT_MAX;
+    volatile int b = a + 1;   /* 有符号整数溢出 ⇒ UBSan 必报 */
+    (void)b;
+    return 0;
+}
+PROBE
+                san_flag="-fsanitize=undefined"
+                san_extra="-fno-sanitize-recover=undefined"
+                ;;
+            thread)
+                cat > "${probe_src}" <<'PROBE'
+#include <thread>
+static volatile int g_counter = 0;
+static void bump() { for (int i = 0; i < 100000; ++i) { g_counter += 1; } }  /* 无同步 ⇒ 数据竞争 */
+int main() {
+    std::thread a(bump), b(bump);
+    a.join(); b.join();
+    return 0;
+}
+PROBE
+                san_flag="-fsanitize=thread"
+                ;;
+        esac
+        if g++ -std=c++20 -g -O0 "${san_flag}" ${san_extra} -o "${probe_bin}" "${probe_src}" >/dev/null 2>&1; then
             local probe_log="${probe_dir}/probe.log"
             set +e
             "${probe_bin}" > "${probe_log}" 2>&1
@@ -198,7 +257,7 @@ PROBE
             set -e
             verdict="$(classify_log "${probe_log}" || true)"
             if [ "${probe_rc}" -ne 0 ] && [ "${verdict}" = "RED sanitizer" ]; then
-                echo "[selftest] OK: 真探针（人为越界）被判红（rc=${probe_rc}）"
+                echo "[selftest] OK: 真探针（该档特有缺陷）被判红（rc=${probe_rc}）"
             else
                 echo "[selftest] FAIL: 真探针没被判红（rc=${probe_rc} verdict=${verdict}）" >&2
                 rc=1
