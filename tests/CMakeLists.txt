@@ -143,8 +143,10 @@ endif()
 #  tools/golden.py 执行——于是一份夹具同时验证"比对器判定语义"与
 #  "PNG 读回与引擎写出的语义一致"。
 #
-#  ⚠ examples/Support/ImageIO.cpp 在此**只读引用**：黄金快照的 PNG 编解码
-#     全仓只有这一份实现，快照门禁不得另写一套（写两套必然漂移）。
+#  ⚠ **PNG 编解码的唯实现住在引擎层内 L2**（src/Draw/Image/PngCodec.cpp，属
+#     xgui_Draw ⇒ 在 xgui_core 里）⇒ 本目标**不再自己编译**
+#     examples/Support/ImageIO.cpp（那已是薄转发器）⇒ 改为链接 xgui_core 取层内
+#     实现。全仓只有一份 PNG 实现是**结构上**成立的，不是靠约定（写两套必然漂移）。
 #
 #  ⚠ 直接编译 Framework/Runner.cpp 而不链接 xgui_testframework：后者带自己的
 #     main()，而本目标需要自己的入口（无 Python 解释器时返回 77 = SKIPPED，
@@ -153,12 +155,20 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Golden/GoldenTest.cpp")
     add_executable(xgui_golden_tests
         Golden/GoldenTest.cpp
-        Framework/Runner.cpp
-        "${CMAKE_SOURCE_DIR}/examples/Support/ImageIO.cpp")
+        Framework/Runner.cpp)
     target_include_directories(xgui_golden_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${CMAKE_SOURCE_DIR}/examples/Support")
-    target_link_libraries(xgui_golden_tests PRIVATE xgui_flags)
+    # 层内实现（xgui_core）+ 支撑层的 xgsupport 转发面。
+    target_link_libraries(xgui_golden_tests PRIVATE xgui_flags xgui_core)
+    if(TARGET xgui_support)
+        target_link_libraries(xgui_golden_tests PRIVATE xgui_support)
+    else()
+        # 支撑层未构建（-DXGUI_BUILD_EXAMPLES=OFF）⇒ 直接编译转发器（实现仍在层内）
+        target_sources(xgui_golden_tests PRIVATE
+                       "${CMAKE_SOURCE_DIR}/examples/Support/ImageIO.cpp")
+        target_include_directories(xgui_golden_tests PRIVATE "${XGUI_SRC_DIR}")
+    endif()
     # 路径里的反斜杠会落进 C 字符串字面量变成转义序列 ⇒ 统一转正斜杠。
     file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}" _golden_root)
     if(Python3_EXECUTABLE)

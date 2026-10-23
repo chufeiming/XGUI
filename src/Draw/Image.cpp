@@ -15,9 +15,11 @@
  *      小于限额，于是"超限"被误判为"未超限"——这是防炸弹闸门最隐蔽的失效方式。
  *
  *      **解码器是可插拔的，核心零第三方依赖**：注册表是进程级的固定槽位数组
- *      （不做动态扩容——扩容会让已分发的实现指针失效）。内建只实现 BMP
- *      （无压缩、最小实现面）；PNG/JPEG 需要 DEFLATE/JPEG 解码器，属插件职责，
- *      探测得到但解码返回 XG_DRAW_IMAGE_DECODE（"格式不受支持"）。缩放在线性
+ *      （不做动态扩容——扩容会让已分发的实现指针失效）。内建实现 BMP（无压缩、
+ *      最小实现面）与 **PNG**（自研 inflate，零第三方依赖——实现收敛在
+ *      src/Draw/Image/PngCodec.cpp，全仓唯一）；JPEG 需要霍夫曼 + IDCT ⇒
+ *      **本波不实现**（属插件职责），探测到即报"格式不受支持"。宿主若自带同名
+ *      格式的插件 ⇒ **插件优先于内建**（内建是最小兜底，不是天花板）。缩放在线性
  *      空间进行——直接在 sRGB 编码值上做高阶滤波会产生边缘过冲（亮边变暗），
  *      这是图像缩放的经典缺陷（05 篇 §5.3 的例外登记）。⚠ 解码回调签名不足以
  *      让插件完成解码（契约问题，已登记）：`XgImageDecoderDecode` 只拿到
@@ -38,7 +40,7 @@
  *      版本无需递增）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、core/handle、core/thread、draw/color、draw/rect、
- *          draw/image、draw/internal/imagestore
+ *          draw/image、draw/internal/imagestore、draw/internal/pngcodec
  *  导出:   XgImage_*
  *  不变量: 解码后像素总数 <= 限额；图像内容恒为预乘 alpha；
  *          图像尺寸 <= XG_IMAGE_DEFAULT_MAX_DIMENSION；
@@ -50,6 +52,8 @@
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
  *      2026-10-21  rev2  补图像句柄生产者三个导出（Create/Destroy/AskData）
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-23  rev4  内建 PNG 解码器（实现收敛进 L2 的 src/Draw/Image/PngCodec.cpp；
+ *                    宿主插件优先于内建；JPEG 仍属插件职责、本波不实现）
  *============================================================================*/
 #include "XGUI/Draw/Image.h"
 
@@ -63,6 +67,7 @@
 
 #include "Draw/Internal/Geometry.h"
 #include "Draw/Internal/ImageStore.h"
+#include "Draw/Internal/PngCodec.h"
 
 namespace {
 
@@ -102,6 +107,19 @@ int32_t readS32(const uint8_t* p) {
     int32_t sv = 0;
     memcpy(&sv, &v, sizeof(sv));
     return sv;
+}
+
+/// JPEG 魔数（SOI + 标记 0xFF）：本波**不实现** JPEG。
+///
+/// @param[in] data 输入字节。
+/// @param[in] size 输入字节数。
+/// @return true 表示"这是 JPEG"（⇒ 调用方应报明确的『不支持』，绝不伪成功）。
+bool looksLikeJpeg(const void* data, size_t size) {
+    if (data == nullptr || size < 3u) {
+        return false;
+    }
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    return p[0] == 0xFFu && p[1] == 0xD8u && p[2] == 0xFFu;
 }
 
 /// 过滤器核半径。
@@ -271,9 +289,11 @@ void resample(const uint8_t* src, int32_t srcStride, uint32_t srcW, uint32_t src
 
 }  // namespace
 
-/* ── 内建 BMP 解码器 ───────────────────────────────────────────────────────
- * BMP 是唯一"零依赖即可正确解码"的常见格式：文件头 + 信息头 + 裸像素。
- * PNG 需要 DEFLATE、JPEG 需要霍夫曼 + IDCT，二者属插件职责。
+/* ── 内建 BMP / PNG 解码器 ────────────────────────────────────────────────
+ * BMP 是零依赖即可正确解码的最简格式：文件头 + 信息头 + 裸像素。
+ * PNG 需要 DEFLATE ⇒ 本层**自带**一份自研 inflate（零第三方依赖，01 篇 §1），
+ * 实现收敛在 src/Draw/Image/PngCodec.cpp（**全仓唯一**的 PNG 实现）。
+ * JPEG 需要霍夫曼 + IDCT ⇒ 本波**不实现**（探测到即报"格式不受支持"）。
  * ---------------------------------------------------------------------- */
 extern "C" {
 
@@ -396,6 +416,44 @@ static XgStatus bmpDecode(const void* data, size_t size, const XgDecodeLimits* l
     return XG_OK;
 }
 
+/* ── 内建 PNG 解码器（转发到层内唯一实现） ───────────────────────────────
+ * 探测 / 头部解析 / 解码都在 src/Draw/Image/PngCodec.cpp；本文件只做
+ * ① 插件 ABI 的适配（函数指针表）与 ② **导入侧预乘 alpha**（05 篇 §8.4：
+ * "解码器输出（通常是非预乘的直通 RGBA）→ 导入时统一预乘"）。
+ * ---------------------------------------------------------------------- */
+static XgStatus pngProbe(const void* data, size_t size, XgImageFormat* outFormat) {
+    return XgI_DrawPng_Probe(data, size, outFormat);
+}
+
+static XgStatus pngDecodeHeader(const void* data, size_t size, XgImageInfo* outInfo) {
+    return XgI_DrawPng_DecodeHeader(data, size, outInfo, nullptr);
+}
+
+static XgStatus pngDecode(const void* data, size_t size, const XgDecodeLimits* limits,
+                           XgImageData* outImage) {
+    if (data == nullptr || outImage == nullptr || outImage->pixels == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgI_DrawPngDiag diag;
+    const XgStatus st = XgI_DrawPng_Decode(data, size, limits, outImage->pixels, outImage->stride,
+                                            outImage->width, outImage->height, &diag);
+    if (st != XG_OK) {
+        return st;
+    }
+    /* 预乘 alpha（L2 不变量：内存中任何颜色 C 满足 0 <= C <= A；05 篇 §6.4） */
+    for (uint32_t row = 0u; row < outImage->height; ++row) {
+        uint8_t* dstRow = outImage->pixels + static_cast<ptrdiff_t>(row) * outImage->stride;
+        for (uint32_t col = 0u; col < outImage->width; ++col) {
+            uint8_t* px = dstRow + static_cast<ptrdiff_t>(col) * 4;
+            const uint8_t a = px[3];
+            px[0] = xgdraw::premulByte(px[0], a);
+            px[1] = xgdraw::premulByte(px[1], a);
+            px[2] = xgdraw::premulByte(px[2], a);
+        }
+    }
+    return XG_OK;
+}
+
 }  // extern "C"
 
 namespace {
@@ -405,23 +463,39 @@ const XgImageDecoderVTable kBuiltinBmpVTable = {
     XGUI_ABI_VERSION, "BMP", bmpProbe, bmpDecodeHeader, bmpDecode, nullptr,
 };
 
-/// 注册内建 BMP 解码器（幂等；同名插件已注册时让位）。
+/// 内建 PNG 解码器的函数表（名字取 **"builtin-png"** ⇒ 不易与宿主插件撞名）。
+const XgImageDecoderVTable kBuiltinPngVTable = {
+    XGUI_ABI_VERSION, "builtin-png", pngProbe, pngDecodeHeader, pngDecode, nullptr,
+};
+
+/// 是否内建解码器（**宿主插件优先于内建**：宿主自带实现应覆盖内建最小实现）。
+bool isBuiltinDecoder(const XgImageDecoderVTable* vtable) {
+    return vtable == &kBuiltinBmpVTable || vtable == &kBuiltinPngVTable;
+}
+
+/// 注册一个内建解码器（调用方持锁；同名已存在 ⇒ 让位给宿主）。
+void registerBuiltinLocked(const XgImageDecoderVTable& vtable) {
+    for (uint32_t i = 0; i < gDecoderCount; ++i) {
+        if (strcmp(gDecoders[i].vtable->name, vtable.name) == 0) {
+            return;
+        }
+    }
+    if (gDecoderCount < kMaxDecoders) {
+        gDecoders[gDecoderCount].vtable = &vtable;
+        gDecoders[gDecoderCount].self = nullptr;
+        gDecoderCount += 1u;
+    }
+}
+
+/// 注册内建解码器（幂等；同名插件已注册时让位）。
 void ensureBuiltinDecoder() {
     std::lock_guard<std::mutex> lock(gDecoderMutex);
     if (gBuiltinRegistered) {
         return;
     }
     gBuiltinRegistered = true;
-    for (uint32_t i = 0; i < gDecoderCount; ++i) {
-        if (strcmp(gDecoders[i].vtable->name, kBuiltinBmpVTable.name) == 0) {
-            return;
-        }
-    }
-    if (gDecoderCount < kMaxDecoders) {
-        gDecoders[gDecoderCount].vtable = &kBuiltinBmpVTable;
-        gDecoders[gDecoderCount].self = nullptr;
-        gDecoderCount += 1u;
-    }
+    registerBuiltinLocked(kBuiltinBmpVTable);
+    registerBuiltinLocked(kBuiltinPngVTable);
 }
 
 }  // namespace
@@ -486,21 +560,49 @@ XgStatus XgImage_Decode(const void* data, size_t size, const XgDecodeLimits* lim
 
     ensureBuiltinDecoder();
 
-    /* ── 找到能识别该格式的解码器 ── */
+    /* ── 找到能识别该格式的解码器（**宿主插件优先于内建**） ── */
     const XgImageDecoderVTable* vtable = nullptr;
     void* self = nullptr;
+    XgStatus unsupportedStatus = XG_OK;
     {
         std::lock_guard<std::mutex> lock(gDecoderMutex);
+        const XgImageDecoderVTable* builtinMatch = nullptr;
+        void* builtinSelf = nullptr;
         for (uint32_t i = 0; i < gDecoderCount; ++i) {
             XgImageFormat fmt = XG_IMAGE_FORMAT_UNKNOWN;
-            if (gDecoders[i].vtable->probe(data, size, &fmt) == XG_OK) {
-                vtable = gDecoders[i].vtable;
-                self = gDecoders[i].self;
-                break;
+            const XgStatus probeStatus = gDecoders[i].vtable->probe(data, size, &fmt);
+            if (probeStatus == XG_UNSUPPORTED) {
+                /* 认得这个格式，但本实现不支持（如 CgBI）⇒ 记下来 */
+                if (unsupportedStatus == XG_OK) {
+                    unsupportedStatus = XG_UNSUPPORTED;
+                }
+                continue;
             }
+            if (probeStatus != XG_OK) {
+                continue;
+            }
+            if (isBuiltinDecoder(gDecoders[i].vtable)) {
+                /* 内建先记下：等扫完全部注册项，确认没有宿主插件认领同一格式 */
+                if (builtinMatch == nullptr) {
+                    builtinMatch = gDecoders[i].vtable;
+                    builtinSelf = gDecoders[i].self;
+                }
+                continue;
+            }
+            vtable = gDecoders[i].vtable;
+            self = gDecoders[i].self;
+            break;
+        }
+        if (vtable == nullptr && builtinMatch != nullptr) {
+            vtable = builtinMatch;
+            self = builtinSelf;
         }
     }
     if (vtable == nullptr) {
+        /* JPEG：本波不实现 ⇒ 明确报"不支持"（**绝不伪成功、绝不返回 OK**） */
+        if (unsupportedStatus == XG_UNSUPPORTED || looksLikeJpeg(data, size)) {
+            return XG_UNSUPPORTED;
+        }
         return XG_DRAW_IMAGE_DECODE;  /* 格式不受支持 */
     }
 

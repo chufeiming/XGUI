@@ -26,6 +26,13 @@ add_library(xgui_support STATIC
 target_link_libraries(xgui_support PUBLIC xgui_flags)
 target_include_directories(xgui_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Support")
 
+# ⚠ **PNG 编解码的唯一实现住在引擎层内 L2**（src/Draw/Image/PngCodec.cpp，属
+#   xgui_Draw）⇒ 支撑层的 ImageIO 只是**薄转发器**（对外接口与语义不变）。
+#   ⇒ 必须链 xgui_Draw，并给出层内私有头的可见路径（src/ 根）。
+#   ⇒ 这样"全仓只有一份 PNG 实现"才是**结构上**成立，而不是靠约定。
+target_link_libraries(xgui_support PUBLIC xgui_Draw)
+target_include_directories(xgui_support PRIVATE "${XGUI_SRC_DIR}")
+
 # 支撑层自测
 add_executable(xgui_support_tests Support/Main.cpp)
 target_link_libraries(xgui_support_tests PRIVATE xgui_support)
