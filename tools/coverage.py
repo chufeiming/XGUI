@@ -24,6 +24,11 @@
 #     ⑦ 覆盖率 = 已完成 / 能力项总数，保留 1 位小数。
 #     ⑧ 分节细分 = 按第 1–10 节逐节统计上述四类（**子表计入其所属节**：
 #        §7.1 / §7.2 / §7.3 都计入 §7）。
+#     ⑨ **差距表（§12）的「状态 / 源行号 / 节」三列由主表派生**，不由人手填：
+#        那张表镜像主表的能力项行（权威键 = **能力项名**），它若靠人手维护，
+#        就会与主表**静默漂移**（实测曾出现：X11 支持、模糊测试常驻两行对不上）
+#        ——而"唯一事实源"自己内部打架，就没有资格做事实源。
+#        ⇒ `--write` 一并回写这三列；默认门禁模式核对它们是否与主表**逐行一致**。
 #
 #  ⇒ 同一棵树在任何机器上读数相同（口径不依赖机器、不依赖时间、不依赖环境）。
 #
@@ -184,6 +189,144 @@ def in_scope(item: dict) -> bool:
     return item["section"] is not None and SECTION_FIRST <= item["section"] <= SECTION_LAST
 
 
+# ── 差距表（§12）解析与交叉核对（口径 ⑨） ────────────────────────────────
+GAP_TABLE_KEYS = ("清单号", "能力项", "归入类别")
+
+
+def parse_gap_table(text: str) -> tuple[list[dict], list[dict]]:
+    """解析「差距表」——镜像主表能力项行的那张表。
+
+    它的表头最后一列是「归入类别」而不是「状态」⇒ **口径 ③ 的能力项表识别会跳过它**
+    （这是事实，不是 bug）⇒ 它的状态列若靠人手填就无人核对 ⇒ 本函数补上这一层。
+
+    返回 (行列表, 结构告警)。行 = {name, status, line, sec, src_line}
+    """
+    lines = text.splitlines()
+    rows: list[dict] = []
+    problems: list[dict] = []
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip().startswith("|"):
+            i += 1
+            continue
+        block: list[tuple[int, str]] = []
+        while i < len(lines) and lines[i].strip().startswith("|"):
+            block.append((i + 1, lines[i]))
+            i += 1
+        if len(block) < 2:
+            continue
+        header = split_row(block[0][1])
+        if not all(k in "".join(header) for k in GAP_TABLE_KEYS):
+            continue
+        if "状态" not in header:
+            problems.append({"line": block[0][0], "msg": "差距表缺少「状态」列"})
+            continue
+        idx_name = next(j for j, h in enumerate(header) if "能力项" in h)
+        idx_status = header.index("状态")
+        idx_sec = header.index("节") if "节" in header else None
+        idx_src = header.index("源行号") if "源行号" in header else None
+        for lineno, line in block[2:]:
+            cells = split_row(line)
+            if len(cells) != len(header):
+                problems.append({"line": lineno,
+                                 "msg": "差距表行列数 %d ≠ 表头列数 %d"
+                                        % (len(cells), len(header))})
+                continue
+            rows.append({
+                "name": cells[idx_name],
+                "status": cells[idx_status],
+                "line": lineno,
+                "sec": cells[idx_sec] if idx_sec is not None else "",
+                "src_line": cells[idx_src] if idx_src is not None else "",
+            })
+    return rows, problems
+
+
+def main_index(items: list[dict]) -> tuple[dict, list[dict]]:
+    """按**能力项名**建主表索引（权威键 = 能力项名，不靠行号）。
+
+    同一个能力项名在主表出现多次且状态不一致 ⇒ 歧义 ⇒ 记为问题（不猜）。
+    """
+    idx: dict[str, dict] = {}
+    ambig: list[dict] = []
+    for it in items:
+        if not in_scope(it):
+            continue
+        name = it["name"]
+        prev = idx.get(name)
+        if prev is None:
+            idx[name] = it
+        elif prev["status"] != it["status"]:
+            ambig.append({"line": it["line"],
+                          "msg": "能力项「%s」在主表里出现多次且状态不一致（%s / %s）"
+                                 % (name, prev["status"], it["status"])})
+    return idx, ambig
+
+
+def cross_check_gap(items: list[dict], gap_rows: list[dict]) -> list[dict]:
+    """差距表的「状态」必须与主表同名能力项**逐行一致**（口径 ⑨）。"""
+    idx, problems = main_index(items)
+    for row in gap_rows:
+        if row["status"] not in LEGAL_GLYPHS:
+            problems.append({"line": row["line"],
+                             "msg": "差距表状态列「%s」不是合法状态符号（合法集：%s）"
+                                    % (row["status"], "".join(LEGAL_GLYPHS))})
+            continue
+        main = idx.get(row["name"])
+        if main is None:
+            problems.append({"line": row["line"],
+                             "msg": "差距表的能力项「%s」在主表 §1–§10 里找不到"
+                                    % row["name"]})
+            continue
+        if main["status"] != row["status"]:
+            problems.append({"line": row["line"],
+                             "msg": "差距表状态「%s」与主表「%s」的「%s」不一致"
+                                    "（差距表的状态列应由主表派生，不该手填）"
+                                    % (row["status"], row["name"], main["status"])})
+    return problems
+
+
+def write_gap_table(text: str, items: list[dict]) -> str:
+    """把差距表的「源行号 / 节 / 状态」三列**回写成主表的值**（口径 ⑨）。"""
+    idx, _ambig = main_index(items)
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if not lines[i].strip().startswith("|"):
+            out.append(lines[i])
+            i += 1
+            continue
+        block: list[tuple[int, str]] = []
+        while i < n and lines[i].strip().startswith("|"):
+            block.append((i + 1, lines[i]))
+            i += 1
+        header = split_row(block[0][1]) if block else []
+        if not all(k in "".join(header) for k in GAP_TABLE_KEYS) or "状态" not in header:
+            out.extend(l for _, l in block)
+            continue
+        idx_name = next(j for j, h in enumerate(header) if "能力项" in h)
+        idx_status = header.index("状态")
+        idx_sec = header.index("节") if "节" in header else None
+        idx_src = header.index("源行号") if "源行号" in header else None
+        out.append(block[0][1])
+        for _lineno, line in block[1:]:
+            cells = split_row(line)
+            if len(cells) != len(header) or cells[idx_name] not in idx:
+                out.append(line)
+                continue
+            main = idx[cells[idx_name]]
+            if idx_status is not None:
+                cells[idx_status] = main["status"]
+            if idx_sec is not None:
+                cells[idx_sec] = "§%d" % main["section"]
+            if idx_src is not None:
+                cells[idx_src] = str(main["line"])
+            out.append("| " + " | ".join(cells) + " |\n")
+    return "".join(out)
+
+
 # ── 统计 ──────────────────────────────────────────────────────────────────
 def tally(items: list[dict]) -> dict:
     """口径 ⑤–⑧。"""
@@ -339,6 +482,12 @@ def main() -> int:
         text = f.read()
 
     items, problems = parse_doc(text)
+
+    # ── 口径 ⑨：差距表（§12）与主表的交叉核对 ────────────────────────────
+    gap_rows, gap_problems = parse_gap_table(text)
+    cross_problems = cross_check_gap(items, gap_rows)
+    gap_all = gap_problems + cross_problems
+
     for p in problems:
         print("[coverage] FAIL: %s:%d %s" % (os.path.basename(DOC), p["line"], p["msg"]),
               file=sys.stderr)
@@ -356,12 +505,18 @@ def main() -> int:
     if write:
         try:
             new_text = write_block(text, block)
+            new_text = write_gap_table(new_text, items)
         except DocError as exc:
             print("[coverage] FAIL: %s" % exc, file=sys.stderr)
             return 1
         with open(DOC, "w", encoding="utf-8", newline="\n") as f:
             f.write(new_text)
         print("[coverage] 已把统计段写回 %s" % os.path.relpath(DOC, REPO))
+        if gap_all:
+            for p in gap_all:
+                print("[coverage] 修正 %s:%d %s" % (os.path.basename(DOC), p["line"], p["msg"]),
+                      file=sys.stderr)
+            print("[coverage] 差距表已按主表派生回写（状态 / 源行号 / 节 三列）", file=sys.stderr)
         print(block)
         return 0
 
@@ -413,6 +568,17 @@ def main() -> int:
         print(block, file=sys.stderr)
         return 1
     print("\n[coverage] OK: 14 篇 §11 统计段与本工具算出的完全一致")
+
+    # ── 口径 ⑨ 的门禁：差距表的状态列必须与主表逐行一致 ────────────────────
+    if gap_all:
+        for p in gap_all:
+            print("[coverage] FAIL: %s:%d %s" % (os.path.basename(DOC), p["line"], p["msg"]),
+                  file=sys.stderr)
+        print("[coverage] %d 处差距表漂移 ⇒ 判红"
+              "（修法：python3 tools/coverage.py --write 让三列由主表派生）"
+              % len(gap_all), file=sys.stderr)
+        return 1
+    print("[coverage] OK: 差距表（%d 行）的状态列与主表逐行一致" % len(gap_rows))
     return 0
 
 if __name__ == "__main__":

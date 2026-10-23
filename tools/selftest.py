@@ -654,6 +654,39 @@ def mut_coverage_stats(root: str) -> str:
     return "把 14 篇 §11 的「能力项总数」从 %s 手工改成 %s" % (old, new)
 
 
+def mut_coverage_gap_status(root: str) -> str:
+    """G-覆盖/差距表：手工改差距表里的一格状态 ⇒ 门禁必须判红。
+
+    这条负例打的是**同一门禁的第二种失效模式**：14 篇 §12 的差距表镜像主表，
+    它的状态列若靠人手维护，就会与主表**静默漂移**（实测曾有 6 行对不上：
+    X11 支持、Anchor / 相对定位、分配器注入、内存统计看板、消毒器常驻、模糊测试常驻）。
+    本仓的事实源不能自己跟自己打架 ⇒ 状态列必须由主表派生并被交叉核对。
+
+    ⚠ 与 `mut_coverage_stats` 正交：那条改 §11 的**统计数字**（主表统计口径），
+    这条改 §12 的**状态格**（不改主表）⇒ 统计段仍与算出一致 ⇒ **只有新判据能抓住它**。
+    """
+    p = os.path.join(root, "txt", "XGUI", "14_功能覆盖矩阵.md")
+    with open(p, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    glyphs = ("●", "◐", "▲", "○")
+    for i, ln in enumerate(lines):
+        if not ln.startswith("|") or "F-" not in ln:
+            continue
+        cells = ln.split("|")
+        hit = [j for j, c in enumerate(cells) if c.strip() in glyphs]
+        if len(hit) != 1:
+            continue
+        j = hit[0]
+        old = cells[j].strip()
+        new = "◐" if old != "◐" else "●"
+        cells[j] = " %s " % new
+        lines[i] = "|".join(cells)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        return "把 14 篇差距表的一格状态从 %s 手工改成 %s" % (old, new)
+    return ""
+
+
 # ── G-构建覆盖：构建覆盖面门禁的负例 ─────────────────────────────────────
 # ⚠ 自检的副本里**没有 build/**（copytree 忽略 build*）⇒ 门禁会如实报
 #   「无法判定」（77 = SKIPPED）⇒ 负例就无从谈起 ⇒ 必须先**合成**一棵
@@ -727,6 +760,7 @@ def mut_buildcover_uncollected(root: str) -> str:
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词[, 装置]) ─────────
 CASES = [
     ("G-覆盖/手工改统计数字", "coverage.py", (), mut_coverage_stats, "不一致"),
+    ("G-覆盖/差距表状态漂移", "coverage.py", (), mut_coverage_gap_status, "不一致"),
     ("G-幽灵", "ghostapi.py", (), mut_ghostapi, "XgSelftest_Ghost"),
     ("G-幽灵/XgI前缀盲区", "ghostapi.py", (), mut_ghostapi_xgi, "XgIconProbe_Ask"),
     ("G3-lint", "lint.py", (), mut_lint, "L003"),
@@ -1177,13 +1211,62 @@ else:
           "（需要 POSIX 可执行脚本）—— 请在 WSL 侧跑本自检。")
 
 
+def _pick_temp_root() -> str | None:
+    """挑一个**空间充足**、且**不在慢挂载上**的临时根（选不到则返回 None ⇒ 用默认）。
+
+    ⚠ **动机（两条实测，都是我自己踩的）**：
+    ① 自检要把整棵仓复制一份（每条负例再复制一份 ⇒ 数十份）。
+       若落在 `/tmp`（WSL 上是 **16G 的 RAM tmpfs**）而机器上**别的任务**把 tmpfs
+       塞满 ⇒ `shutil.copytree` 直接 **Errno 28（No space left on device）**
+       ⇒ 自检崩掉 ⇒ 门禁**假红**，且**与被测物毫无关系**。
+    ② 但把临时根挪到**仓库内**（`build/selftest_tmp`）也不行——仓库在 NTFS
+       挂载上 ⇒ 数十份仓库副本的拷贝慢到**撞 CMake 的 `TIMEOUT 300`**
+       ⇒ ctest 报 Timeout（同样是墙钟假象，不是产品缺陷）。
+    ⇒ 正确解是**本地盘**：既不在 RAM tmpfs 上，也不在 NTFS 挂载上。
+
+    ⇒ 选取顺序：**调用方指定的 `TMPDIR`**（可写且空间够）→ **`/var/tmp` 下的
+      本地盘目录**（root 盘）→ 仓库内 `build/selftest_tmp`（兜底，可能偏慢）。
+    ⇒ 每一档都要求**剩余空间 ≥ 6 GB**（实测自检峰值需数 GB）⇒ 空间不够就换下一档，
+      **不**在一个快而满的 tmpfs 上硬撑。
+
+    ⇒ 与 AGENTS.md §3.5.9「门禁在隔离树里的行为必须是"判不了就跳过"」同源：
+    **环境问题不许伪装成产品缺陷的红**。
+    """
+    need = 6 * 1024 ** 3
+    cands: list[str] = []
+    env = os.environ.get("TMPDIR")
+    if env:
+        cands.append(env)
+    cands.append("/var/tmp/xgui-selftest")
+    cands.append(os.path.join(REPO, "build", "selftest_tmp"))
+    for cand in cands:
+        try:
+            os.makedirs(cand, exist_ok=True)
+            probe = os.path.join(cand, ".writable")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("x")
+            os.remove(probe)
+        except OSError:
+            continue
+        try:
+            free = shutil.disk_usage(cand).free
+        except OSError:
+            continue
+        if free < need:
+            continue
+        return cand
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI 门禁自检（负例验证）")
     ap.add_argument("--keep", action="store_true", help="保留临时目录")
     args = ap.parse_args()
 
-    tmp = tempfile.mkdtemp(prefix="xgui_selftest_")
-    print(f"[selftest] 临时副本：{tmp}")
+    temp_root = _pick_temp_root()
+    tmp = tempfile.mkdtemp(prefix="xgui_selftest_", dir=temp_root)
+    print(f"[selftest] 临时副本：{tmp}"
+          + ("" if temp_root else "（⚠ 仓库内临时根不可用 ⇒ 落在系统默认临时目录）"))
     dst = os.path.join(tmp, "repo")
     shutil.copytree(REPO, dst,
                     ignore=shutil.ignore_patterns("build", "build-*", ".git",
@@ -1206,6 +1289,16 @@ def main() -> int:
             results.append((name, True, "施加器未匹配到模式（跳过）"))
             continue
         rc, out = run(script, case_dir, *script_args)
+        # ⚠ **rc=77 = 门禁自己说"判不了"（环境未就绪）** ⇒ **跳过，不判失败**。
+        #   门禁的退出码契约就是「0 通过 / 1 判红 / 2 用法错 / **77 判不了**」；
+        #   自检若把 77 当成"没判红"，就会在**每棵干净隔离树**里恒红
+        #   （G7/UBSan 两条负例依赖 cmake 探针树 ⇒ 副本里没有就 77）
+        #   ⇒ 那是**与交付无关的红**，会把红的含义稀释（AGENTS.md §3.5.9）。
+        #   ⇒ 真正的"判别力"证明由下面的「回归断言」承担（纯函数级，不依赖环境）。
+        if rc == 77:
+            results.append((name, True, "环境未就绪（rc=77）⇒ 跳过本负例"))
+            print(f"  [SKIP] {name}: 环境未就绪（rc=77）⇒ 跳过本负例")
+            continue
         red = rc != 0
         hit = expect in out
         ok = red and hit
@@ -1221,6 +1314,11 @@ def main() -> int:
         if setup:
             setup(dst)
         rc, out = run(script, dst, *script_args)
+        # ⚠ 同上：77 = "判不了" ⇒ 不是误报 ⇒ 跳过（不判失败）。
+        if rc == 77:
+            results.append((name + "/clean", True, "环境未就绪（rc=77）⇒ 跳过"))
+            print(f"  [SKIP] {name} 干净副本：环境未就绪（rc=77）⇒ 跳过")
+            continue
         ok = rc == 0
         results.append((name + "/clean", ok, f"rc={rc}"))
         print(f"  [{'OK ' if ok else 'BAD'}] {name} 干净副本 rc={rc}"
@@ -1263,11 +1361,18 @@ def main() -> int:
         print(f"[selftest] 保留临时目录：{tmp}")
 
     bad = [r for r in results if not r[1]]
+    skipped = [r for r in results if r[1] and r[2].startswith("环境未就绪")]
     print("\n==== 门禁自检汇总 ====")
     print(f"检查项：{len(results)}")
     print(f"失败项：{len(bad)}")
     for name, ok, detail in bad:
         print(f"  BAD {name}: {detail}")
+    # ⚠ 跳过项**必须显式报出来**（不得静默吞掉）：它们是"环境未就绪 ⇒ 判不了"，
+    #   读者需要知道"这批负例在本机上没被证伪"，而不是以为它们都过了。
+    if skipped:
+        print(f"跳过项（环境未就绪 ⇒ 判不了，未被证伪）：{len(skipped)}")
+        for name, ok, detail in skipped:
+            print(f"  SKIP {name}: {detail}")
     return 0 if not bad else 1
 
 

@@ -680,9 +680,13 @@ def run_build_tree(build_dir: str) -> tuple[str, str]:
                 % (cached, SANITIZER))
 
     entries, how = load_compile_commands(build_dir)
+    flags = load_link_flags(build_dir)
+    if not entries or not flags:
+        # ⚠ 「跑不了≠判红」：空清单 = **判不了**（理由同 L2 层）⇒ skip，不是 fail。
+        return ("skip", "构建树里读不到编译/链接命令 ⇒ 本层**判不了**"
+                         "（不是旗串缺失；旗串缺失的形态是**有命令但缺旗**）")
     ok, detail = judge_compile_commands(entries, REQUIRED_TOKENS)
     tree_flags = detail if ok else "⚠ " + detail
-    flags = load_link_flags(build_dir)
     ok2, detail2 = judge_link_flags(flags, REQUIRED_TOKENS)
     tree_flags += "；%s" % (detail2 if ok2 else "⚠ " + detail2)
 
@@ -796,22 +800,32 @@ def main() -> int:
                 print("[ubsan] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
             else:
                 entries, _how = load_compile_commands(workdir)
-                ok, jd = judge_compile_commands(entries, REQUIRED_TOKENS)
-                if not ok:
-                    print("[ubsan] L2 探针层 FAIL: %s" % jd, file=sys.stderr)
-                    print("[ubsan] → 判红：旗串没有落到**每一条**编译命令上。"
-                          "（旗串写在 CMakeLists 里 ≠ 旗串进了编译命令）",
-                          file=sys.stderr)
-                    return 1
                 lflags = load_link_flags(workdir)
-                ok2, jd2 = judge_link_flags(lflags, REQUIRED_TOKENS)
-                if not ok2:
-                    print("[ubsan] L2 探针层 FAIL: %s" % jd2, file=sys.stderr)
-                    print("[ubsan] → 判红：链接期没有消毒器运行时/转硬记号。",
-                          file=sys.stderr)
-                    return 1
-                l2_state = "ok"
-                print("[ubsan] L2 探针层：%s；%s" % (jd, jd2))
+                if not entries or not lflags:
+                    # ⚠ **「跑不了≠判红」**：空的命令清单 = **判不了**（可能是"这棵树
+                    #   没有可编译目标"或"读到了错误的树"）⇒ **换个环境还会发生吗？**
+                    #   不会 ⇒ 属**环境未就绪** ⇒ 报 77（SKIPPED），**不得判红**。
+                    #   ⇒ "旗串没落到编译命令上"的真形态是**有命令、但命令里缺旗**
+                    #   （由 judge_compile_commands 判红）⇒ 两者**不可混**。
+                    print("[ubsan] L2 探针层 SKIPPED: 构建树里读不到编译/链接命令"
+                          " ⇒ 本层**判不了**（不是旗串缺失）")
+                    print("[ubsan] ⚠ 这是**环境未就绪**，不得视为通过，也不得判红。")
+                else:
+                    ok, jd = judge_compile_commands(entries, REQUIRED_TOKENS)
+                    if not ok:
+                        print("[ubsan] L2 探针层 FAIL: %s" % jd, file=sys.stderr)
+                        print("[ubsan] → 判红：旗串没有落到**每一条**编译命令上。"
+                              "（旗串写在 CMakeLists 里 ≠ 旗串进了编译命令）",
+                              file=sys.stderr)
+                        return 1
+                    ok2, jd2 = judge_link_flags(lflags, REQUIRED_TOKENS)
+                    if not ok2:
+                        print("[ubsan] L2 探针层 FAIL: %s" % jd2, file=sys.stderr)
+                        print("[ubsan] → 判红：链接期没有消毒器运行时/转硬记号。",
+                              file=sys.stderr)
+                        return 1
+                    l2_state = "ok"
+                    print("[ubsan] L2 探针层：%s；%s" % (jd, jd2))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

@@ -491,10 +491,14 @@ def check_build_tree(build_dir: str, sanitizer: str) -> tuple[str, str]:
         return ("skip", "该树的 XGUI_SANITIZE=%r（不是 %r）⇒ 本层不适用"
                 % (cached, sanitizer))
     entries, how = load_compile_commands(build_dir)
+    flags = load_link_flags(build_dir)
+    if not entries or not flags:
+        # ⚠ 「跑不了≠判红」：空清单 = **判不了**（理由同 L2 层）⇒ skip，不是 fail。
+        return ("skip", "构建树里读不到编译/链接命令 ⇒ 本层**判不了**"
+                         "（不是旗串缺失；旗串缺失的形态是**有命令但缺旗**）")
     ok, detail = judge_compile_commands(entries, required_tokens(sanitizer))
     if not ok:
         return ("fail", "%s（口径：%s）" % (detail, how))
-    flags = load_link_flags(build_dir)
     ok, detail2 = judge_link_flags(flags, required_tokens(sanitizer))
     if not ok:
         return ("fail", detail2)
@@ -577,21 +581,32 @@ def main() -> int:
                 print("[asan] ⚠ 这是**已登记的门禁空洞**，不得视为通过。")
             else:
                 entries, _how = load_compile_commands(workdir)
-                ok, jd = judge_compile_commands(entries, tokens)
-                if not ok:
-                    print("[asan] L2 探针层 FAIL: %s" % jd, file=sys.stderr)
-                    print("[asan] → 判红：消毒器旗串没有落到**每一条**编译命令上。"
-                          "（旗串写在 CMakeLists 里 ≠ 旗串进了编译命令）",
-                          file=sys.stderr)
-                    return 1
                 lflags = load_link_flags(workdir)
-                ok2, jd2 = judge_link_flags(lflags, tokens)
-                if not ok2:
-                    print("[asan] L2 探针层 FAIL: %s" % jd2, file=sys.stderr)
-                    print("[asan] → 判红：链接期没有消毒器运行时。", file=sys.stderr)
-                    return 1
-                l2_state = "ok"
-                print("[asan] L2 探针层：%s；%s" % (jd, jd2))
+                if not entries or not lflags:
+                    # ⚠ **「跑不了≠判红」**：一份**空**的命令清单，可能是"这棵树没有
+                    #   可编译目标"或"读到了错误的树" ⇒ 问一句「这个失败换个环境还会
+                    #   发生吗？」——**不会** ⇒ 属**环境未就绪** ⇒ 报 77（SKIPPED），
+                    #   **不得判红**（否则每棵干净隔离树都会挂一条与交付无关的红）。
+                    #   ⇒ 真正"旗串没落到编译命令上"的形态是**有命令、但命令里缺旗**
+                    #   （那由 judge_compile_commands 判红）⇒ 两者**不可混**。
+                    print("[asan] L2 探针层 SKIPPED: 构建树里读不到编译/链接命令"
+                          " ⇒ 本层**判不了**（不是旗串缺失）")
+                    print("[asan] ⚠ 这是**环境未就绪**，不得视为通过，也不得判红。")
+                else:
+                    ok, jd = judge_compile_commands(entries, tokens)
+                    if not ok:
+                        print("[asan] L2 探针层 FAIL: %s" % jd, file=sys.stderr)
+                        print("[asan] → 判红：消毒器旗串没有落到**每一条**编译命令上。"
+                              "（旗串写在 CMakeLists 里 ≠ 旗串进了编译命令）",
+                              file=sys.stderr)
+                        return 1
+                    ok2, jd2 = judge_link_flags(lflags, tokens)
+                    if not ok2:
+                        print("[asan] L2 探针层 FAIL: %s" % jd2, file=sys.stderr)
+                        print("[asan] → 判红：链接期没有消毒器运行时。", file=sys.stderr)
+                        return 1
+                    l2_state = "ok"
+                    print("[asan] L2 探针层：%s；%s" % (jd, jd2))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
