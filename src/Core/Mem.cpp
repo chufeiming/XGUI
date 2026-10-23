@@ -27,8 +27,10 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/mem
  *  导出:   XgMem_*、XgArena_*
- *  不变量: Arena 每次分配 8 字节对齐；used <= capacity（capacity>0 时）；
- *          通用堆每块带 16 字节尺寸前缀，liveBytes == 存活块用户请求尺寸之和
+ *  不变量: Arena 每次分配 8 字节对齐；块占用 <= capacity（capacity>0 时）；
+ *          通用堆每块带 16 字节尺寸前缀，liveBytes == 存活块用户请求尺寸之和；
+ *          Arena 块与 Arena 控制块**始终由创建它们的分配器释放**（切换分配器不换归还人）；
+ *          AskUsage.used == 已交出字节（跨块累计），AskUsage.peak == 其历史峰值
  *  线程:   ctx-confined（Arena）；XgMem_Alloc 等为 thread-safe
  *------------------------------------------------------------------------------
  *  变更:
@@ -36,6 +38,11 @@
  *      2026-10-21  rev2  修 liveBytes 只增不减：引入尺寸前缀，释放扣减、
  *                    重分配按差额（rev1 的 liveBytes 是单调递增的假指标）
  *      2026-10-23  rev3  「说明」段数收敛：4→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-23  rev4  Arena 口径与归属修正（W-B）：块/控制块自带分配器归属
+ *                    （切换分配器后原路归还，不再污染宿主池）；AskUsage.used
+ *                    改为**跨块累计的已交出字节**、peak 取其历史峰值（原口径下
+ *                    多块时 used 漏报、peak 与 used 不同量纲）；arenaLiveBytes
+ *                    改为 Arena 的**真实占用**（块头 + 数据区 + 控制块）
  *============================================================================*/
 #include "XGUI/Core/Mem.h"
 
@@ -132,9 +139,16 @@ void updatePeak(int64_t live) {
 }
 
 /// 内存块链表节点（Arena 内部）
+///
+/// ⚠ **块自带"创建它的分配器"**（ownerFn/ownerUser）：宿主中途切换分配器时，
+///   旧块若交给**新**分配器释放，等于把不属于它的内存塞进宿主的池子
+///   ⇒ 宿主池被污染（且崩溃点离现场很远，极难定位）。故块记住自己的归属，
+///   释放时**原路归还**。
 struct ArenaBlock {
     ArenaBlock* next;
     size_t      size;
+    XgAllocFn   ownerFn;   /* 创建本块的分配器（切换后仍由它释放） */
+    void*       ownerUser; /* 同上：宿主上下文 */
     /* 实际数据紧随其后（8 字节对齐由下方偏移保证） */
 };
 
@@ -158,6 +172,36 @@ void* memRawAlloc(size_t size) {
         user = gAllocUser;
     }
     return fn(nullptr, size, user);
+}
+
+/// 分配器的"归属"快照（函数 + 宿主上下文）。
+///
+/// **为什么需要它**：块必须记住"创建它的分配器"⇒ 宿主中途切换分配器时，
+/// 旧块仍由旧分配器释放（否则宿主池被污染）。
+struct AllocOwner {
+    XgAllocFn fn;
+    void*     user;
+};
+
+/// 分配一块内存，**同时**记录实际使用的分配器（两者必须来自同一次读取）。
+void* memRawAllocOwned(size_t size, AllocOwner* owner) {
+    XgAllocFn fn;
+    void* user;
+    {
+        std::lock_guard<std::mutex> lock(allocMutex());
+        fn = gAllocFn;
+        user = gAllocUser;
+    }
+    if (owner != nullptr) {
+        owner->fn = fn;
+        owner->user = user;
+    }
+    return fn(nullptr, size, user);
+}
+
+/// 用**块自己的**分配器释放（归属快照来自块的记录，不是当前全局值）。
+void memRawFreeOwned(const AllocOwner& owner, void* ptr) {
+    owner.fn(ptr, 0, owner.user);
 }
 
 void* memRawRealloc(void* ptr, size_t size) {
@@ -189,10 +233,12 @@ struct XgArena {
     ArenaBlock* first;
     ArenaBlock* current;
     size_t      capacity;   /* 配额上限；0 = 不限 */
-    size_t      used;       /* 已用字节（含块头开销） */
-    size_t      peak;
+    size_t      blockBytes; /* 已分配**块**的数据区字节数（块占用，配额按它算） */
+    size_t      handedOut;  /* 已交出调用方的字节数（跨块累计；= AskUsage.used） */
+    size_t      peak;       /* handedOut 的历史峰值（Reset 不清零） */
     size_t      blockSize;  /* 下一块的目标大小 */
     size_t      blockOffset;/* 当前块内已用偏移 */
+    AllocOwner  owner;      /* 创建本 Arena 控制块的分配器（切换后仍由它释放） */
     bool        failed;
 };
 
@@ -215,26 +261,33 @@ bool arenaGrow(XgArena* arena, size_t need) {
         }
     }
     /* 配额检查在分配之前（见文件头说明） */
-    if (arena->capacity != 0 && arena->used + want > arena->capacity) {
+    if (arena->capacity != 0 && arena->blockBytes + want > arena->capacity) {
         gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    ArenaBlock* block = static_cast<ArenaBlock*>(memRawAlloc(sizeof(ArenaBlock) + want));
+    AllocOwner owner = {};
+    ArenaBlock* block =
+        static_cast<ArenaBlock*>(memRawAllocOwned(sizeof(ArenaBlock) + want, &owner));
     if (block == nullptr) {
         gOverLimitCount.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     block->next = nullptr;
     block->size = want;
+    block->ownerFn = owner.fn;
+    block->ownerUser = owner.user;
     if (arena->first == nullptr) {
         arena->first = block;
     } else {
         arena->current->next = block;
     }
     arena->current = block;
-    arena->used += want;
+    arena->blockBytes += want;
     arena->blockOffset = 0;
-    gArenaLiveBytes.fetch_add(static_cast<int64_t>(want), std::memory_order_relaxed);
+    /* arenaLiveBytes = Arena 的**真实占用**（块头 + 数据区）⇒ 看板看的是真账，
+     * 而非"只算数据区"的近似值（块头也是从宿主分配器拿走的字节）。 */
+    gArenaLiveBytes.fetch_add(static_cast<int64_t>(sizeof(ArenaBlock) + want),
+                              std::memory_order_relaxed);
     return true;
 }
 
@@ -367,14 +420,18 @@ XgStatus XgArena_Create(size_t capacity, XgArena** out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    XgArena* arena = static_cast<XgArena*>(memRawAlloc(sizeof(XgArena)));
+    AllocOwner owner = {};
+    XgArena* arena = static_cast<XgArena*>(memRawAllocOwned(sizeof(XgArena), &owner));
     if (arena == nullptr) {
         return XG_OOM;
     }
     memset(arena, 0, sizeof(XgArena));
     arena->capacity = capacity;
     arena->blockSize = 0;
+    arena->owner = owner;
     gArenaCount.fetch_add(1, std::memory_order_relaxed);
+    /* 控制块也是从分配器拿走的字节 ⇒ 计入 arenaLiveBytes（真实占用口径） */
+    gArenaLiveBytes.fetch_add(static_cast<int64_t>(sizeof(XgArena)), std::memory_order_relaxed);
     *out = arena;
     return XG_OK;
 }
@@ -386,12 +443,16 @@ void XgArena_Destroy(XgArena* arena) {
     ArenaBlock* block = arena->first;
     while (block != nullptr) {
         ArenaBlock* next = block->next;
-        gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
-        memRawFree(block);
+        gArenaLiveBytes.fetch_sub(static_cast<int64_t>(sizeof(ArenaBlock) + block->size),
+                                  std::memory_order_relaxed);
+        /* ⚠ **原路归还**：用**创建本块的**分配器释放（不是当前全局分配器）——
+         *   宿主中途切换分配器时，旧块交给新分配器 ⇒ 宿主池被污染。 */
+        memRawFreeOwned(AllocOwner{block->ownerFn, block->ownerUser}, block);
         block = next;
     }
     gArenaCount.fetch_sub(1, std::memory_order_relaxed);
-    memRawFree(arena);
+    gArenaLiveBytes.fetch_sub(static_cast<int64_t>(sizeof(XgArena)), std::memory_order_relaxed);
+    memRawFreeOwned(arena->owner, arena);
 }
 
 XgStatus XgArena_Alloc(XgArena* arena, size_t size, void** out) {
@@ -409,11 +470,14 @@ XgStatus XgArena_Alloc(XgArena* arena, size_t size, void** out) {
         }
     }
     char* base = reinterpret_cast<char*>(arena->current + 1);
-    /* 块头尺寸 sizeof(ArenaBlock) 已是 8 的倍数（指针+size_t），故 base 已对齐 */
+    /* 块头尺寸 sizeof(ArenaBlock) 已是 8 的倍数（指针+size_t+归属），故 base 已对齐 */
     *out = base + arena->blockOffset;
     arena->blockOffset += need;
-    if (arena->used + need > arena->peak) {
-        arena->peak = arena->used + need;
+    /* **已交出字节**跨块累计（原先只记"当前块内偏移"⇒ 多块时 used 会漏报）；
+     * 峰值取它的历史最大值 ⇒ used 与 peak 终于在同一口径上（peak 是 used 的峰）。 */
+    arena->handedOut += need;
+    if (arena->handedOut > arena->peak) {
+        arena->peak = arena->handedOut;
     }
     return XG_OK;
 }
@@ -427,20 +491,24 @@ void XgArena_Reset(XgArena* arena) {
         ArenaBlock* block = arena->first->next;
         while (block != nullptr) {
             ArenaBlock* next = block->next;
-            gArenaLiveBytes.fetch_sub(static_cast<int64_t>(block->size), std::memory_order_relaxed);
-            memRawFree(block);
+            gArenaLiveBytes.fetch_sub(static_cast<int64_t>(sizeof(ArenaBlock) + block->size),
+                                      std::memory_order_relaxed);
+            memRawFreeOwned(AllocOwner{block->ownerFn, block->ownerUser}, block);
             block = next;
         }
         arena->first->next = nullptr;
         arena->current = arena->first;
         arena->blockOffset = 0;
     }
-    arena->used = arena->first != nullptr ? arena->first->size : 0;
+    /* 块占用不变（首块仍在），但**已交出字节归零**（此前取得的指针全部失效）；
+     * 峰值按契约保持不变（配额审计要用）。 */
+    arena->blockBytes = arena->first != nullptr ? arena->first->size : 0;
+    arena->handedOut = 0;
 }
 
 void XgArena_AskUsage(const XgArena* arena, size_t* used, size_t* peak) {
     if (used != nullptr) {
-        *used = arena != nullptr ? arena->blockOffset : 0;
+        *used = arena != nullptr ? arena->handedOut : 0;
     }
     if (peak != nullptr) {
         *peak = arena != nullptr ? arena->peak : 0;
@@ -451,7 +519,9 @@ XgStatus XgArena_SetCapacity(XgArena* arena, size_t capacity) {
     if (arena == nullptr) {
         return XG_BAD_PARAM;
     }
-    if (capacity != 0 && arena->used > capacity) {
+    /* 配额按**块占用**算（不是"已交出字节"）⇒ 下限检查与配额同口径：
+     * 新配额不得低于已经占住的块，否则下一块无处安放。 */
+    if (capacity != 0 && arena->blockBytes > capacity) {
         return XG_RANGE;
     }
     arena->capacity = capacity;
