@@ -49,6 +49,12 @@
  *                      `AskAbsolute`/`ClearAbsolute` ⇒ 绝对定位的公共入口），
  *                      **不改任何既有签名** ⇒ 按 18 篇 §3 的"ABI 冻结粒度 = minor"
  *                      口径，同一个版本名不得对应两套 ABI ⇒ 随之升 minor 并重拍快照。
+ *      2026-10-24  rev6  **升 minor 0.9.0 → 0.10.0**（批次 6 公共面冻结落地）：
+ *                      公共面**纯追加**（`XGUI/App/PluginAbi.h` 新头：插件 ABI 的能力
+ *                      等级与注册契约；`XGUI/Text/Font.h` ＋ `XGUI/Text/FontDb.h` 的字体
+ *                      源注入面；`XGUI/Widget/Widget.h` 的 `XgWidget_SetBounds` ——
+ *                      控件根矩形的唯一公共写入面），**不改任何既有签名** ⇒ 随之升
+ *                      minor 并重拍快照（旧基线不留）。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H

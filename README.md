@@ -87,13 +87,19 @@ txt/研究/         研究资料（Qt / GTK4 / 图形渲染 / 文本输入 四�
 
 ## 当前状态
 
-- **公共头 95 个 C 头 + 2 个 C++ 封装头**（`include/XGUI/`）
-  ——**接口先行已全量冻结**（纯 C ABI 面，枚举值即 ABI）
-- **骨架期桩 8 个**（`src/Stubs/`，自动生成）：恒返回
+- **公共头面**（`include/XGUI/`）——**接口先行已全量冻结**（纯 C ABI 面，枚举值即 ABI）
+  ⇒ **头的个数以实测为准**（⚠ **本文档不写死**——每批公共面冻结都会漂 ⇒ 写死即自造缺陷）
+  ⇒ 复算口径见 `tools/stalenum.py` 的 `measure_public_headers()`（**同一口径只有一处**，
+  别处别再抄一份数字）；公共面契约面复算：`python3 tools/abi.py --check`。
+- **骨架期桩**（`src/Stubs/`，自动生成；个数以 `tools/gen_stubs.py` 实测为准）：恒返回
   `XG_NOT_IMPLEMENTED`（MILD），**绝不伪成功**；真实实现落地后重跑
   `tools/gen_stubs.py` 即自动摘除
-- **ABI 版本 0.9.0**，ABI 快照 **2659 条**（批次 5 公共面冻结：纯追加，minor 随之升；
-  批次 5 新增 `XGUI/Layout/Anchor.h` 与 L6 的方向/绝对定位面 ⇒ **+13 / −0**）
+- **ABI 版本 0.10.0**（批次 6 公共面冻结：纯追加，minor 随之升；批次 6 新增
+  `XGUI/App/PluginAbi.h`（插件 ABI）＋ 字体源注入面 ＋ `XgWidget_SetBounds`
+  ⇒ **纯追加、零删除**）
+  ⇒ **ABI 快照的条目数以实测为准**（⚠ **本文档不写死**——每批公共面冻结都会漂）
+  ⇒ 复算：`python3 tools/abi.py --check`（自报条目数 ＋ 漂移判定）；当前基线文件
+  `docs/ABI/XGUI_0.10.0-abi.txt`（**旧基线文件不留** ⇒ 同一版本名只对应一套 ABI）
 - **单元测试 / 契约测试的套件数与断言数**：**以实测为准**（⚠ **本文档不写死**——每次
   新增测试都会漂 ⇒ 写死即自造缺陷）⇒ 复算：跑 `<构建目录>/tests/xgui_unit_tests` 与
   `<构建目录>/tests/xgui_contract_tests`，读其自报的 `suites passed` / `assertions`。
