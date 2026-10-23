@@ -41,6 +41,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：节点模型与内核入口）
+ *      2026-10-23  rev2  节点增 `styleTable`（**借用视图**：本控件编译后的样式
+ *                      属性表）⇒ 兑现 `XgPaintCtx.style` 的公共面承诺（缺口 D-09）；
+ *                      寿命与控件同寿，`entries` 指向样式引擎的编译产物 ⇒
+ *                      **样式变更或控件解绑后即失效**，宿主不得跨帧持有。
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_WIDGETCORE_H
 #define XGUI_WIDGET_INTERNAL_WIDGETCORE_H
@@ -79,6 +83,7 @@ typedef struct XgWNode {
     XgWNode*       prevSibling;   ///< 前兄
     XgWNode*       nextSibling;   ///< 后兄
     XgRectF        bounds;        ///< 分配矩形（父坐标系）
+    XgStyleTable   styleTable;    ///< 本控件编译后的样式属性表（**借用视图**；绘制期填充）
     XgWidgetPaintFn paintFn;      ///< 绘制回调（可空 ⇒ 用钩子表或无内容）
     void*          paintUser;     ///< 绘制回调用户数据
     XgWidgetHooks  hooks;         ///< 钩子表（E4 子类化扩展点）

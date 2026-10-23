@@ -37,6 +37,9 @@
  *                      "`background` 与 `background-color` 是同一个属性"——简写写出
  *                      的背景色必须命中绘制器读的 `BACKGROUND_COLOR` 槽、两个 id 槽
  *                      逐分量同值、批量查询口 `AskProps` 同样"在场"。
+ *      2026-10-23  rev4  **D-25 回归**：批量查询口 `AskProps` 的**早返回**路径
+ *                      （生效链无表 / 控件未登记）也必须**写满出参**（成功返回 ⇒
+ *                      出参是有效读数 ⇒ 不写就是未初始化内存）。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -958,6 +961,51 @@ XG_TEST(Style, AskPropsSeesBackgroundColorWrittenAsShorthand) {
     CHECK_NEAR(values[0].color.g, 0.0, 1e-4);
     CHECK_NEAR(values[0].color.b, 0.0, 1e-4);
     CHECK_NEAR(values[0].color.a, 1.0, 1e-4);
+    XgI_StyleReset();
+}
+
+XG_TEST(Style, AskPropsFillsOutParamsOnEarlyReturn) {
+    /* **D-25 回归**：批量查询口的**早返回**路径（生效链无表 / 控件未登记）**也必须
+     *   写满出参**——那是**成功**返回（回落 kind 默认值），不是失败 ⇒ 调用方会把
+     *   `present[]`/`values[]` 当作**有效读数**用。若实现早返回时**不写** ⇒ 调用方
+     *   读到未初始化内存（"值是垃圾、presence 却是 true"）⇒ 绘制期算出随机颜色。
+     *   ⚠ 这里把 `present[]` 预置成 true、`values[]` 预置成垃圾（0xAB）⇒ 实现
+     *   只要**不写**就一定露馅（不是"恰好为零"那种蒙对的绿）。 */
+    resetEngine();
+    XgArena* arena = testArena();
+    const XgStylePropId props[2] = { XG_STYLE_PROP_BACKGROUND_COLOR, XG_STYLE_PROP_COLOR };
+
+    XgStyleValue values[2];
+    bool present[2] = { true, true };
+    uint64_t generation = 0u;
+
+    /* ① 生效链上**一张表都没装载** ⇒ 早返回。 */
+    memset(values, 0xAB, sizeof(values));
+    present[0] = true;
+    present[1] = true;
+    const XgHandle unregistered = XgHandle_Make(nextFakeSlot(), 1u, kFakePartition);
+    CHECK_EQ(XgI_StyleAskProps(unregistered, props, 2, values, present, &generation), XG_OK);
+    CHECK(!present[0]);
+    CHECK(!present[1]);
+    CHECK_EQ(values[0].type, XG_STYLE_VALUE_NONE);
+    CHECK_EQ(values[1].type, XG_STYLE_VALUE_NONE);
+    CHECK_NEAR(values[0].color.r, 0.0, 1e-6);
+    CHECK_NEAR(values[1].color.r, 0.0, 1e-6);
+
+    /* ② 生效链**有**表，但控件**未登记** ⇒ 另一条早返回 ⇒ 同样写满出参。 */
+    const char* text = "Panel { background-color: #ff0000; }";
+    XgStyleSheet sheet = XG_HANDLE_NULL;
+    CHECK_EQ(XgStyleSheet_LoadApp(arena, text, static_cast<int32_t>(strlen(text)), &sheet), XG_OK);
+    memset(values, 0xAB, sizeof(values));
+    present[0] = true;
+    present[1] = true;
+    const XgHandle stillUnregistered = XgHandle_Make(nextFakeSlot(), 1u, kFakePartition);
+    CHECK_EQ(XgI_StyleAskProps(stillUnregistered, props, 2, values, present, &generation), XG_OK);
+    CHECK(!present[0]);
+    CHECK(!present[1]);
+    CHECK_EQ(values[0].type, XG_STYLE_VALUE_NONE);
+    CHECK_EQ(values[1].type, XG_STYLE_VALUE_NONE);
+
     XgI_StyleReset();
 }
 

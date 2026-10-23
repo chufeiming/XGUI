@@ -39,6 +39,8 @@
  *                      批量属性查询 + 编译产物代次）⇒ 控件层可缓存样式解析
  *                      结果而不必每帧重编译；`StyleBinding::tableGeneration`
  *                      给出"产物有没有变过"的权威判据。
+ *      2026-10-23  rev3  追加 `XgI_StyleAskTable()`（编译产物表的**借用视图**）
+ *                      ⇒ 兑现 `XgPaintCtx.style` 的公共面承诺（缺口 D-09）。
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_STYLEENGINE_H
 #define XGUI_WIDGET_INTERNAL_STYLEENGINE_H
@@ -468,6 +470,30 @@ XgStatus XgI_StyleAskGeneration(XgHandle widget, uint64_t* generation);
  */
 XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t count,
                             XgStyleValue* values, bool* present, uint64_t* generation);
+
+/**
+ * @brief 取控件**编译后的样式属性表**（借用视图；一次加锁）。[INTERNAL]
+ * @param[in]  widget 控件句柄。
+ * @param[out] out   属性表视图（失败时**不写**）。
+ * @return XG_OK 成功；XG_BAD_PARAM 参数非法。
+ * @note **这是"绘制期拿样式表"的唯一入口**（缺口 D-09）：`XgPaintCtx.style` 承诺
+ *       "本控件编译后的样式属性表（借用视图）"，而实现曾恒传 NULL ⇒ 宿主在绘制
+ *       回调里根本查不到本控件的样式。
+ * @note **借用视图的寿命**（宿主必须知道，否则会读到悬空数据）：
+ *       ① `out->entries` 指向样式引擎**自有存储**里的编译产物（`StyleBinding::
+ *          compiled.entries`）⇒ 控件解绑或控件销毁后即失效；
+ *       ② **样式变更会就地替换产物内容**（`recompileBinding` / `XgI_StyleBindWidget`
+ *          是唯二替换点）⇒ 下一次样式变更即失效；
+ *       ③ ⇒ 宿主**只能在本次绘制回调内**使用它，**不得跨帧持有**。
+ * @note **"没有样式表"的口径**：控件未在样式引擎登记，或生效链上**一张**样式表
+ *       都没装载 ⇒ `out->count = 0` 且 `out->entries = nullptr`（调用方据此判定
+ *       "无表"）；已装载但没有规则命中 ⇒ `count = 0` 而 `entries != nullptr`
+ *       （有表、但表是空的）。
+ * @note 与 `XgStyleSheet_Compile` 同口径：**逐字段写**，不做整结构体赋值
+ *       （公共结构体日后追加字段时整赋值会按库侧 sizeof 写满调用方缓冲区）。
+ * @see XgI_StyleAskProps()
+ */
+XgStatus XgI_StyleAskTable(XgHandle widget, XgStyleTable* out);
 
 /**
  * @brief 清除控件的样式失效标记（宿主消费后调用）。

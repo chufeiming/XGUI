@@ -55,6 +55,14 @@
  *                      详见 09 篇 §3.1.1
  *      2026-10-22  rev6  **批次 2 公共面冻结 B2-3**：新增 `XgWidget_PaintTreeEx`
  *                      （带缩放入口 ⇒ 兑现 D-08）；`XgWidget_PaintTree` 委托之
+ *      2026-10-23  rev7  **批次 4 公共面冻结 B2-6**：新增
+ *                      `XgWidget_SyncLayoutGeometry`（布局几何 → 控件分配矩形
+ *                      的**真实实现** ⇒ 兑现 D-13/D-16；同时兑现 D-09
+ *                      （`XgPaintCtx.style` 不再恒传 NULL ⇒ 绘制期拿得到本控件
+ *                      编译后的样式属性表（借用视图））。
+ *      2026-10-23  rev8  **坐标换算补一层**：容器被该布局管辖时，容器自身的分配
+ *                      矩形要减去**父控件在布局空间里的原点**（差一层 ⇒ 不再双重
+ *                      计入父子偏移）
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -73,6 +81,7 @@
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
+#include "XGUI/Layout/LayoutMgr.h"
 #include "XGUI/Layout/Scroll.h"
 #include "XGUI/Render/Damage.h"
 #include "XGUI/Render/PaintSink.h"
@@ -307,6 +316,20 @@ thread_local std::vector<PaintFrame> gPaintStack;
 /// 焦点环专用的两个缓冲（**不与 gWalkStack 混用**——避免嵌套调用互相踩）
 thread_local std::vector<XgWNode*>  gFocusStack;
 thread_local std::vector<XgWidget>  gFocusOrder;
+
+/// 几何回写帧（待回写的节点 + 父节点在**布局空间**里的原点 + 深度）。
+///
+/// ⚠ **布局空间**（"布局空间"是本文件对 L6 输出坐标系的称呼）：
+///   L6 把子项矩形表达在**容器自身矩形所在的空间**（实测：容器矩形在
+///   (30,40) 时，子项矩形回读为 (30,40)+偏移）⇒ 即"容器的**父**空间"；
+///   而控件层的 `bounds` 是**父坐标系**（父的子坐标系）⇒ 两者的原点差一个
+///   **容器的原点**。回写时必须减掉它，否则父子偏移会被**重复计入**。
+struct SyncFrame {
+    XgWidget widget;        ///< 待回写的节点
+    float    parentOffsetX; ///< 父节点在布局空间里的 X 原点
+    float    parentOffsetY; ///< 父节点在布局空间里的 Y 原点
+    int32_t  depth;         ///< 深度（1 = 容器的直接子项）
+};
 
 /// 绘制遍历深度（**线程局部**；> 0 ⇒ 本线程正在遍历控件树 ⇒ 禁止重入）。
 ///
@@ -1101,6 +1124,18 @@ XgStatus XgWidgetCore_PaintTree(XgWidget root, XgPaintCtx* ctx) {
         if (fn != nullptr) {
             XgPaintCtx local = *ctx;
             local.clip = &clip;
+            /* **样式表**（缺口 D-09）：`XgPaintCtx.style` 承诺"本控件编译后的样式
+             *   属性表（借用视图）"，而实现曾**恒传 NULL** ⇒ 宿主在绘制回调里根本
+             *   查不到本控件的样式（"样式 → 绘制"链断在最后一环）。
+             *   ⚠ **借用视图**：表结构存在节点里（与控件同寿），`entries` 指向
+             *   样式引擎的编译产物 ⇒ **样式变更或控件解绑后即失效** ⇒ 宿主只能
+             *   在本次绘制回调内使用，不得跨帧持有（见 StyleEngine.h 的 @note）。
+             *   无样式表（控件未登记 / 生效链无表）⇒ 传 NULL（"没有表"）。 */
+            XgStyleTable table;
+            memset(&table, 0, sizeof(table));
+            (void)xgui_style::XgI_StyleAskTable(current->handle, &table);
+            current->styleTable = table;
+            local.style = (table.entries != nullptr) ? &current->styleTable : nullptr;
             /* **录制期平移**（树的空间合成接入绘制）：控件在自己的局部原点
              * 作画 ⇒ 非零原点的控件，其命令必须按"父累计偏移 + 自身 bounds
              * 原点"平移到树空间，否则一律画在画布原点。平移量 = 树空间偏移
@@ -1754,6 +1789,186 @@ XgStatus XgWidget_PumpDeferredDeletes(void) {
 
 XgStatus XgWidget_Shutdown(void) {
     return XgWidgetCore_Shutdown();
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 布局几何 → 控件分配矩形（B2-6；缺口 D-13 / D-16）
+ *
+ * ⚠ **这是"样式 → 绘制"链上唯一缺的一段**：`XgWidgetCore_Arrange`（控件 bounds
+ *   的**唯一**写入者）在生产路径上零调用 ⇒ 布局层算出的几何**永远进不了**控件
+ *   bounds ⇒ 控件 bounds 恒 0×0 ⇒ 各 kind 的默认绘制器在"bounds 为零"处**直接
+ *   返回** ⇒ 一条命令都不产出。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/// 列出一个节点的**直接子项**句柄（两段式：先问数量，再取句柄）。
+///
+/// @param[in]  parent 父节点句柄。
+/// @param[out] out    子项句柄序列（追加）。
+/// @return XG_OK 成功；其余为公共面的错误码。
+static XgStatus collectDirectChildren(XgWidget parent, std::vector<XgHandle>* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    int32_t count = 0;
+    XgStatus st = XgWidget_AskChildren(parent, nullptr, 0, &count);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (count <= 0) {
+        return XG_OK;
+    }
+    const size_t base = out->size();
+    out->resize(base + static_cast<size_t>(count));
+    st = XgWidget_AskChildren(parent, out->data() + base, count, &count);
+    if (st != XG_OK) {
+        out->resize(base);  /* 失败不留半写状态 */
+        return st;
+    }
+    out->resize(base + static_cast<size_t>(count));
+    return XG_OK;
+}
+
+XgStatus XgWidget_SyncLayoutGeometry(XgWidget container, XgLayout layout) {
+    /* ① 容器句柄校验（公共面的错误码口径：空/悬空/异线程）。 */
+    XgWNode* root = nullptr;
+    XgStatus st = coreResolve(container, false, &root);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (root->state == XG_WIDGET_STATE_DEFERRED_DELETE) {
+        return XG_IN_USE;
+    }
+    /* ② 布局句柄校验：`XgLayout_AskStats` 对空/悬空/异线程布局分别给出
+     *    XG_BAD_PARAM / XG_STALE_HANDLE / XG_WRONG_THREAD（与公共面口径一致）。
+     *    ⚠ 用**只读查询**校验句柄，而不是"先遍历子项再说"——那样容器没有子项
+     *    时就**永远校验不到**布局 ⇒ 非法布局会静默返回 XG_OK（假成功）。 */
+    XgLayoutStats stats;
+    st = XgLayout_AskStats(layout, &stats);
+    if (st != XG_OK) {
+        return st;
+    }
+
+    /* ③ 确定**空间基准**：布局空间里容器的原点。
+     *
+     *    两种**可判定**的关系（其余一律判红，见 ④）：
+     *    (a) 容器本身就是该布局的子项（被父级布局管辖）⇒ 布局知道它的矩形 ⇒
+     *        顺带把容器自身的 bounds 回写（父坐标系），基准 = 该矩形的原点；
+     *    (b) 该布局**绑定在容器自己身上** ⇒ 布局空间 = 容器的父空间 ⇒
+     *        基准 = 容器已有的 bounds 原点（宿主或父级同步写好的）。
+     */
+    XgRectF containerRect;
+    st = XgLayout_AskGeometry(layout, container, &containerRect);
+    float refX = 0.0f;
+    float refY = 0.0f;
+    if (st == XG_OK) {
+        /* (a) 容器被该布局管辖 ⇒ 它的矩形就在**布局空间**里。但控件层的 bounds
+         *   要的是**父坐标系** ⇒ 只有当"该布局绑定在容器的父上"时两者才同一
+         *   空间；否则空间不可比（见 ④）。 */
+        XgHandle parent = XG_HANDLE_NULL;
+        (void)XgWidget_AskParent(container, &parent);
+        XgLayout boundOfParent = XG_HANDLE_NULL;
+        if (!XgHandle_IsNull(parent)) {
+            (void)XgLayoutMgr_AskLayout(parent, &boundOfParent);
+        }
+        if (boundOfParent != layout) {
+            return XG_BAD_PARAM;  /* 空间关系不可比 ⇒ 拒绝（不写半截几何） */
+        }
+        /* ⚠ **换算：布局空间 → 控件层的父坐标系**（差**一个父原点**）。
+         *   · 布局把子项矩形表达在"**容器自身矩形所在的空间**"（Layout.h：
+         *     "矩形使用父容器的坐标系"）⇒ 这里得到的是 `containerRect`，它在
+         *     **该布局绑定的父节点**的**父空间**里；
+         *   · 控件层的 bounds 是"**父节点的局部空间**"（`XgWidget_AskBounds`：
+         *     "父坐标系"）⇒ 容器的 bounds 必须落在**它的父**的局部空间里。
+         *   ⇒ `bounds.origin = containerRect.origin − 父.bounds.origin`。
+         *   ⚠ 直接照抄布局矩形会**双重计入**父子偏移（父偏移为 0 的既有用例
+         *     遮蔽了这一点 ⇒ 看着对、其实是错的）。
+         *   父的 bounds 是"父在布局空间里的原点"的**唯一公共来源**（布局侧
+         *   只有 `XgLayout_AskGeometry` 一个回读口，而它对**容器自身**恒返回
+         *   `XG_NOT_FOUND` ⇒ 拿不到布局眼中的容器矩形）。 */
+        XgRectF parentBounds;
+        memset(&parentBounds, 0, sizeof(parentBounds));
+        if (!XgHandle_IsNull(parent)) {
+            (void)XgWidget_AskBounds(parent, &parentBounds);
+        }
+        XgRectF containerLocal;
+        containerLocal.origin.x = containerRect.origin.x - parentBounds.origin.x;
+        containerLocal.origin.y = containerRect.origin.y - parentBounds.origin.y;
+        containerLocal.size.width = containerRect.size.width;
+        containerLocal.size.height = containerRect.size.height;
+        st = XgWidgetCore_Arrange(container, &containerLocal);
+        if (st != XG_OK) {
+            return st;
+        }
+        /* 基准（子树换算的锚）= 容器在**布局空间**里的原点（不是控件层的局部
+         *   原点）⇒ 后代仍按"布局矩形 − 父在布局空间里的原点"换算。 */
+        refX = containerRect.origin.x;
+        refY = containerRect.origin.y;
+    } else if (st == XG_NOT_FOUND) {
+        /* (b) 容器不是该布局的子项 ⇒ 只有"布局绑定在容器自己身上"时，布局
+         *    空间才等于容器的父空间 ⇒ 否则无从比较 ⇒ 拒绝。 */
+        XgLayout bound = XG_HANDLE_NULL;
+        (void)XgLayoutMgr_AskLayout(container, &bound);
+        if (bound != layout) {
+            return XG_BAD_PARAM;
+        }
+        refX = root->bounds.origin.x;
+        refY = root->bounds.origin.y;
+    } else {
+        return st;  /* XG_STALE_HANDLE / XG_WRONG_THREAD 等 ⇒ 如实上报 */
+    }
+
+    /* ④ 回写子树：只写**该布局管辖**的后代；管辖关系用 `XgLayout_AskGeometry`
+     *    判定（返回 XG_NOT_FOUND = 不归它管 ⇒ **跳过**，不是错误）。 */
+    std::vector<SyncFrame> stack;
+    std::vector<XgHandle> kids;
+    st = collectDirectChildren(container, &kids);
+    if (st != XG_OK) {
+        return st;
+    }
+    for (XgHandle kid : kids) {
+        stack.push_back(SyncFrame{kid, refX, refY, 1});
+    }
+    while (!stack.empty()) {
+        const SyncFrame frame = stack.back();
+        stack.pop_back();
+        XgRectF geo;
+        st = XgLayout_AskGeometry(layout, frame.widget, &geo);
+        if (st == XG_NOT_FOUND) {
+            /* 不归该布局管辖 ⇒ 跳过；**并且不再往下走**：本节点在布局空间里的
+             * 原点未知 ⇒ 它的后代无法换算 ⇒ 猜着写只会写出错位几何。 */
+            continue;
+        }
+        if (st != XG_OK) {
+            return st;
+        }
+        /* 布局空间 → 该节点的**父坐标系**：减去父节点在布局空间里的原点。 */
+        XgRectF local;
+        local.origin.x = geo.origin.x - frame.parentOffsetX;
+        local.origin.y = geo.origin.y - frame.parentOffsetY;
+        local.size.width = geo.size.width;
+        local.size.height = geo.size.height;
+        st = XgWidgetCore_Arrange(frame.widget, &local);
+        if (st == XG_IN_USE) {
+            continue;  /* 已摘除待释放 ⇒ 与绘制遍历同一口径：不可见，跳过 */
+        }
+        if (st != XG_OK) {
+            return st;
+        }
+        if (frame.depth >= XG_WIDGET_TREE_DEPTH_MAX) {
+            /* ⚠ **不静默截断**：截断会让调用方以为整棵子树都回写过了。 */
+            return XG_LAYOUT_DEPTH_LIMIT;
+        }
+        kids.clear();
+        st = collectDirectChildren(frame.widget, &kids);
+        if (st != XG_OK) {
+            return st;
+        }
+        for (XgHandle kid : kids) {
+            /* 本节点在布局空间里的原点 = 它的布局矩形原点。 */
+            stack.push_back(SyncFrame{kid, geo.origin.x, geo.origin.y, frame.depth + 1});
+        }
+    }
+    return XG_OK;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

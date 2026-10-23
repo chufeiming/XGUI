@@ -122,7 +122,7 @@ struct PaintProbe {
     int32_t  orderCount = 0;    ///< 记录的访问节点数
     int32_t  order[8] = {0};    ///< 访问顺序（句柄槽号；文档序 = 父先于子）
     XgHandle lastHandle = XG_HANDLE_NULL;
-    bool     stylePresent = false;  ///< 绘制上下文是否带样式表（当前恒为 false）
+    bool     stylePresent = false;  ///< 绘制上下文是否带样式表（有编译产物时为 true）
     float    clipWidth = 0.0f;      ///< 本次裁剪矩形宽
     float    clipHeight = 0.0f;     ///< 本次裁剪矩形高
     float    scale = 0.0f;          ///< 绘制上下文的缩放因子

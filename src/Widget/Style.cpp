@@ -2234,6 +2234,49 @@ XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t 
     return XG_OK;
 }
 
+XgStatus XgI_StyleAskTable(XgHandle widget, XgStyleTable* out) {
+    if (out == nullptr || XgHandle_IsNull(widget)) {
+        return XG_BAD_PARAM;
+    }
+    /* ⚠ **逐字段写，不做整结构体赋值**（`*out = XgStyleTable{}`）：公共结构体
+     *   日后在**末尾追加字段**时，整结构体赋值会按**库侧** sizeof 写满调用方的
+     *   缓冲区 ⇒ 按旧头编译的调用方被越界写。与 `XgStyleSheet_Compile` 同口径。 */
+    out->structSize = 0;
+    out->count = 0;
+    out->entries = nullptr;
+    StyleEngine& eng = engine();
+    std::lock_guard<std::mutex> lock(eng.mutex);
+    /* ① 生效链上**一张**样式表都没装载 ⇒ 没有样式表可言（与 `XgI_StyleAskProps`
+     *    的口径一致：调用方回落 kind 默认值）。 */
+    bool installed = false;
+    for (int32_t level = 0; level < kLevelCount; ++level) {
+        if (eng.installed[level] != XG_HANDLE_NULL) {
+            installed = true;
+            break;
+        }
+    }
+    if (!installed) {
+        return XG_OK;
+    }
+    /* ② 控件未在样式引擎登记 ⇒ 无编译产物 ⇒ 同样"无表"。 */
+    const int32_t index = findBinding(eng, widget);
+    if (index < 0) {
+        return XG_OK;
+    }
+    /* ③ 读产物前先校交互状态版本（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译
+     *    ⇒ 本次返回的就是**新鲜**的产物。 */
+    (void)refreshStateLocked(eng, index);
+    const StyleBinding& binding = bindingAt(eng, index);
+    out->structSize = static_cast<int32_t>(sizeof(XgStyleTable));
+    out->count = binding.compiled.count;
+    /* ⚠ **借用视图**：`entries` 指向绑定里的编译产物数组（`deque` 元素 ⇒ 地址
+     *   稳定）⇒ 样式变更时**内容就地替换**、控件解绑后**槽位回收** ⇒ 宿主
+     *   只能在本次绘制回调内使用，不得跨帧持有（见 StyleEngine.h 的 @note）。 */
+    out->entries = binding.compiled.entries;
+    eng.stats.lookupCount++;
+    return XG_OK;
+}
+
 XgStatus XgI_StyleAskDirty(XgHandle widget, uint32_t* flags) {
     if (XgHandle_IsNull(widget) || flags == nullptr) {
         return XG_BAD_PARAM;
