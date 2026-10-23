@@ -15,10 +15,23 @@
 #    · 出参写零值（避免调用方读到未初始化内存——这是"失败也必须干净"的纪律）
 #
 #  用法：
-#      python3 tools/gen_stubs.py            # 生成/更新 src/Stubs/
+#      python3 tools/gen_stubs.py            # 生成/更新 src/Stubs/（并删除过期桩文件）
 #      python3 tools/gen_stubs.py --check    # 只校验是否与公共头同步（CI 用）
+#      python3 tools/gen_stubs.py --selftest # 自检（临时目录里跑，绝不写仓库）
+#      python3 tools/gen_stubs.py --stubs-dir DIR   # 指定桩目录（默认 src/Stubs/）
 #
 #  ⚠ **重新生成会覆盖 src/Stubs/**：真实实现落地后重新跑一次即可自动摘掉对应桩。
+#
+#  ⚠ **过期桩文件会被删除**（补齐"只写不删"的缺口）：
+#     某层剩余桩数归零后，`src/Stubs/<layer>_stubs.cpp` 就是**过期文件**
+#     （其中每个函数都已有真实实现）⇒ 正常运行模式**删除**它；
+#     `--check` 模式**判红并点名**（"过期 ≠ 同步"，过期文件必须删）。
+#     为何必须删：静态归档的**链接顺序**决定谁提供符号 ⇒ 一旦有人把
+#     `xgui_stubs` 链进任何可执行文件，桩会**遮蔽真实实现**（链接期
+#     **不报重复符号**）⇒ 整个窗口层静默返回 XG_NOT_IMPLEMENTED（假死）——
+#     典型的"静默失效"。
+#     ⚠ 只有 `<layer>_stubs.cpp` 会被删；该层**仍有**剩余桩的文件走
+#       "重写/判红"路径（内容不同步），不是删除路径。
 # =============================================================================
 """XGUI 骨架期桩实现生成器。"""
 
@@ -36,6 +49,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INC = os.path.join(REPO, "include")
 SRC = os.path.join(REPO, "src")
 STUBS = os.path.join(SRC, "Stubs")
+
+#: 本工具生成的桩文件名形如 `<layer>_stubs.cpp`（**只有**这种命名会被删）。
+STUB_FILE_RE = re.compile(r"^([A-Za-z0-9_]+)_stubs\.cpp$")
 
 # ── 解析 ──────────────────────────────────────────────────────────────────
 EXTERN_C = re.compile(r'extern\s+"C"\s*\{')
@@ -124,7 +140,7 @@ def param_type_name(p: str) -> str:
     return parts[-1] if parts else ""
 
 
-def scan_typedefs() -> tuple[set[str], set[str], set[str]]:
+def scan_typedefs(inc: str | None = None) -> tuple[set[str], set[str], set[str]]:
     """扫描公共头，返回 (完整结构体名, 完整枚举名, 不透明类型名)。
 
     ⚠ **必须用花括号配平**，不能用正则的 `\\{.*?\\}`：形如
@@ -135,8 +151,9 @@ def scan_typedefs() -> tuple[set[str], set[str], set[str]]:
     structs: set[str] = set()
     enums: set[str] = set()
     opaque: set[str] = set()
+    inc = inc or INC
 
-    for root, _dirs, files in os.walk(INC):
+    for root, _dirs, files in os.walk(inc):
         for fn in files:
             if not fn.endswith((".h", ".hpp")):
                 continue
@@ -198,15 +215,16 @@ def return_default(ret: str) -> tuple[str, bool]:
     return "    return 0;", True
 
 
-def collect_decls() -> dict[str, list[tuple[str, str, str, str]]]:
+def collect_decls(inc: str | None = None) -> dict[str, list[tuple[str, str, str, str]]]:
     """头相对路径 → [(返回类型, 函数名, 参数表, 头相对路径)]"""
     out: dict[str, list[tuple[str, str, str, str]]] = {}
-    for root, _dirs, files in os.walk(INC):
+    inc = inc or INC
+    for root, _dirs, files in os.walk(inc):
         for fn in files:
             if not fn.endswith((".h", ".hpp")):
                 continue
             path = os.path.join(root, fn)
-            rel = os.path.relpath(path, INC).replace("\\", "/")
+            rel = os.path.relpath(path, inc).replace("\\", "/")
             if rel.startswith("XGUI/Cxx/"):
                 continue  # C++ 封装层是纯头内联，不产生符号
             with open(path, encoding="utf-8") as f:
@@ -220,10 +238,11 @@ def collect_decls() -> dict[str, list[tuple[str, str, str, str]]]:
     return out
 
 
-def existing_symbols() -> set[str]:
+def existing_symbols(src: str | None = None) -> set[str]:
     """src/（除 Stubs）里已实现的符号。"""
     out: set[str] = set()
-    for root, dirs, files in os.walk(SRC):
+    src = src or SRC
+    for root, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d != "Stubs"]
         for fn in files:
             if not fn.endswith((".cpp", ".c")):
@@ -237,6 +256,37 @@ def existing_symbols() -> set[str]:
 def layer_of(rel_header: str) -> str:
     parts = rel_header.split("/")
     return parts[1] if len(parts) >= 3 and parts[0] == "XGUI" else "Core"
+
+
+def layer_file_name(layer: str) -> str:
+    """层 → 桩文件名（`Platform` → `platform_stubs.cpp`）。"""
+    return f"{layer.lower()}_stubs.cpp"
+
+
+def disp(path: str) -> str:
+    """给人看的路径：仓库内用相对路径（仓库外用绝对路径）。"""
+    rel = os.path.relpath(path, REPO)
+    if rel.startswith(".."):
+        return path.replace("\\", "/")
+    return rel.replace("\\", "/")
+
+
+def defined_symbols_in(path: str) -> set[str]:
+    """桩文件里**定义**的函数名（行首锚定的函数定义）。
+
+    ⚠ **必须行首锚定**：不锚定会被 `if (XgFoo(x)) {` 这类**调用**骗过
+    （与 tools/ghostapi.py 的 IMPL_RE 同一判据）。
+    """
+    with open(path, encoding="utf-8") as f:
+        text = cdecl.strip_comments(f.read())
+    return set(re.findall(
+        r"^[A-Za-z_][A-Za-z0-9_ \t*]*?\b(Xg[A-Za-z0-9_]+)\s*\([^;{}]*\)\s*\{",
+        text, re.M | re.S))
+
+
+def is_stub_file_name(name: str) -> bool:
+    """文件名是否是本工具生成的桩文件（`<layer>_stubs.cpp`）。"""
+    return bool(STUB_FILE_RE.match(name))
 
 
 HEADER_TMPL = """/*==============================================================================
@@ -284,15 +334,29 @@ ENUM_TYPES: set[str] = set()
 OPAQUE_TYPES: set[str] = set()
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="XGUI 骨架期桩生成器")
-    ap.add_argument("--check", action="store_true", help="只校验同步性，不写文件")
-    args = ap.parse_args()
+def generate(*, check: bool = False, inc: str | None = None,
+             src: str | None = None, stubs: str | None = None) -> int:
+    """核心：按公共头重算桩集，并**删除过期桩文件**。
 
-    decls = collect_decls()
-    impl = existing_symbols()
+    三条路径：
+      · 某层**仍有**剩余桩 ⇒ 重写 `src/Stubs/<layer>_stubs.cpp`
+        （内容不同步 ⇒ `--check` 判红；正常运行 ⇒ 覆盖写）。
+      · 某层剩余桩**归零** ⇒ 该层的 `<layer>_stubs.cpp` 是**过期文件**
+        （其中每个函数都已有真实实现）⇒ 正常运行**删除**它；
+        `--check` **判红并点名**（"过期 ≠ 同步"）。
+      · 文件名不符合 `<layer>_stubs.cpp` ⇒ **一律不碰**。
+
+    ⚠ 目录参数化（inc/src/stubs）：自检必须在**临时目录**里跑（不许写仓库），
+      且要能在**没有仓库**的情况下验证"删除"这条路径。
+    """
+    inc = inc or INC
+    src = src or SRC
+    stubs = stubs or STUBS
     global STRUCT_TYPES, ENUM_TYPES, OPAQUE_TYPES
-    STRUCT_TYPES, ENUM_TYPES, OPAQUE_TYPES = scan_typedefs()
+
+    decls = collect_decls(inc)
+    impl = existing_symbols(src)
+    STRUCT_TYPES, ENUM_TYPES, OPAQUE_TYPES = scan_typedefs(inc)
 
     # 按层分组
     by_layer: dict[str, list[tuple[str, str, str, str]]] = {}
@@ -305,7 +369,9 @@ def main() -> int:
 
     # 生成
     written: list[str] = []
-    os.makedirs(STUBS, exist_ok=True)
+    failures: list[str] = []
+    removed: list[str] = []
+    os.makedirs(stubs, exist_ok=True)
     for layer, items in sorted(by_layer.items()):
         if not items:
             continue
@@ -373,26 +439,226 @@ def main() -> int:
                 body.append(stmt)
             body.append("}\n")
         body.append('#ifdef __cplusplus\n} /* extern "C" */\n#endif\n')
-        path = os.path.join(STUBS, f"{layer.lower()}_stubs.cpp")
+        path = os.path.join(stubs, layer_file_name(layer))
         content = "\n".join(body)
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 if f.read() == content:
                     written.append(path)
                     continue
-        if args.check:
-            print(f"[gen_stubs] FAIL: {os.path.relpath(path, REPO)} 与公共头不同步",
-                  file=sys.stderr)
-            return 1
+        if check:
+            failures.append(f"{disp(path)} 与公共头不同步")
+            continue
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         written.append(path)
 
+    # ── 删除路径：该层剩余桩归零 ⇒ `<layer>_stubs.cpp` 是**过期文件** ────────
+    #   过期文件 = 其中每个函数都已有真实实现 ⇒ 桩已成纯重复。
+    #   ⚠ 只有 `<layer>_stubs.cpp` 会被删；别的文件名一律不碰。
+    #   ⚠ 该层**仍有**剩余桩 ⇒ 走上面的"重写/判红"路径（内容不同步），
+    #     **不是**删除路径。
+    candidate_layers = set(by_layer) | set(LAYER_NAMES)
+    candidate_layers |= {layer_of(rel) for rel in decls}
+    for layer in sorted(candidate_layers):
+        if by_layer.get(layer):
+            continue                      # 该层仍有剩余桩 ⇒ 不是删除路径
+        path = os.path.join(stubs, layer_file_name(layer))
+        if not os.path.exists(path):
+            continue
+        if not is_stub_file_name(os.path.basename(path)):
+            continue                      # 命名不符 ⇒ 一律不碰
+        orphans = sorted(f for f in defined_symbols_in(path) if f not in impl)
+        if orphans:
+            # 文件里有"仍无真实实现"的函数 ⇒ 不是过期文件（内容不同步），保留
+            msg = (f"{disp(path)}：其中 {', '.join(orphans)} 仍无真实实现 "
+                   "⇒ 不是过期文件，保留")
+            if check:
+                failures.append(msg)
+            else:
+                print(f"[gen_stubs] WARN: {msg}", file=sys.stderr)
+            continue
+        if check:
+            failures.append(
+                f"过期桩文件：{disp(path)} —— 其中每个函数都已有真实实现（应删除）")
+            continue
+        os.remove(path)
+        removed.append(disp(path))
+
     total = sum(len(v) for v in by_layer.values())
+    for p in removed:
+        print(f"[gen_stubs] 删除过期桩文件：{p}（其中每个函数都已有真实实现）")
     print(f"[gen_stubs] {total} 个骨架期桩，分布在 {len(written)} 个文件")
     for p in written:
-        print(f"    {os.path.relpath(p, REPO)}")
+        print(f"    {disp(p)}")
+    if check and failures:
+        for msg in failures:
+            print(f"[gen_stubs] FAIL: {msg}", file=sys.stderr)
+        return 1
     return 0
+
+
+# ── 自检夹具（临时目录专用；绝不入仓库）──────────────────────────────────
+SELFTEST_HEADER = """/* 临时自检头（自检专用，不入仓库） */
+#ifndef XGUI_PLATFORM_WINDOW_H
+#define XGUI_PLATFORM_WINDOW_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef enum XgStatus { XG_OK = 0 } XgStatus;
+XgStatus XgWin_Alpha(int32_t a);
+XgStatus XgWin_Beta(int32_t b);
+#ifdef __cplusplus
+}
+#endif
+#endif /* XGUI_PLATFORM_WINDOW_H */
+"""
+
+SELFTEST_IMPL_BOTH = """/* 临时自检实现：两个函数都落地（自检专用） */
+XgStatus XgWin_Alpha(int32_t a) {
+    (void)a;
+    return (XgStatus)XG_OK;
+}
+
+XgStatus XgWin_Beta(int32_t b) {
+    (void)b;
+    return (XgStatus)XG_OK;
+}
+"""
+
+SELFTEST_IMPL_ONE = """/* 临时自检实现：只落地一个（自检专用） */
+XgStatus XgWin_Alpha(int32_t a) {
+    (void)a;
+    return (XgStatus)XG_OK;
+}
+"""
+
+
+def selftest() -> int:
+    """自检：在**临时目录**里构造场景并断言三条路径。
+
+    · 场景 1：某层桩数从 >0 变成 0 ⇒ 重跑 ⇒ 该 `<layer>_stubs.cpp` **被删除**；
+    · 场景 2：同一场景在 `--check` 模式 ⇒ **判红**且输出点名；
+    · 场景 3：某层**仍有**剩余桩 ⇒ 重跑 ⇒ 文件**被重写**（不是被删），
+      内容与生成结果一致。
+
+    ⚠ **不写仓库**：include/src/Stubs 全在 `tempfile.mkdtemp()` 下；
+      ⚠ **不需要仓库**：`generate()` 的目录全部参数化 ⇒ 没有仓库也能跑。
+    """
+    import io
+    import shutil
+    import tempfile
+    from contextlib import redirect_stderr, redirect_stdout
+
+    fails: list[str] = []
+
+    def report(name: str, ok: bool, detail: str = "") -> None:
+        print(f"[selftest] {'PASS' if ok else 'FAIL'}: {name}"
+              + (f" —— {detail}" if detail else ""))
+        if not ok:
+            fails.append(name)
+
+    def make_tree(root: str) -> tuple[str, str, str]:
+        inc = os.path.join(root, "include")
+        src = os.path.join(root, "src")
+        stubs = os.path.join(src, "Stubs")
+        os.makedirs(os.path.join(inc, "XGUI", "Platform"))
+        os.makedirs(os.path.join(src, "Platform"))
+        os.makedirs(stubs)
+        with open(os.path.join(inc, "XGUI", "Platform", "Window.h"),
+                  "w", encoding="utf-8", newline="\n") as f:
+            f.write(SELFTEST_HEADER)
+        return inc, src, stubs
+
+    def run(inc: str, src: str, stubs: str, check: bool = False):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = generate(check=check, inc=inc, src=src, stubs=stubs)
+        return rc, out.getvalue(), err.getvalue()
+
+    def put(path: str, text: str) -> None:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def read(path: str) -> str:
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    tmp = tempfile.mkdtemp(prefix="gen_stubs_selftest_")
+    try:
+        # ── 场景 1：桩数 >0 → 0 ⇒ 重跑 ⇒ 过期桩文件被删除 ──────────────────
+        inc, src, stubs = make_tree(os.path.join(tmp, "s1"))
+        stub_file = os.path.join(stubs, "platform_stubs.cpp")
+        rc, out, err = run(inc, src, stubs)
+        report("场景1-A 两个函数都无实现 ⇒ 生成 platform_stubs.cpp",
+               rc == 0 and os.path.exists(stub_file), f"rc={rc}")
+        put(os.path.join(src, "Platform", "Window.cpp"), SELFTEST_IMPL_BOTH)
+        rc, out, err = run(inc, src, stubs)
+        report("场景1-B 桩数归零后重跑 ⇒ 过期桩文件**被删除**",
+               rc == 0 and not os.path.exists(stub_file),
+               f"rc={rc} exists={os.path.exists(stub_file)}")
+        print("       生成器输出: " + out.strip().replace("\n", "\n       "))
+
+        # ── 场景 2：同一场景在 --check 模式 ⇒ 判红并点名 ──────────────────
+        inc, src, stubs = make_tree(os.path.join(tmp, "s2"))
+        stub_file = os.path.join(stubs, "platform_stubs.cpp")
+        run(inc, src, stubs)
+        put(os.path.join(src, "Platform", "Window.cpp"), SELFTEST_IMPL_BOTH)
+        rc, out, err = run(inc, src, stubs, check=True)
+        named = "platform_stubs.cpp" in err and "过期桩文件" in err
+        report("场景2 --check 模式**判红**且**点名**过期桩文件",
+               rc == 1 and named and os.path.exists(stub_file),
+               f"rc={rc} named={named} 未被删除={os.path.exists(stub_file)}")
+        print("       判红输出: " + err.strip().replace("\n", "\n       "))
+
+        # ── 场景 3：该层仍有剩余桩 ⇒ 文件被重写（不是被删）─────────────────
+        inc, src, stubs = make_tree(os.path.join(tmp, "s3"))
+        stub_file = os.path.join(stubs, "platform_stubs.cpp")
+        run(inc, src, stubs)
+        put(os.path.join(src, "Platform", "Window.cpp"), SELFTEST_IMPL_ONE)
+        rc, out, err = run(inc, src, stubs)
+        content = read(stub_file)
+        ok3 = (rc == 0 and os.path.exists(stub_file)
+               and "XgWin_Beta" in content and "XgWin_Alpha" not in content)
+        report("场景3 该层仍有剩余桩 ⇒ 文件**被重写**（不是被删）", ok3,
+               f"rc={rc} exists={os.path.exists(stub_file)} "
+               f"含Beta={'XgWin_Beta' in content} "
+               f"含Alpha={'XgWin_Alpha' in content}")
+        # 内容与生成结果一致：再跑一次内容不变（幂等 ⇒ 与生成结果一致）
+        rc2, _out2, _err2 = run(inc, src, stubs)
+        report("场景3-B 重写后的内容与生成结果一致（幂等）",
+               rc2 == 0 and read(stub_file) == content)
+        print("       重写后内容(尾部): "
+              + "\n       ".join(content.strip().split("\n")[-6:]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if fails:
+        print(f"[selftest] FAIL: {len(fails)} 个场景未通过：{', '.join(fails)}")
+        return 1
+    print("[selftest] OK: 3 个场景全过（删除 / 判红点名 / 重写）")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="XGUI 骨架期桩生成器")
+    ap.add_argument("--check", action="store_true", help="只校验同步性，不写文件")
+    ap.add_argument("--selftest", action="store_true",
+                    help="自检：在临时目录里跑 3 个场景（不碰仓库）")
+    ap.add_argument("--stubs-dir", default=None,
+                    help="桩目录（默认 src/Stubs/；临时目录/自检用途）")
+    args = ap.parse_args()
+
+    if args.selftest:
+        return selftest()
+
+    stubs = args.stubs_dir or STUBS
+    if not os.path.isabs(stubs):
+        stubs = os.path.abspath(stubs)
+    return generate(check=args.check, stubs=stubs)
 
 
 if __name__ == "__main__":
