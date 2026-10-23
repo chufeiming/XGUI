@@ -141,7 +141,13 @@ examples/       6 个示例应用      tools/gallery 等工具体验程序
 ```bash
 python3 tools/coverage.py            # 覆盖矩阵统计与自洽（默认判红）
 python3 tools/abi.py --check         # ABI 快照零漂移
-python3 tools/gates.py               # 24 项静态门禁编排
+python3 tools/gates.py               # 静态门禁编排（条数以它自报为准）
 python3 tools/selftest.py            # 门禁自检（含"自证会咬"负例）
 python3 tools/gen_stubs.py --check   # 骨架桩与真实实现的一致性
+python3 tools/buildcover.py          # 构建覆盖面（源文件从不被任何目标编译 ⇒ 判红）
+python3 tools/stalenum.py            # 文档数字陈旧度审计（只报告；--check 判红）
 ```
+
+> ⚠ **不要在文档里写死会漂的数字**（门禁项数 / ctest 条目数 / 断言数）：
+> 本仓的纪律是「**会过期的数字写进文档＝自造缺陷**」⇒ **一律改成"以实测为准"
+> ＋ 给出复算命令**。`tools/stalenum.py` 就是这条纪律的机器化守卫。
