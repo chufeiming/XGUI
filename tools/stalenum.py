@@ -56,6 +56,10 @@
 #      2026-10-23  rev1  初版（组员·门禁与度量组：文档数字陈旧度审计）
 #      2026-10-24  rev2  修死代码：abi_version 改在 int() 之前解析 ⇒ 版本号陈旧
 #                   不再"结构性不可见"（判据变严；未放宽任何既有判据）
+#      2026-10-24  rev3  修平台依赖缺陷（组员 W-P9 自曝 ⇒ 负责人修）：历史策略表
+#                   改用 POSIX 相对路径 ＋ `classify()` 在**比较点**归一化 ⇒
+#                   Windows 上「台账/冻结计划只进疑似」不再恒不命中
+#                   （判定语义一字未改；只把路径形态归一）
 # =============================================================================
 """XGUI 文档数字陈旧度审计：把"会过期的数字"变成可复算的对账清单。"""
 
@@ -78,9 +82,13 @@ DEFAULT_DIRS = (os.path.join("txt", "XGUI"),)
 
 #: **历史记录**策略文件：台账 = 决策链（改它等于篡改决策链）；冻结计划 = 阶段快照。
 #: ⇒ 这两篇里的计数**只报告不判红**。
+#: ⚠ **必须写成 POSIX 形态的相对路径**（**不可**用 `os.path.join` 构造）：
+#:   `audit()` 把 `rel` 归一成正斜杠 ⇒ 若本表用平台分隔符构造，则 Windows 上
+#:   得到 `txt\XGUI\…` ⇒ 与归一化后的 `rel` **永不相等** ⇒ 「台账/冻结计划只进
+#:   疑似」这条策略**恒不命中**（历史读数被当成当前口径判红）。
 HISTORICAL_FILES = (
-    os.path.join("txt", "XGUI", "23_审计迭代台账.md"),
-    os.path.join("txt", "XGUI", "18_接口先行与头文件冻结计划.md"),
+    "txt/XGUI/23_审计迭代台账.md",
+    "txt/XGUI/18_接口先行与头文件冻结计划.md",
 )
 
 #: **对外事实文件**：其计数默认按"当前口径"对待（无日期块 ⇒ 判红）。
@@ -323,19 +331,24 @@ def block_of(lines: list[str], index: int) -> list[str]:
 def classify(rel_path: str, line: str, block: list[str]) -> str:
     """把一条"不一致"分成**判红**与**疑似**。返回分类标签。"""
     norm = normalize(line)
+    # ⚠ **比较用的路径必须归一化成 POSIX 形态**：归一化只放在调用点是不够的
+    #   —— `classify()` 是**可被直接调用**的入口（负例套件就是这么用的）⇒
+    #   传入 Windows 形态的反斜杠路径时，「台账/冻结计划只进疑似」这条策略
+    #   会**静默失效**（历史读数被当成当前口径判红）⇒ 归一化放在**比较点**。
+    rel_norm = rel_path.replace("\\", "/")
     if any(m in norm for m in VOID_MARKERS):
         return "疑似陈旧（该行已声明作废）"
     if DATE_RE.search(norm):
         return "疑似陈旧（该读数是 %s 那天测的）" % DATE_RE.search(norm).group(0)
     if any(m in norm for m in BENCH_MARKERS):
         return "疑似陈旧（口径不同：性能基准套件，与测试套件不是同一个数）"
-    if rel_path in HISTORICAL_FILES:
+    if rel_norm in HISTORICAL_FILES:
         # ⚠ **台账/冻结计划的策略优先于"当前口径"标记**：台账里写"当前已到
         #   40 条目"指的是**那一轮**的当前，不是今天的当前 ⇒ 台账永远不判红。
         return "疑似陈旧（历史记录：台账/冻结计划，改它等于篡改决策链）"
     if any(m in norm for m in CURRENCY_MARKERS):
         return "当前口径不一致"
-    if rel_path in LIVE_FILES:
+    if rel_norm in LIVE_FILES:
         if any(DATE_RE.search(normalize(b)) for b in block):
             return "疑似陈旧（该条目块是历史轮次的读数）"
         return "当前口径不一致"
