@@ -9,7 +9,7 @@
  *  说明:
  *      **认领后吞掉指针事件**：识别器越过阈值即认领，此后同源指针事件**不再送达
  *      目标**（改为产出 GESTURE_* 事件）。用例断言"移动事件没有到达处理器"，而
- *      且识别器的公开状态确实变成了 UPDATE——不是"没报错"。
+ *      且识别器的公开状态确实变成了 BEGIN（后续移动才变 UPDATE）——不是"没报错"。
  *------------------------------------------------------------------------------
  *  依赖:   xgui/input/gesture（公共头）
  *  导出:   无（测试用例注册）
@@ -18,6 +18,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
+ *      2026-10-23  rev2  认领瞬间的公开状态由 UPDATE 更正为 BEGIN（手势语义闭合：
+ *                    BEGIN 不得被瞬时覆盖），并补断言"后续移动才出现 UPDATE"
  *============================================================================*/
 #include "InputFixtures.h"
 
@@ -126,6 +128,14 @@ XG_TEST(InputGesture, DragClaimsAndSwallowsPointerMove) {
     CHECK_EQ(XgEventQueue_Dispatch(target, &far), XG_OK);
     CHECK_EQ(rec.calls, 2);
     uint8_t state = 0u;
+    CHECK_EQ(XgGesture_AskState(id, &state), XG_OK);
+    /* 认领瞬间的公开状态是 BEGIN（后续移动才变 UPDATE） */
+    CHECK_EQ(state, XG_GESTURE_STATE_BEGIN);
+
+    /* 后续移动 ⇒ UPDATE */
+    XgEvent more = makePointerEvent(XG_EVENT_POINTER_MOVE, target, 60.0f, 0.0f);
+    CHECK_EQ(XgEventQueue_Dispatch(target, &more), XG_OK);
+    CHECK_EQ(rec.calls, 2);
     CHECK_EQ(XgGesture_AskState(id, &state), XG_OK);
     CHECK_EQ(state, XG_GESTURE_STATE_UPDATE);
 

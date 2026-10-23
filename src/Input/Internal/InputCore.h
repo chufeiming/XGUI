@@ -43,6 +43,8 @@
  *                    （flushSidecarPoolLocked）——队列节点/侧表是堆块，进程退出时
  *                    不清扫 ⇒ 消毒器报泄漏
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-23  rev4  手势条目补齐识别所需字段（实时触点数/增量基准/失败与放弃
+ *                    标记）——供手势语义闭合（缩放旋转刻度、触点数门禁、失败路径）
  *============================================================================*/
 #ifndef XGUI_INPUT_INTERNAL_INPUTCORE_H
 #define XGUI_INPUT_INTERNAL_INPUTCORE_H
@@ -178,16 +180,29 @@ struct TouchState {
 };
 
 /// 手势识别器登记项。
+///
+/// ⚠ 本结构只服务于手势识别器；字段语义见 `src/Input/Gesture.cpp` 的盒式头「说明」。
+///   载荷一律是**增量**语义（与 03 篇 §4.2 的合并策略自洽）：`lastX/lastY` 是
+///   上次产出手势事件时的位置（平移增量的基准），`prevDist/prevAngle` 是上一次的
+///   两点几何（缩放/旋转增量的基准）。
 struct GestureEntry {
     uint32_t                 id = 0u;              ///< 手势 id
     XgGestureRecognizerDesc  desc{};               ///< 识别器描述
     uint8_t                  state = XG_GESTURE_STATE_NONE;  ///< 公开状态
     bool                     pressed = false;      ///< 已按下（跟踪中）
     bool                     active = false;       ///< 已认领（吞掉指针事件）
+    bool                     failed = false;       ///< 已判失败（REQUIRES_FAIL 路径）
+    bool                     gaveUp = false;       ///< 已因触点数越界放弃本次手势
     float                    downX = 0.0f;         ///< 按下点 x
     float                    downY = 0.0f;         ///< 按下点 y
     uint64_t                 downStamp = 0u;       ///< 按下时刻（微秒）
     uint32_t                 pointers = 0u;        ///< 按下时的触点数
+    uint32_t                 curPointers = 0u;     ///< 实时触点数
+    float                    lastX = 0.0f;         ///< 上次产出手势事件时的位置 x
+    float                    lastY = 0.0f;         ///< 上次产出手势事件时的位置 y
+    float                    prevDist = 0.0f;      ///< 上一次的两点间距（缩放基准）
+    float                    prevAngle = 0.0f;     ///< 上一次的两点夹角（弧度；旋转基准）
+    bool                     hasGeometry = false;  ///< 是否已建立两点几何基准
 };
 
 /// IME 会话（每上下文一条；03 篇 §10）。
