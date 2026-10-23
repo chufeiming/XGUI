@@ -35,6 +35,8 @@
  *============================================================================*/
 #include "App/Internal/AppStore.h"
 
+#include "App/Internal/AppScope.h"
+
 #include <string.h>
 
 #include <mutex>
@@ -248,8 +250,17 @@ XgStatus XgI_AppStore_Create(XgAppObjKind kind, XgHandle* out) {
     slot.affinity = XgThread_Current();
     slot.locale.directionOverride = -1;
 
-    *out = XgHandle_Make(index, gen, XG_APP_PARTITION);
-    slot.handle = *out;
+    /* 作用域登记：作用域内创建的对象 ⇒ 作用域退出即失效（10 篇 §4.2 / F-17）。
+     * ⚠ 登记必须发生在**写出参之前** ⇒ 登记失败时销毁刚建的槽位并上抛错误，
+     *   既不留"没被登记的对象"，也不把半写状态留给调用方（失败不写出参）。 */
+    const XgHandle handle = XgHandle_Make(index, gen, XG_APP_PARTITION);
+    slot.handle = handle;
+    const XgStatus reg = XgI_AppScope_Register(handle);
+    if (reg != XG_OK) {
+        (void)XgI_AppStore_Destroy(handle);
+        return reg;
+    }
+    *out = handle;
     return XG_OK;
 }
 
