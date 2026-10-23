@@ -720,11 +720,20 @@ def mut_bench_noisy(root: str) -> str:
 
 
 #: G6 专项：门禁**必须不判红**（且要如实跳过）—— 判据不能"一有噪声就乱红"。
+#:
+#: ★ **rev6（W-P10）**：这两条负例**都是零判定场景**（每个套件都被跳过 ⇒
+#:   门禁**没有对任何套件作出判定**）。rev5 的门禁在零判定时**退出码仍是 0**
+#:   ⇒ ctest 记 "Passed" ⇒ 任何把 rc=0 当"通过"的消费者都会把它读成
+#:   "**性能达标**" ⇒ 假绿 ⇒ 与 AGENTS.md §3.5 第 9 条（两档归类）冲突。
+#:   ⇒ 门禁侧改成 **77（"判不了"）** ⇒ 本组这两条断言的**期望退出码同步
+#:     由 0 改为 77**（**只收紧**：0 不再被接受 ⇒ 把 77 改回 0 ⇒ 立刻报红）。
+#:   ⇒ 期望值是**逐条显式**的（不是"rc ∈ {0,77}"那种宽松集合）：
+#:     "作出了判定" ⇒ 0；"零判定" ⇒ 77。两条路径的期望**互不重叠**。
 QUIET_CASES = [
     ("G6-性能/单轮离群不判红", "benchgate.py", ("--check",), mut_bench_outlier_first,
-     "core_status_lookup"),
+     "core_status_lookup", 77),
     ("G6-性能/噪声大→跳过而非乱判红", "benchgate.py", ("--check",), mut_bench_noisy,
-     "不可信"),
+     "不可信", 77),
 ]
 
 # G6 的负例需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧不具备条件。
@@ -970,6 +979,50 @@ def reg_benchgate_ab_verdict(root: str) -> tuple[bool, str]:
     return ok, ("A/B 判据：真回退→%s（期望 REGRESSION）/ 单轮离群→%s（期望非红）"
                 "/ 大噪声→%s（期望非红）"
                 % (v_real.status, v_outlier.status, v_noisy.status))
+
+
+def reg_benchgate_zero_verdict_rc(root: str) -> tuple[bool, str]:
+    """G6「**零判定 ⇒ 77**」的退出码契约必须被钉死（**不得**回到 0 ＝假绿）。
+
+    ⚠ 这条是 **rev6（W-P10）** 的回归锁：rev5 的零判定路径只打印醒目告警，
+    **退出码仍是 0** ⇒ ctest 记 "Passed" ⇒ 任何把 rc=0 当"通过"的消费者
+    （门禁编排 / CI 摘要）都会把它读成"**性能达标**" ⇒ 与 AGENTS.md §3.5
+    第 9 条（门禁的每条失败路径必须归入「产品缺陷（红）」vs「环境未就绪
+    （77/SKIP）」两档之一）冲突 ⇒ **"判不了"必须报 77，不是 0**。
+
+    四条同时成立才算通过：
+      ① **契约常量** `ZERO_VERDICT_RC` == 77（不是 0）；
+      ② 零判定场景（每个套件轮内离散度 30% ⇒ 全部不可信 ⇒ 全部被跳过 ⇒
+         一个判定都没有）⇒ 门禁 **rc == 77**；
+      ③ 零判定**必须醒目**（输出含「零判定」）⇒ 告警不得丢；
+      ④ **不得**报 REGRESSION（"不可信"不是回退 ⇒ 不假红）。
+
+    ⚠ **"破坏点确实生效"的前置判据**：①里的常量是**从副本里 import 出来的**
+      （不是从源码文本里正则抠出来的）⇒ ①要么读到 0（常量被改回去 ⇒ 立刻
+      报红并打印"被测副本里的契约 = 0"），要么根本 import 不到（常量被删 ⇒
+      报红）⇒ **不会因为"跑的是旧产物"而假绿**；②是**真跑一遍门禁**拿到的
+      退出码 ⇒ 行为层与常量层**互相独立**地钉死。
+
+    ⚠ 跑的是**副本里**的 benchgate.py（脚本按 `__file__` 推导 REPO）⇒
+      既不会串到宿主仓库的模块缓存，也不会测到宿主那份。
+    """
+    case_dir = os.path.join(os.path.dirname(root), "reg_zero_verdict")
+    if os.path.isdir(case_dir):
+        shutil.rmtree(case_dir, ignore_errors=True)
+    shutil.copytree(root, case_dir)
+    install_fake_bench(case_dir, "noisy")
+    try:
+        bg = _load_benchgate(case_dir)
+    except Exception as exc:  # noqa: BLE001
+        return False, "加载副本里的 benchgate.py 失败：%s" % exc
+    const = getattr(bg, "ZERO_VERDICT_RC", None)
+    rc, out = run("benchgate.py", case_dir, "--check")
+    loud = "零判定" in out
+    not_red = "REGRESSION" not in out
+    ok = (const == 77) and (rc == 77) and loud and not_red
+    return ok, ("契约常量 ZERO_VERDICT_RC=%r（期望 77）/ 零判定场景 rc=%d（期望 77）"
+                "/ 醒目告警=%s / 未报 REGRESSION=%s"
+                % (const, rc, loud, not_red))
 
 
 # ── 回归断言（正向：锁死"已经修好的事实"） ────────────────────────────────
@@ -1829,6 +1882,7 @@ REGRESSIONS = [
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
     ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
+    ("回归/G6零判定⇒77(判不了≠通过)", reg_benchgate_zero_verdict_rc),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
     ("回归/G7三档门禁/探针跑不起来⇒skip不得判红", reg_san_gate_probe_failure_is_skip),
@@ -1965,19 +2019,26 @@ def main() -> int:
     # 判据不能"一有噪声就乱红"，也不能"一离群就当没看见"：
     #   · 单轮离群 ⇒ 跳过（rev1 在这里会判红）；
     #   · 噪声过大   ⇒ 跳过（不判红）。
+    # ⚠ **rev6（W-P10）**：这两条**都是零判定场景** ⇒ 期望退出码是 **77**
+    #   （"判不了"，不是"通过"）⇒ 期望值逐条显式给出，**不接受 0**。
     print("\n[selftest] G6 专项（门禁必须**不判红**，且如实跳过）：")
-    for name, script, script_args, mut, expect in QUIET_CASES:
+    for name, script, script_args, mut, expect, expect_rc in QUIET_CASES:
         case_dir = os.path.join(tmp, f"quiet_{name.replace('/', '_')}")
         shutil.copytree(dst, case_dir)
         desc = mut(case_dir)
         rc, out = run(script, case_dir, *script_args)
-        not_red = (rc == 0) and ("REGRESSION" not in out)
+        not_red = ("REGRESSION" not in out)
         skipped = "[skip]" in out
         hit = expect in out
-        ok = not_red and skipped and hit
-        results.append((name, ok, f"违规=[{desc}] rc={rc} 未判红={not_red} "
-                                 f"如实跳过={skipped} 命中「{expect}」={hit}"))
-        print(f"  [{'OK ' if ok else 'BAD'}] {name}: {desc} → rc={rc} "
+        # ⚠ 退出码**逐条钉死**（0 = 作出了判定并通过；77 = 判不了 ⇒ 零判定）。
+        #   这里不接受"rc 非 0 就算过"：rc=1（判红）/ rc=2（用法错）都必须报红。
+        rc_ok = (rc == expect_rc)
+        ok = not_red and skipped and hit and rc_ok
+        results.append((name, ok, f"违规=[{desc}] rc={rc}（期望 {expect_rc}）"
+                                 f"未判红={not_red} 如实跳过={skipped} "
+                                 f"命中「{expect}」={hit}"))
+        print(f"  [{'OK ' if ok else 'BAD'}] {name}: {desc} → rc={rc}"
+              f"（期望 {expect_rc}{'' if rc_ok else ' ✗'}） "
               f"{'未判红' if not_red else '误判红'} "
               f"{'如实跳过' if skipped else '未跳过'} "
               f"{'命中' if hit else '未命中'}关键词「{expect}」")

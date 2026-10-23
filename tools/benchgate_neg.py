@@ -382,17 +382,17 @@ def case_zero_judgment_is_loud(tmp: str) -> str:
     """**零判定必须醒目**：所有套件都因"不可信"被跳过 ⇒ 门禁必须打印
     「⚠⚠ **零判定**」告警 ⇒ 不得静默报绿。
 
-    ⚠ 退出码按既有契约保持 **0**（"零判定"不是回退；改成 77 需负责人同步
-      tools/selftest.py 的 QUIET_CASES，那里现在要求 rc==0）。
+    ⚠ 退出码按**现行契约**为 **77**（"零判定"＝**判不了**，不是"通过"；
+      改成 0 ⇒ ctest 记 Passed ⇒ 假绿）。
     """
     bench = write_fake_bench(os.path.join(tmp, "bench_noisy"), SUITES, 0, None,
                               spread_seq=[30.0])
     baseline = write_fake_baseline(os.path.join(tmp, "base_noisy.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
-    expect(rc == 0, "零判定 ⇒ 退出码保持 0（既有契约），实际 rc=%d\n%s" % (rc, out))
+    expect(rc == 77, "零判定 ⇒ 退出码必须是 77（判不了，不是通过），实际 rc=%d\n%s" % (rc, out))
     expect_in("零判定", out, "零判定（必须醒目）")
     expect_not_in("REGRESSION", out, "零判定（不可信不是回退）")
-    return "零判定 ⇒ 醒目告警 + rc=0（既有契约；不假红，也不静默假绿）"
+    return "零判定 ⇒ 醒目告警 + rc=77（判不了；不假红，也不静默假绿）"
 
 
 CASES = [
