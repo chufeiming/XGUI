@@ -23,30 +23,33 @@
 *.cmake text eol=lf
 CMakeLists.txt text eol=lf
 
-# 二进制黄金资产（渲染快照/字体快照/模型快照）走 LFS
-*.png  filter=lfs diff=lfs merge=lfs -text
-*.jpg  filter=lfs diff=lfs merge=lfs -text
-*.webp filter=lfs diff=lfs merge=lfs -text
-*.ttf  filter=lfs diff=lfs merge=lfs -text
-*.otf  filter=lfs diff=lfs merge=lfs -text
-*.bin  filter=lfs diff=lfs merge=lfs -text
-*.xgui filter=lfs diff=lfs merge=lfs -text
-
-# ── 黄金快照基线：LFS 例外（2026-10-23 负责人裁定）────────────────────────
+# ── 二进制资产：一律以**裸文件**入库（2026-10-23 负责人裁定：全仓退出 LFS）──
 #
-# 黄金基线**不走 LFS**，直接以普通二进制入库。理由：
-#   1. **门禁必须在任何能构建本仓的机器上可跑**。让门禁依赖"机器上恰好装了
-#      git-lfs"⇒ 基线被检出成 132 字节的 LFS 指针 ⇒ 比对器如实报
-#      SKIPPED(77) ⇒ 门禁**恒暗**⇒ 恒暗与"全绿"一样不携带任何信息。
-#   2. 本仓黄金基线**只有一个场景**（tests/Golden/drawbench.png，720×460，
-#      1.26 MB——引擎自研 PNG 编码器输出的是未压缩 deflate 块）⇒ 入库成本
-#      可接受；基线变更在评审中**可见**（git diff 报 Binary files differ，
-#      评审者用 PNG 工具逐像素核对）。
-#   3. 其余二进制资产（字体/模型/其它 png）**继续走 LFS**，不受影响。
+# 此前只对黄金基线做 LFS 例外，其余二进制（png/ttf/otf/bin/…）仍挂 `filter=lfs`。
+# 复核后**全仓退出 LFS**，理由三条（均已实测，非推测）：
 #
-# ⚠ **取消方式**：gitattributes 里**后匹配的行优先**⇒ 用 `-filter` 显式撤销
-#   上一行的 LFS 过滤器；**必须同时撤销 diff/merge**——否则 `git diff` 仍会
-#   调用 `git lfs diff` ⇒ 没装 git-lfs 的机器上 `git diff` 直接报错。
-#   `-text` 显式保持二进制（免得被上面的 `* text=auto eol=lf` 归一）。
-tests/Golden/*.png    -filter -diff -merge -text
-tests/Golden/**/*.png -filter -diff -merge -text
+#   1. **本仓是纯本地仓库、无远端** ⇒ Git LFS 没有对象存储可推 ⇒ 被 LFS 追踪的
+#      文件入库后就是一枚 **130 字节的指针**，而提交**看不出任何异常**
+#      ⇒ 字体/模型这类资产一旦入仓即**静默损坏**（内容没了，仓库看着完好）。
+#   2. **两侧行为不一致才是更隐蔽的坑**：`filter=lfs` 只有在 git-lfs 已安装
+#      （`git lfs install` 写入 filter 配置）时才生效 ⇒ WSL 侧未安装 ⇒ 该属性
+#      是**空操作**（文件按原样入库）；Windows 侧已装 ⇒ 同一份 `.gitattributes`
+#      会产出指针 ⇒ **同一个仓库在两侧行为不同**（实测 `git config
+#      --get-regexp filter.lfs` 在 WSL 侧为空）。
+#   3. **门禁必须在任何能构建本仓的机器上可跑**（本仓既有纪律）⇒ 依赖"机器上
+#      恰好装了 git-lfs"就是依赖环境 ⇒ 常暗门禁。
+#
+# ⇒ 二进制扩展名**只保留 `-text`**（免得被上面的 `* text=auto eol=lf` 做行尾
+#   归一而损坏内容），**不挂任何 filter / diff / merge**。
+#
+# ⚠ 附带实测后果（已修）：`filter=lfs diff=lfs merge=lfs` 存在时，`git worktree`
+#   会因 post-checkout 钩子找不到 git-lfs 而失败 ⇒ benchgate 的 A/B 口径
+#   （用 worktree 构造基线版本）在本机不可用 ⇒ 性能基线门禁退化为「只测得到
+#   单侧」⇒ 实测不可信 ⇒ 恒 SKIP。
+*.png  -text
+*.jpg  -text
+*.webp -text
+*.ttf  -text
+*.otf  -text
+*.bin  -text
+*.xgui -text
