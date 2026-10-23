@@ -543,6 +543,14 @@ if(Python3_FOUND)
         add_test(NAME xgui_gate_golden
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/golden.py" --check
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        # ⚠ **必须把构建目录告诉门禁**（2026-10-23 负责人修正）：golden.py 找
+        #   产出者（producer）时用的是 `XGUI_GOLDEN_BIN_DIR`，默认 `<repo>/build`
+        #   ⇒ 在**隔离构建树**（构建目录名不是 build/）里根本找不到产出者 ⇒
+        #   场景被判"产出者不存在" ⇒ **判不了**（如实 SKIP）⇒
+        #   **像素级回归网在隔离树里等于没跑**（"全绿"其实什么都没验）。
+        #   ⇒ 显式传 CMAKE_BINARY_DIR ⇒ 隔离树里也能真正比对像素。
+        set_tests_properties(xgui_gate_golden PROPERTIES
+            ENVIRONMENT "XGUI_GOLDEN_BIN_DIR=${CMAKE_BINARY_DIR}")
     endif()
     # 示例层像素黄金快照门禁：必须显式传 --check（三模式互斥）。
     # 产出器路径 = <构建树>/xsnapshot/xgui_examplesnap（由 tools/xsnapshot/CMakeLists.txt
