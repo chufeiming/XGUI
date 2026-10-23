@@ -20,17 +20,30 @@
  *      **注册表是编译期事实，不是运行时插件扫描**：本仓的平台后端是 19 篇插件
  *      机制的显式例外（04 篇 Q3：必须进程内加载），且后端 ABI 由 `XgBackendOps`
  *      固定。真正的插件式扫描留给后续批次；本批次先把**选择语义**立住。
+ *      ⚠ 但**"已实现"（编译期）≠ "可用"（运行期）**：条目的 `available` 表达的是
+ *      "本构建是否实现了该后端"；X11 能不能用还取决于**运行环境**（DISPLAY 是否
+ *      设置、libX11 能否 dlopen、X 服务端是否可达）⇒ 探测链在选它之前问一次
+ *      **运行期探测**（`XgI_X11Probe`），失败即出局并把**具体原因**（DISPLAY 的
+ *      值 / dlopen 错误串 / 缺失的符号名）写进诊断文本——这样宿主看到的是
+ *      "我试过 x11，但它不可用：DISPLAY 未设置"，而不是"没试过"（Qt 的静默失败
+ *      老路，04 篇 §4.3）。
  *------------------------------------------------------------------------------
- *  依赖:   platform/internal/surfaceimpl、core/status
+ *  依赖:   platform/internal/surfaceimpl、platform/internal/x11backend、core/status
  *  导出:   XgI_BackendSelect
  *  不变量: 注册表条目名唯一；不可用条目必带原因文本
  *  线程:   immutable（注册表为编译期常量；选择过程只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：后端发现与回退链）
+ *      2026-10-23  rev2  接入 "x11" 条目：Unix 探测链加 x11（自动选中需显式
+ *                      同意，理由见 `XgI_X11Probe`），并补**运行期可用性探测**
+ *                      （编译期"已实现" ≠ 运行期"可用"）——失败即出局且原因入诊断
  *============================================================================*/
 #include "Platform/Internal/Backend.h"
 #include "Platform/Internal/Text.h"
+#include "Platform/Internal/X11Backend.h"
+
+#include <string.h>
 
 namespace {
 
@@ -45,6 +58,9 @@ const XgBackendEntry kBackends[] = {
     { "xcb", false, "not built in this batch", nullptr },
     { "cocoa", false, "not built in this batch", nullptr },
     { "headless", false, "not built in this batch", nullptr },
+    /* ⚠ `available` 是**编译期事实**（本构建是否实现了该后端）；X11 的**运行期**
+     *   可用性由探测链另行探测（见 `runtimeProbe`）——两者都要，缺一不可。 */
+    { "x11", XgI_X11Compiled(), XgI_X11UnavailableNote(), XgI_X11Ops() },
     { "offscreen", true, nullptr, XgI_OffscreenOps() },
 };
 
@@ -57,7 +73,11 @@ const char* const* probeChain(int32_t* count) {
 #elif defined(__APPLE__)
     static const char* chain[] = { "cocoa" };
 #else
-    static const char* chain[] = { "wayland", "xcb" };
+    /* Unix：wayland → xcb → x11（x11 是本批次落地的真后端；wayland/xcb 仍未实现）
+       ⚠ **x11 的自动选中需显式同意**（`XGUI_X11_AUTO=1`）：X11 会话常与 Wayland
+       会话并存（WSLg 两者都有），"默认用哪个后端"是产品策略；且本后端**还没有
+       CPU 可见像素**，当前渲染管线用不了它 ⇒ 不该由探测链单方面改掉默认后端。 */
+    static const char* chain[] = { "wayland", "xcb", "x11" };
 #endif
     *count = static_cast<int32_t>(sizeof(chain) / sizeof(chain[0]));
     return chain;
@@ -117,6 +137,23 @@ void appendReject(char* reason, int32_t cap, int32_t* len, const char* name,
     XgI_AppendText(reason, cap, len, "; ");
 }
 
+/* ── 运行期可用性探测 ───────────────────────────────────────────────────────
+ * 注册表条目的 `available` 是**编译期事实**（本构建是否实现了该后端）；
+ * 但"能不能用"还取决于**运行环境**——X11 需要 DISPLAY、可 dlopen 的 libX11
+ * 与可达的 X 服务端 ⇒ 探测链在选它之前问一次运行期探测。
+ * ⚠ **探测失败即出局**（并把原因写进诊断文本），**不**是"先凑合用"——
+ * 这条纪律堵死了 Qt "QPA 到处返回 nullptr" 的老路（04 篇 §3.1）。
+ * ---------------------------------------------------------------------- */
+XgStatus runtimeProbe(const char* name, int32_t mode, char* reason, int32_t cap) {
+    if (name == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (strcmp(name, "x11") == 0) {
+        return XgI_X11Probe(mode, reason, cap);
+    }
+    return XG_OK;  /* 其余后端的可用性就是编译期事实 */
+}
+
 /* 试一个候选后端；命中则写入 *outEntry 并返回 true */
 bool tryCandidate(const char* name, uint64_t requiredCaps, const XgBackendEntry** outEntry,
                   char* reason, int32_t cap, int32_t* len) {
@@ -126,7 +163,17 @@ bool tryCandidate(const char* name, uint64_t requiredCaps, const XgBackendEntry*
         return false;
     }
     if (!entry->available) {
-        appendReject(reason, cap, len, name, "not available");
+        appendReject(reason, cap, len, name, entry->note != nullptr ? entry->note : "not available");
+        return false;
+    }
+    /* 运行期探测（自动探测链口径）：不可用即出局，原因入诊断文本 */
+    char probeReason[192];
+    probeReason[0] = '\0';
+    const XgStatus probeSt = runtimeProbe(name, XG_I_X11_PROBE_AUTO, probeReason,
+                                          static_cast<int32_t>(sizeof(probeReason)));
+    if (probeSt != XG_OK) {
+        appendReject(reason, cap, len, name,
+                     probeReason[0] != '\0' ? probeReason : "runtime probe failed");
         return false;
     }
     if (!capsMatch(XgI_EntryCaps(entry), requiredCaps)) {
@@ -167,7 +214,22 @@ XgStatus XgI_BackendSelect(const char* requestedName, uint64_t requiredCaps,
             XgI_AppendText(reason, reasonCap, &reasonLen, "backend '");
             XgI_AppendText(reason, reasonCap, &reasonLen, entry->name);
             XgI_AppendText(reason, reasonCap, &reasonLen, "' unavailable: ");
-            XgI_AppendText(reason, reasonCap, &reasonLen, entry->note);
+            XgI_AppendText(reason, reasonCap, &reasonLen,
+                           entry->note != nullptr ? entry->note : "not available");
+            return XG_PLATFORM_NO_BACKEND;
+        }
+        /* 运行期探测（显式指定口径）：**不**回退到别的后端，但必须给出原因 */
+        char probeReason[192];
+        probeReason[0] = '\0';
+        const XgStatus probeSt = runtimeProbe(entry->name, XG_I_X11_PROBE_EXPLICIT,
+                                              probeReason,
+                                              static_cast<int32_t>(sizeof(probeReason)));
+        if (probeSt != XG_OK) {
+            XgI_AppendText(reason, reasonCap, &reasonLen, "backend '");
+            XgI_AppendText(reason, reasonCap, &reasonLen, entry->name);
+            XgI_AppendText(reason, reasonCap, &reasonLen, "' unavailable: ");
+            XgI_AppendText(reason, reasonCap, &reasonLen,
+                           probeReason[0] != '\0' ? probeReason : "runtime probe failed");
             return XG_PLATFORM_NO_BACKEND;
         }
         if (!capsMatch(XgI_EntryCaps(entry), requiredCaps)) {
