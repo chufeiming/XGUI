@@ -211,6 +211,9 @@ run_selftest() {
         local san_extra=""
         case "${SANITIZER}" in
             address)
+                # ⚠ **同一份探针**：`tools/asan_gate.py` 的 **L0 判别力自检**用
+                #   **逐字相同**的探针正文（"故意堆越界"）⇒ 两处不得各写一套
+                #   而漂移（漂移 ⇒ 看门狗与门禁验的不是同一件事）。
                 cat > "${probe_src}" <<'PROBE'
 #include <cstdlib>
 int main() {

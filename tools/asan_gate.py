@@ -11,7 +11,7 @@
 #    · 旗被显式关掉（`-fno-sanitize=address`）⇒ 同上。
 #  ⇒ 这三类**静默失效**在"跑完了、退出码 0"的表象下**完全不可见**。
 #
-#  三层判据（逐层收紧；**跑不了就报 77 = SKIPPED，绝不静默通过**）：
+#  四层判据（逐层收紧；**跑不了就报 77 = SKIPPED，绝不静默通过**）：
 #
 #   **L1 源码层**（不需要 cmake）：根 `CMakeLists.txt` 的 `XGUI_SANITIZE` 分支
 #     里，每种消毒器都必须有 `add_compile_options(-fsanitize=…)` **与**
@@ -30,17 +30,34 @@
 #     自身（缓存里的 `XGUI_SANITIZE` / 编译命令 / 链接命令）；加 `--run-ctest`
 #     时再跑该树的 ctest 并扫描 ASan 报告。
 #
+#   **L0 判别力自检**（默认跑；`--no-self-check` 可跳过）：**一个永远判红的门禁
+#     和一个永远判绿的门禁，在"跑完了退出码 0"的表象下无法区分** ⇒ 本门禁
+#     自带一个**已知答案**的自检：用**与判据同一份旗串来源**编译并运行一个
+#     **故意堆越界**的探针 TU ⇒ 断言 ① 运行时确实打印了 ASan 报告（越界被
+#     抓住），且 ② 进程退出码**非 0**（⇒ 测试进程会变红）。
+#     ⚠ 判据与自检**共用同一份旗串来源**（`REQUIRED_TOKENS["address"]`）⇒ 谁削弱
+#       了判据，自检立刻抓住（"尺子口径坏了必须被抓住"）。
+#     ⚠ 自检还编译一个**对照组**（去掉消毒器旗）⇒ 断言对照组**抓不住**且退出码
+#       是 0 ⇒ 证明"判红"确实是**消毒器旗**带来的，不是别的偶然因素。
+#     ⚠ 探针 TU 与 `tools/watch_san.sh` 的 **address 档是同一份**（故意堆越界）
+#       ⇒ 两处不会各写一套而漂移。
+#     ⚠ 探针 TU 只落在 `tempfile` 临时目录里，**不进仓库**。
+#     ⚠ **口径与 `tools/ubsan_gate.py` / `tools/tsan_gate.py` 同构**（三档的 L0
+#       形态一致）："跑不了"（没有编译器 / 编译器不支持 / ASan 运行时起不来）
+#       ⇒ **77**，绝不 0、也绝不 1。
+#
 #  用法：
-#     python3 tools/asan_gate.py                     # L1 + L2（默认）
+#     python3 tools/asan_gate.py                     # L1 + L2 + L0 自检（默认）
 #     python3 tools/asan_gate.py --build-dir DIR     # 加 L3
 #     python3 tools/asan_gate.py --build-dir DIR --run-ctest
 #     python3 tools/asan_gate.py --no-probe          # 只跑 L1（诊断用 ⇒ 报 77）
+#     python3 tools/asan_gate.py --no-self-check     # 跳过 L0 自检（诊断用 ⇒ 报 77）
 #
 #  退出码：0 = 通过；1 = 判红；2 = 用法错误；77 = SKIPPED（ctest 的 SKIP 码）
 #
 #  ⚠ 本门禁**不替代** `tools/build_wsl.sh asan`（那才是跑全量 ASan 套件的
-#    流程门禁）：本门禁只保证"**消毒器确实开着**"，不含"**全量套件在消毒器
-#    下无报告**"这一半。两者缺一，G7 都是空的。
+#    流程门禁）：本门禁只保证"**消毒器确实开着、且真能把越界变成红灯**"，不含
+#    "**全量套件在消毒器下无报告**"这一半。两者缺一，G7 都是空的。
 # =============================================================================
 """XGUI G7 消毒器门禁：断言消毒器旗串真的落到了编译命令上。"""
 
@@ -80,6 +97,8 @@ DEFAULT_BUILD_DIR = os.environ.get(
 PROBE_TIMEOUT = 900
 #: L3 的 ctest 超时（跑全量套件，慢）。
 CTEST_TIMEOUT = 3600
+#: 自检探针的编译/运行超时。
+SELFCHECK_TIMEOUT = 300
 
 # ── CMake 文本解析（口径见 L1 的说明） ─────────────────────────────────────
 #: 打开一个块的关键字（行首）。`elseif(`/`else(` **不**算（它们不改变块深度）。
@@ -519,6 +538,187 @@ def probe_compile_commands(source_dir: str, sanitizer: str,
     return ("ok", "%d 条编译命令（口径：%s）" % (len(entries), how))
 
 
+# ── L0：判别力自检（阳性对照） ────────────────────────────────────────────
+#: 故意**堆越界**的探针 TU：与 `tools/watch_san.sh` 的 **address 档同一份**。
+#:   ⚠ 选它有两个理由：① 它是**确定性**的越界（每次都触发，不是概率性的）；
+#:     ② 它**不带消毒器时不会崩** —— glibc 的 `malloc(8)` 可用区是 24 字节 ⇒
+#:     `p[8]` 仍落在合法区内 ⇒ 对照组（去掉消毒器旗）**跑完并返回 0** ⇒
+#:     正好用来对照"带旗 / 不带旗"两种模式的退出码差异。
+#:   ⚠ 探针 TU 只落在 `tempfile` 临时目录里，**不进仓库**。
+PROBE_TU = """// XGUI ASan 判别力探针（故意堆越界）：malloc(8) 后写 p[8]。
+#include <cstdlib>
+int main() {
+    char* p = static_cast<char*>(std::malloc(8));
+    p[8] = 'x';   /* 越界 1 字节 ⇒ ASan 必报 */
+    std::free(p);
+    return 0;
+}
+"""
+
+#: ASan 报告的判别记号（L0 探针用；口径同 `tools/watch_san.sh` 的 address 档）。
+PROBE_REPORT_RE = re.compile(
+    r"ERROR: AddressSanitizer|AddressSanitizer:DEADLYSIGNAL"
+    r"|SUMMARY: AddressSanitizer")
+#: ASan **运行时自己起不来**的形态 ⇒ 这是**环境未就绪**（77），不是"尺子坏了"（红）。
+#:   ⚠ 判别口径与 `tools/tsan_gate.py` 的 `RUNTIME_FATAL_RE` 同构：先把"运行时
+#:     起不来（环境）"与"尺子坏了（红）"分开，否则受限环境会挂一条与交付无关
+#:     的红（"红的含义被稀释"）。
+PROBE_RUNTIME_FATAL_RE = re.compile(
+    r"ASan runtime does not come first|Shadow memory range interleaves"
+    r"|failed to mmap|CHECK failed|AddressSanitizer failed to allocate")
+
+
+def probe_flags() -> list[str]:
+    """自检探针用的编译旗 —— **与判据同一份来源**。
+
+    ⚠ 刻意**不**另写一份旗串：判据与自检共用 `REQUIRED_TOKENS["address"]`
+      ⇒ 谁削弱了判据，自检立刻抓住（否则"尺子坏了"就没人喊疼）。
+    """
+    return list(required_tokens(DEFAULT_SANITIZER)) + ["-fno-omit-frame-pointer"]
+
+
+def probe_flags_control() -> list[str]:
+    """对照组旗串：**去掉**消毒器旗 ⇒ 越界应当**不被**抓住。
+
+    ⚠ 对照组存在的意义：证明"抓住越界"确实是**消毒器旗**带来的，而不是别的
+      偶然因素（编译器版本、探针写法、环境里注入的 CFLAGS……）。
+    """
+    tokens = required_tokens(DEFAULT_SANITIZER)
+    return [f for f in probe_flags() if f not in tokens]
+
+
+def find_cxx() -> str | None:
+    """找一个支持 `-fsanitize=address` 的 C++ 驱动（None = 找不到）。
+
+    ⚠ 只认 **g++ / clang++ / c++** 这类 Unix 风格驱动：MSVC 的 `cl` 不吃
+      `-fsanitize=address`（它用自己的 `/fsanitize=` 语法）⇒ 认它只会得到
+      一个必然失败的编译 ⇒ 如实报"跑不了"，不假装验过。
+    """
+    env = os.environ.get("CXX")
+    if env:
+        exe = shutil.which(env) or (env if os.path.isfile(env) else None)
+        if exe:
+            return exe
+    for name in ("g++", "clang++", "c++"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    return None
+
+
+def _compile_probe(cxx: str, flags: list[str], src: str, exe: str) -> tuple[bool, str]:
+    """编译探针。返回 (是否成功, 说明)。"""
+    argv = [cxx, "-O0", "-g", *flags, src, "-o", exe]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              errors="replace", timeout=SELFCHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return (False, "探针编译超时（>%ds）" % SELFCHECK_TIMEOUT)
+    except OSError as exc:
+        return (False, "探针编译无法执行：%s" % exc)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-4:]
+        return (False, "探针编译返回 %d：%s" % (proc.returncode, " / ".join(tail)))
+    return (True, "编译旗 %s" % " ".join(flags))
+
+
+def _run_probe(exe: str) -> tuple[int | None, str]:
+    """运行探针。返回 (退出码, 输出)。"""
+    try:
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              errors="replace", timeout=SELFCHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return (None, "探针运行超时（>%ds）" % SELFCHECK_TIMEOUT)
+    except OSError as exc:
+        return (None, "探针无法执行：%s" % exc)
+    return (proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+
+
+def _first_hit(text: str, pattern: re.Pattern[str]) -> str:
+    """输出里第一条命中 `pattern` 的行（裁短，便于放进一行摘要）。"""
+    for ln in text.splitlines():
+        if pattern.search(ln):
+            return ln.strip()[:200]
+    return ""
+
+
+def self_check() -> tuple[str, str]:
+    """L0 判别力自检。返回 ("ok"|"fail"|"skip", 说明)。
+
+    三条断言**合起来**才证明"这套旗子真的能把越界变成红灯"：
+      ① 带旗的探针运行时确实打印了 ASan 报告（越界被抓住）；
+      ② 带旗的探针的退出码**非 0**（⇒ 测试进程会变红）；
+      ③ 对照组（去掉消毒器旗）**抓不住**且退出码是 0（⇒ 差异确实来自旗串）。
+
+    ⚠ "环境未就绪"（没有编译器 / 编译器不支持 ASan / ASan 运行时起不来）一律
+      报 **skip** ⇒ 上层报 77；"判据本身坏了"（带旗却抓不住 / 抓住了却不红）
+      报 **fail** ⇒ 上层报红。两者的处置完全不同，**不可混**。
+    """
+    cxx = find_cxx()
+    if cxx is None:
+        return ("skip", "PATH 里没有 g++/clang++/c++ ⇒ 自检探针跑不了"
+                         "（本机编译器是否支持 -fsanitize=address 未验证）")
+    workdir, why = mkdtemp_or_none("xgui_asan_selfcheck_")
+    if workdir is None:
+        return ("skip", why)
+    try:
+        src = os.path.join(workdir, "asan_probe.cpp")
+        with open(src, "w", encoding="utf-8", newline="\n") as f:
+            f.write(PROBE_TU)
+
+        san_exe = os.path.join(workdir, "probe_asan")
+        ok, detail = _compile_probe(cxx, probe_flags(), src, san_exe)
+        if not ok:
+            # ⚠ 探针用的是**本门禁自己的**旗串（不是仓库的）⇒ 编译失败只说明
+            #   **这台机器的编译器/运行时**做不出 ASan 二进制 ⇒ 环境未就绪
+            #   ⇒ 77，**不是红**。
+            return ("skip", "ASan 探针编译失败（⇒ 本机工具链做不出 ASan 二进制，"
+                            "属环境未就绪）：%s" % detail)
+        rc, out = _run_probe(san_exe)
+        if rc is None:
+            return ("skip", "ASan 探针跑不了：%s" % out)
+        # ⚠ **判定顺序**：先看"抓住没有"，再看"是不是环境起不来" ——
+        #   ① 抓到了 ⇒ 继续（退出码非 0 ⇒ 判红能力成立）；
+        #   ② 没抓到 ⇒ 才去分辨"运行时起不来（环境）" vs "尺子坏了（红）"。
+        if not PROBE_REPORT_RE.search(out):
+            if PROBE_RUNTIME_FATAL_RE.search(out):
+                return ("skip", "ASan **运行时自己起不来** ⇒ 环境未就绪：%s"
+                        % _first_hit(out, PROBE_RUNTIME_FATAL_RE))
+            return ("fail", "带消毒器旗的探针运行后**没有**打印 ASan 报告 ⇒ "
+                            "越界没被抓住（旗串根本没生效？）")
+        if rc == 0:
+            return ("fail", "带消毒器旗的探针退出码 = 0 ⇒ 这套旗子**不会**让越界"
+                            "变成红灯（门禁形同虚设）")
+
+        # 对照组：去掉消毒器旗 ⇒ 必须**抓不住**（否则"抓住"不是旗串带来的）。
+        ctl_exe = os.path.join(workdir, "probe_control")
+        ok2, detail2 = _compile_probe(cxx, probe_flags_control(), src, ctl_exe)
+        if not ok2:
+            return ("skip", "对照探针编译失败 ⇒ 自检无法下结论：%s" % detail2)
+        crc, cout = _run_probe(ctl_exe)
+        if crc is None:
+            return ("skip", "对照探针跑不了 ⇒ 自检无法下结论：%s" % cout)
+        if PROBE_REPORT_RE.search(cout):
+            # ⚠ 对照组（去掉消毒器旗）**也**报了越界 ⇒ "抓住越界"**不是**本旗串
+            #   带来的 ⇒ 本门禁**证明不了**旗串有判别力 ⇒ **判红**（不是"跳过"）：
+            #   "判不了"在这里是"判据被破坏"，不能归到 77（否则一条真缺陷被
+            #   稀释成"环境未就绪"）。
+            return ("fail", "对照组（去掉消毒器旗）**也**报了越界 ⇒ 抓住越界的"
+                            "不是本旗串（环境可能注入了别的消毒器旗）⇒ 本门禁"
+                            "证明不了旗串有判别力")
+        if crc != 0:
+            return ("fail", "对照探针（去掉消毒器旗）退出码 = %d（期望 0：没有"
+                            "消毒器就不该有红灯）⇒ 本机环境不干净，自检结论不可信"
+                            % crc)
+        hit = _first_hit(out, PROBE_REPORT_RE)
+        return ("ok", "故意堆越界的探针**确实被抓住**：带旗版退出码 = %d"
+                      "（≠0 ⇒ 红灯）、对照组（去掉消毒器旗）退出码 = %d 且"
+                      "**无**ASan 报告 ⇒ 差异确实来自旗串；探针输出：%s"
+                % (rc, crc, hit))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 # ── L3：构建树层 ──────────────────────────────────────────────────────────
 def check_build_tree(build_dir: str, sanitizer: str) -> tuple[str, str]:
     """核验一个已存在的构建树。返回 ("ok"|"fail"|"skip", 说明)。"""
@@ -589,6 +789,8 @@ def main() -> int:
                     choices=list(SANITIZERS), help="消毒器类型（默认 address）")
     ap.add_argument("--no-probe", action="store_true",
                     help="只跑 L1 源码层（诊断用 ⇒ 本门禁未真正验证 ⇒ 报 77）")
+    ap.add_argument("--no-self-check", action="store_true",
+                    help="跳过 L0 判别力自检（诊断用 ⇒ 报 77，不是绿）")
     ap.add_argument("--run-ctest", action="store_true",
                     help="L3：跑该构建树的 ctest 并扫描消毒器报告")
     args = ap.parse_args()
@@ -658,7 +860,34 @@ def main() -> int:
                     l2_state = "ok"
                     print("[asan] L2 探针层：%s；%s" % (jd, jd2))
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            # ⚠ **必须判 `workdir` 为空**：`shutil.rmtree(None, ignore_errors=True)`
+            #   在 Python 3.14 上**照样抛 TypeError**（`os.lstat(None)`）⇒ 若临时
+            #   目录建不出来（根存在但不可写 / 空间耗尽），这里会抛未捕获异常 ⇒
+            #   Python 以 rc=1 退出 ⇒ **伪装成"门禁判红"**（假红）⇒ 而"建不出来"
+            #   是**环境未就绪**，必须落到 77。
+            #   ⇒ 口径与 `tools/tsan_gate.py` 的 L2 守卫一致。
+            if workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+    # ── L0 判别力自检（默认跑） ──
+    # ⚠ 位置**在 L2 之后**：L2 的"显式关闭"判红必须先于 L0 ⇒ 否则 selftest 的
+    #   "G7/消毒器被显式关掉"负例会先撞上 L0 的环境判定（77），把一条**真红**
+    #   稀释成"环境未就绪"⇒ 红的含义被稀释。
+    l0_state = "skipped"
+    if args.no_self_check:
+        print("[asan] L0 判别力自检：按 --no-self-check 跳过")
+    else:
+        state, detail = self_check()
+        l0_state = state
+        if state == "fail":
+            print("[asan] L0 判别力自检 FAIL: %s" % detail, file=sys.stderr)
+            print("[asan] → 判红：这套旗子**不会**让越界变成红灯 ⇒ "
+                  "消毒器门禁是空的。", file=sys.stderr)
+            return 1
+        if state == "skip":
+            print("[asan] L0 判别力自检 SKIPPED: %s" % detail)
+        else:
+            print("[asan] L0 判别力自检：%s" % detail)
 
     # ── L3 构建树层 ──
     l3_state = "not-requested"
@@ -694,9 +923,15 @@ def main() -> int:
         print("[asan] ⚠ 未真正验证编译命令（L2 未跑成）⇒ 报 77 = SKIPPED，"
               "不是绿。", file=sys.stderr)
         return 77
+    if l0_state != "ok":
+        print("[asan] ⚠ 判别力自检未跑成 ⇒ 报 77 = SKIPPED，不是绿。",
+              file=sys.stderr)
+        return 77
     if l3_state == "skip":
         print("[asan] ⚠ L3 未核验 ⇒ 报 77 = SKIPPED，不是绿。", file=sys.stderr)
         return 77
+    # ⚠ 这一行**刻意保持与 L0 引入前逐字节一致**（判据：默认模式输出除新增的
+    #   L0 段外必须逐字节一致 ⇒ 结论行不许顺手改文案）。
     print("[asan] OK: 消毒器旗串确实落到了编译命令与链接命令上")
     return 0
 
