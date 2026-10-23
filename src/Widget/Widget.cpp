@@ -13,6 +13,11 @@
  *      悬空"同时成立（09 篇 §2.5；Qt 的 `deleteLater` 全程延迟 ⇒ 控件仍参与布局
  *      与绘制，那正是"点了删除但按钮还闪一下"的来源）。父子树不变式由"两侧同改"
  *      保证：挂载与摘除只做指针改写，父链与子链在**同一个函数**里一起更新。
+ *      **第三态「退役」（`XgWNode.retired`）**：作用域退出要的是"句柄**立刻**悬
+ *      空"，可上面这条两段式路径在泵运行前句柄**仍解析成功** ⇒ 宿主"嵌套结束
+ *      后重新校验"（10 篇 §4.2 / F-17）会误判为有效。⇒ 退役态把"可见性"与
+ *      "内存"拆开：句柄解析**立即**返回 `XG_STALE_HANDLE`（摘除段照旧），而节点
+ *      内存仍由**既有泵路径**回收（时机不变）⇒ 既能立刻判失效，又不早崩。
  *
  *      **绘制期状态冻结**：绘制回调内调用任何修改型 API 一律返回
  *      XG_WIDGET_STATE_MUTATED 且修改不生效（09 篇 §3.3）——中途改状态会得到
@@ -34,7 +39,8 @@
  *  导出:   XgWidget_*、XgStyle_AskDefault（Widget.h 的 22 个导出）
  *  不变量: ① 活节点恰有一个槽位，句柄 (slot, gen) 与槽位表一致；
  *          ② 父链与子链双向一致（摘除时两侧同改）；
- *          ③ DEFERRED_DELETE 节点不在任何父链上，但句柄仍可解析；
+ *          ③ DEFERRED_DELETE 节点不在任何父链上；**非退役**的此类节点句柄仍可解析
+ *             （退役态 ⇒ 恒为 `XG_STALE_HANDLE`）；
  *          ④ 节点内容只由创建线程写（thread-affine）；
  *          ⑤ 裁剪**只影响绘制**：节点的分配矩形永不被裁剪改写；
  *          ⑥ `PUSH_LAYER`/`POP_LAYER` 严格配对
@@ -57,6 +63,10 @@
  *                      （差一层 ⇒ 不再双重计入父子偏移）
  *      2026-10-23  rev9  **批次 6 公共面冻结**（18 篇 §2.3.4 议题四）：新增 `XgWidget_SetBounds`（宿主写根容器矩形 ⇒ 根尺寸有公共来源；
  *                      负宽/NaN/Inf 拒收且不改 bounds；读回逐位相等；失效传播复用 `XgWidget_QueueRelayout`/`XgWidget_QueueRepaint`）
+ *      2026-10-24  rev10 **L7「退役态」**（批次 8-B）：句柄**立刻悬空** + 内存延后释放
+ *                      ——新增 `XgWidgetCore_RetireNode` / `XgWidgetCore_ScopeDestroy`；
+ *                      解析路径新增"退役 ⇒ XG_STALE_HANDLE"，释放路径（泵）改用
+ *                      **允许命中退役节点**的内部解析 ⇒ 既立刻判失效，又不泄漏
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -65,6 +75,7 @@
 #include "Widget/Internal/PaintSpace.h"
 #include "Widget/Internal/StyleEngine.h"
 #include "Widget/Internal/WidgetCore.h"
+#include "Widget/Internal/WidgetScope.h"
 
 #include <string.h>
 
@@ -424,6 +435,52 @@ XgStatus coreAffinity(const XgWNode* node) {
     return XG_OK;
 }
 
+/**
+ * 内部解析（校验分区、槽位与世代号）。
+ *
+ * @param[in]  handle      句柄。
+ * @param[in]  allowRetired true ⇒ **允许**命中"已退役"节点（释放路径专用）。
+ * @param[out] out         节点指针（失败时不写）。
+ * @return XG_OK 成功；XG_BAD_PARAM 句柄为空；XG_STALE_HANDLE 悬空；
+ *         XG_WRONG_PARTITION 分区不符。
+ *
+ * ⚠ **为什么要有 allowRetired**：退役态让**句柄**立刻悬空（这是对外契约），
+ *   但**内存**仍走延迟释放路径 ⇒ 释放段（泵）必须还能找到那个节点，否则节点
+ *   永远不会被回收 ⇒ 泄漏。⇒ 对外解析一律 allowRetired=false（退役即
+ *   `XG_STALE_HANDLE`），只有释放段用 true。
+ */
+XgStatus coreLookupInternal(XgHandle handle, bool allowRetired, XgWNode** out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = nullptr;
+    if (XgHandle_IsNull(handle)) {
+        return XG_BAD_PARAM;
+    }
+    if (XgHandle_AskPartition(handle) != XG_WIDGET_PARTITION) {
+        return XG_WRONG_PARTITION;
+    }
+    WidgetTable& table = widgetTable();
+    std::lock_guard<std::mutex> lock(table.mutex);
+    const uint32_t slot = XgHandle_AskSlot(handle);
+    const uint32_t index = slotCellFind(table.cells, table.cellMask, slot);
+    if (index == kSlotMiss) {
+        return XG_STALE_HANDLE;  /* 槽位从未存在，或已退役摘除 */
+    }
+    XgWNode* node = table.cells[index].node;
+    if (node == nullptr) {
+        return XG_STALE_HANDLE;  /* 槽位空闲（已回收待复用） */
+    }
+    if (node->gen != XgHandle_AskGen(handle)) {
+        return XG_STALE_HANDLE;
+    }
+    if (!allowRetired && node->retired) {
+        return XG_STALE_HANDLE;  /* 已退役 ⇒ 句柄立刻悬空（内存延后释放） */
+    }
+    *out = node;
+    return XG_OK;
+}
+
 /// 解析句柄并校验线程亲和（wantItem = true 时拒绝绘制项）
 XgStatus coreResolve(XgHandle handle, bool wantWidget, XgWNode** out) {
     XgWNode* node = nullptr;
@@ -585,14 +642,20 @@ void coreReleaseSubtree(XgWNode* root) {
  *
  * 容器被销毁时其子孙必须一起离开树——否则会出现"父已死、子仍挂在死父的
  * 子链上"的破链状态，后续遍历会访问到已释放的父。
+ *
+ * @param[in] root   子树根。
+ * @param[in] retire true ⇒ 同时置**退役态**（句柄立刻悬空；见文件头"退役态"段）。
  */
-void coreMarkSubtreeDeferred(XgWNode* root) {
+void coreMarkSubtreeDeferred(XgWNode* root, bool retire) {
     gWalkStack.clear();
     gWalkStack.push_back(root);
     while (!gWalkStack.empty()) {
         XgWNode* current = gWalkStack.back();
         gWalkStack.pop_back();
         current->state = XG_WIDGET_STATE_DEFERRED_DELETE;
+        if (retire) {
+            current->retired = true;  /* 句柄立刻悬空（内存仍待泵回收） */
+        }
         if (!current->pendingCounted) {
             current->pendingCounted = true;
             if (!current->isItem) {
@@ -735,32 +798,7 @@ void coreClearOtherFocus(XgWNode* target) {
  * ──────────────────────────────────────────────────────────────────────── */
 
 XgStatus XgWidgetCore_Lookup(XgHandle handle, XgWNode** out) {
-    if (out == nullptr) {
-        return XG_BAD_PARAM;
-    }
-    *out = nullptr;
-    if (XgHandle_IsNull(handle)) {
-        return XG_BAD_PARAM;
-    }
-    if (XgHandle_AskPartition(handle) != XG_WIDGET_PARTITION) {
-        return XG_WRONG_PARTITION;
-    }
-    WidgetTable& table = widgetTable();
-    std::lock_guard<std::mutex> lock(table.mutex);
-    const uint32_t slot = XgHandle_AskSlot(handle);
-    const uint32_t index = slotCellFind(table.cells, table.cellMask, slot);
-    if (index == kSlotMiss) {
-        return XG_STALE_HANDLE;  /* 槽位从未存在，或已退役摘除 */
-    }
-    XgWNode* node = table.cells[index].node;
-    if (node == nullptr) {
-        return XG_STALE_HANDLE;  /* 槽位空闲（已回收待复用） */
-    }
-    if (node->gen != XgHandle_AskGen(handle)) {
-        return XG_STALE_HANDLE;
-    }
-    *out = node;
-    return XG_OK;
+    return coreLookupInternal(handle, /*allowRetired=*/false, out);
 }
 
 XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) {
@@ -851,6 +889,58 @@ void XgWidgetCore_FreeNode(XgWNode* node) {
         }
     }
     XgMem_Free(node);
+}
+
+/**
+ * 退役一棵子树：句柄**立刻悬空** + 立即摘链 + 内存**延迟释放**。
+ *
+ * ⚠ **为什么要有第三态**：L7 的删除是两段式（`XgWidget_RequestDestroy` 摘除 +
+ *   泵里释放）⇒ 泵运行前句柄**仍解析成功** ⇒ 宿主"嵌套结束后重新校验"
+ *   （10 篇 §4.2 / F-17）会把"已摘除"误判成"仍有效"。⇒ 退役态只改**句柄层面**
+ *   的可见性：解析立刻返回 `XG_STALE_HANDLE`，而**内存仍由既有泵路径回收**
+ *   （泵/回收时机不变）⇒ 既能立刻判失效，又不引入"悬空即释放"的早崩风险。
+ *
+ * @param[in] node 节点（不得为空）。
+ * @return XG_OK 成功；已退役 ⇒ 幂等返回 XG_OK（不重复计数、不重复入队）。
+ * @retval XG_BAD_PARAM node 为空。
+ */
+XgStatus XgWidgetCore_RetireNode(XgWNode* node) {
+    if (node == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (node->retired) {
+        return XG_OK;  /* 幂等：已退役 ⇒ 不重复入队（否则会重复释放） */
+    }
+    /* ① 退役：整棵子树的句柄立刻悬空（状态同步转 DEFERRED_DELETE + 计待释放数） */
+    coreMarkSubtreeDeferred(node, /*retire=*/true);
+    /* ② 摘除段：立即离开父链（用户看不到已退役控件） */
+    XgWidgetCore_Detach(node);
+    /* ③ 释放段：进**既有**待释放队列 ⇒ 泵/回收时机不变 */
+    WidgetTable& table = widgetTable();
+    {
+        std::lock_guard<std::mutex> lock(table.mutex);
+        table.pending.push_back(node->handle);
+    }
+    return XG_OK;
+}
+
+/**
+ * 作用域退出时的 L7 销毁原语（"退役"语义）。
+ *
+ * ⚠ **一律按句柄解析**：登记时传入的用户上下文（节点指针）**可能已失效**
+ *   （对象已被宿主提前销毁）⇒ 解引用它就是释放后使用。⇒ 解析失败 ⇒ 什么都不做
+ *   （引擎对销毁回调的规定：必须容忍"对象已经不在了"）。
+ *
+ * @param[in] h    对象句柄。
+ * @param[in] user 登记时传入的上下文（**不得解引用**）。
+ */
+void XgWidgetCore_ScopeDestroy(XgHandle h, void* user) {
+    (void)user;  /* 上下文可能已失效 ⇒ 一律按句柄解析 */
+    XgWNode* node = nullptr;
+    if (coreLookupInternal(h, /*allowRetired=*/true, &node) != XG_OK) {
+        return;  /* 容忍"对象已经不在了" */
+    }
+    (void)XgWidgetCore_RetireNode(node);
 }
 
 /// 把控件的样式相关快照喂给样式引擎（旁表登记）。
@@ -1285,8 +1375,11 @@ XgStatus XgWidgetCore_PumpDeferredDeletes(void) {
     }
     for (XgHandle handle : pending) {
         XgWNode* node = nullptr;
-        /* 句柄解析自带世代号校验：已被连带释放的条目解析失败 ⇒ 跳过 */
-        if (XgWidgetCore_Lookup(handle, &node) != XG_OK) {
+        /* 句柄解析自带世代号校验：已被连带释放的条目解析失败 ⇒ 跳过。
+         * ⚠ **必须允许命中"已退役"节点**（allowRetired=true）：退役态让句柄对外
+         *   立刻悬空，而节点的**内存**仍要在这里回收 ⇒ 用对外解析会永远找不到它
+         *   ⇒ 节点永不释放 ⇒ 泄漏。 */
+        if (coreLookupInternal(handle, /*allowRetired=*/true, &node) != XG_OK) {
             continue;
         }
         if (node->state != XG_WIDGET_STATE_DEFERRED_DELETE) {
@@ -1358,6 +1451,15 @@ XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out) {
     if (st != XG_OK) {
         return st;
     }
+    /* 作用域登记：作用域内创建的对象 ⇒ 作用域退出即失效（10 篇 §4.2 / F-17）。
+     * ⚠ 登记必须发生在**写出参之前** ⇒ 登记失败时销毁刚建的节点并上抛错误，
+     *   既不留"没被登记的对象"，也不把半写状态留给调用方（失败不写出参）。
+     * ⚠ 未绑定登记通道时它是**空操作**（冻结窗口内不引入半成品的失效路径）。 */
+    st = XgI_WidgetScope_Register(node);
+    if (st != XG_OK) {
+        XgWidgetCore_FreeNode(node);  /* 登记失败 ⇒ 对象被销毁（节点尚未挂载 ⇒ 直接释放） */
+        return st;
+    }
     if (parentNode != nullptr) {
         st = XgWidgetCore_Attach(node, parentNode);
         if (st != XG_OK) {
@@ -1385,7 +1487,7 @@ XgStatus XgWidget_RequestDestroy(XgWidget w) {
         return XG_WIDGET_STATE_MUTATED;
     }
 
-    coreMarkSubtreeDeferred(node);
+    coreMarkSubtreeDeferred(node, /*retire=*/false);
     XgWidgetCore_Detach(node);  /* 立即摘除 ⇒ 用户看不到已删控件 */
 
     WidgetTable& table = widgetTable();

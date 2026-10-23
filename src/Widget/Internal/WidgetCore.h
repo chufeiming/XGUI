@@ -18,6 +18,13 @@
  *      `XgObject_Class()` 时，可能**静默解析到另一个对象**（同槽号、同世代号）。
  *      取独立分区号 1 后，任何跨层误用都会被分区检查拦下（XG_WRONG_PARTITION），
  *      而不是"安静地指向了别的东西"。
+ *      **退役态（`XgWNode.retired`）**：作用域退出要求"句柄**立刻**悬空"，而 L7 的
+ *      删除是两段式（立即摘除 + 泵里释放）⇒ 泵运行前句柄**仍解析成功** ⇒ 宿主
+ *      "嵌套结束后重新校验"（10 篇 §4.2 / F-17）会误判为有效。⇒ 退役态把
+ *      "可见性"与"内存"拆开：句柄解析**立即**返回 `XG_STALE_HANDLE`，而节点内存
+ *      仍走**既有延迟释放路径**（泵/回收时机不变）⇒ 既能立刻判失效，又不引入
+ *      "悬空即释放"的早崩风险。退役是**句柄层面的**失效标记，不是公共枚举值
+ *      （公共面冻结 ⇒ 不新增 `XgWidgetState` 取值）。
  *
  *      **节点用侵入式双向子链，不用子指针数组**：09 篇 §2.3 的规则 2 要求
  *      "遍历 O(n) 且无额外分配"。父节点的 firstChild/lastChild 与子节点的
@@ -35,7 +42,8 @@
  *  导出:   XgWNode、XgWidgetCore_*（层内核对接口；非公共 ABI）
  *  不变量: 每个活节点恰有一个槽位；句柄的 (slot, gen) 与槽位表一致；
  *          父节点的子链与子节点的 parent 指针**双向一致**；
- *          DEFERRED_DELETE 态节点已不在任何父链上
+ *          DEFERRED_DELETE 态节点已不在任何父链上；
+ *          **退役态节点的句柄解析恒为 `XG_STALE_HANDLE`**（内存延后释放）
  *  线程:   节点内容由**创建线程独占**（thread-affine）；槽位表本身加锁保护
  *------------------------------------------------------------------------------
  *  变更:
@@ -45,6 +53,9 @@
  *                      寿命与控件同寿，`entries` 指向样式引擎的编译产物 ⇒
  *                      **样式变更或控件解绑后即失效**，宿主不得跨帧持有。
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  **新增「退役态」**（`XgWNode.retired`）：句柄立刻悬空 +
+ *                      内存延后释放；新增 `XgWidgetCore_RetireNode` 与
+ *                      `XgWidgetCore_ScopeDestroy`（作用域销毁原语）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_WIDGETCORE_H
 #define XGUI_WIDGET_INTERNAL_WIDGETCORE_H
@@ -91,6 +102,8 @@ typedef struct XgWNode {
     bool           dirtyRelayout; ///< 几何失效标记
     bool           dirtyRepaint;  ///< 外观失效标记
     bool           pendingCounted;///< 是否已计入待释放计数（避免重复计数）
+    bool           retired;        ///< 退役态：句柄**立刻悬空**（解析 ⇒ XG_STALE_HANDLE）；
+                                   ///< 内存仍走延迟释放路径（见文件头"退役态"段）
 } XgWNode;
 
 /**
@@ -117,6 +130,29 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out);
  * @note 槽位进入空闲栈，世代号在下次分配时递增。
  */
 void XgWidgetCore_FreeNode(XgWNode* node);
+
+/**
+ * @brief 退役一棵子树：句柄**立刻悬空** + 立即摘链 + 内存**延迟释放**。[INTERNAL]
+ * @param[in] node 节点（不得为空）。
+ * @return XG_OK 成功；已退役 ⇒ 幂等返回 XG_OK（不重复入队）。
+ * @retval XG_BAD_PARAM node 为空。
+ * @note **与 `XgWidget_RequestDestroy` 的唯一差别**：摘除段照旧（离开父链、状态转
+ *       DEFERRED_DELETE），但句柄**立刻**解析为 `XG_STALE_HANDLE` ⇒ 宿主
+ *       "嵌套结束后重新校验"（10 篇 §4.2 / F-17）能立刻发现对象已失效。
+ * @note **内存仍由既有泵路径回收**（`XgWidgetCore_PumpDeferredDeletes`）⇒ 泵/回收
+ *       时机不变，且不引入"悬空即释放"的早崩风险。
+ * @note 退役**幂等**：重复调用不重复计数、不重复入队。
+ */
+XgStatus XgWidgetCore_RetireNode(XgWNode* node);
+
+/**
+ * @brief 作用域退出时的 L7 销毁原语（"退役"语义）。[INTERNAL]
+ * @param[in] h    对象句柄。
+ * @param[in] user 登记时传入的上下文（**可能已失效** ⇒ 一律不得解引用）。
+ * @note 行为：按**句柄**解析 ⇒ 命中则退役该节点；未命中 ⇒ **什么都不做**
+ *       （容忍"对象已经不在了"，这是引擎对销毁回调的规定）。
+ */
+void XgWidgetCore_ScopeDestroy(XgHandle h, void* user);
 
 /**
  * 挂到父节点（追加到子链尾；更新 depth 与父链）。
