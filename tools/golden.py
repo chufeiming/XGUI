@@ -504,14 +504,26 @@ def expand_placeholders(text: str, current: str) -> str:
     return out
 
 
-def generate_current(case: Case) -> tuple[bool, str]:
-    """产出"当前渲染"。返回 (是否成功, 说明)。
+def generate_current(case: Case) -> tuple[str, str]:
+    """产出"当前渲染"。返回 (状态, 说明)。
+
+    状态 ∈ {"OK", "SKIP", "FAIL"}。
 
     纪律：**先删旧产物再产出**——产出者失败时绝不能拿上一轮的陈旧文件去比对，
     那等于"门禁拿旧答案交卷"。产出者不把文件写出来 ⇒ 失败 ⇒ 门禁判红。
+
+    ⭐ **"跑不了" ≠ "判红"**（2026-10-23 负责人修正）：
+    **产出者二进制不存在**（构建树未就绪 / 隔离树的构建目录名与场景清单里
+    写死的不一致）⇒ 这是**环境状态**，不是**产品缺陷** ⇒ 报 **SKIP**，
+    与"基线缺失""基线是 LFS 指针"同档（**如实跳过，不是通过，也不是判红**）。
+    ⇒ 原实现把它判红 ⇒ 后果：**每一个干净构建树上的隔离验证都必红**
+    ⇒ 门禁一旦"在正常环境里也常红"，它的红就**不再携带信息**
+    （这与"全绿没有信息量"是同一个病的两个方向）。
+    ⇒ 而"产出者**跑起来了**却失败"（非零退出码 / 产出物缺失 / 超时）
+    **仍然是判红**——那是产品侧的问题。
     """
     if not case.command:
-        return (True, "场景未声明产出命令（沿用已有当前渲染）")
+        return ("OK", "场景未声明产出命令（沿用已有当前渲染）")
     # ⚠ **当前渲染目录必须先存在**：产出者（drawbench 等）写 PNG 时**不会自己建目录**
     #   ⇒ 干净构建树上 `<build>/golden/` 不存在 ⇒ 写文件 AccessDenied ⇒ 产出者失败
     #   ⇒ 门禁判红，而**原因被掩盖成"渲染失败/像素不符"**（实测：干净树必红，
@@ -521,37 +533,41 @@ def generate_current(case: Case) -> tuple[bool, str]:
         if cur_dir:
             os.makedirs(cur_dir, exist_ok=True)
     except OSError as exc:
-        return (False, f"当前渲染目录无法创建：{exc}")
+        return ("FAIL", f"当前渲染目录无法创建：{exc}")
     try:
         if os.path.exists(case.current):
             os.remove(case.current)
     except OSError as exc:
-        return (False, f"清理旧当前渲染失败：{exc}")
+        return ("FAIL", f"清理旧当前渲染失败：{exc}")
     cmdline = expand_placeholders(case.command, case.current)
     try:
         argv = shlex.split(cmdline)
     except ValueError as exc:
-        return (False, f"产出命令解析失败：{exc}")
+        return ("FAIL", f"产出命令解析失败：{exc}")
     if not argv:
-        return (False, "产出命令为空")
+        return ("FAIL", "产出命令为空")
     try:
         proc = subprocess.run(argv, cwd=REPO, capture_output=True, text=True,
                               errors="replace", timeout=GENERATE_TIMEOUT)
     except FileNotFoundError:
-        return (False, f"产出者不存在：{argv[0]}（构建树未就绪？）")
+        # ⭐ **环境未就绪，不是产品缺陷** ⇒ SKIP（既不判红、也不当通过）。
+        #   典型触发：隔离构建树的构建目录名与场景清单里写死的路径不一致
+        #   （清单里的产出者是 `<repo>/build/xgui_bench_draw` 这类**固定路径**）。
+        return ("SKIP", f"产出者不存在：{argv[0]}（构建树未就绪？"
+                        f"——该产物未构建 ⇒ 本场景**判不了**，如实跳过，不是判红）")
     except subprocess.TimeoutExpired:
-        return (False, f"产出命令超时（>{GENERATE_TIMEOUT}s）：{cmdline}")
+        return ("FAIL", f"产出命令超时（>{GENERATE_TIMEOUT}s）：{cmdline}")
     except OSError as exc:
-        return (False, f"产出命令执行失败：{exc}")
+        return ("FAIL", f"产出命令执行失败：{exc}")
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-5:]
         detail = " / ".join(tail)
-        return (False, f"产出命令返回 {proc.returncode}：{cmdline}"
-                       + (f"｜{detail}" if detail else ""))
+        return ("FAIL", f"产出命令返回 {proc.returncode}：{cmdline}"
+                        + (f"｜{detail}" if detail else ""))
     if not os.path.exists(case.current):
-        return (False, f"产出命令成功但当前渲染仍不存在：{case.current}")
+        return ("FAIL", f"产出命令成功但当前渲染仍不存在：{case.current}")
     size = os.path.getsize(case.current)
-    return (True, f"已产出当前渲染：{case.current}（{size} 字节）")
+    return ("OK", f"已产出当前渲染：{case.current}（{size} 字节）")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -732,13 +748,18 @@ def main() -> int:
     for case in cases:
         # ── 产出当前渲染（门禁自足）：失败 ⇒ 判红，不进比对 ────────────────
         # 产出命令失败 = 回归网没跑起来 ⇒ ERROR（判红），**不得**拿旧产物充数。
+        # ⚠ **例外**：产出者**二进制不存在** ⇒ 环境未就绪 ⇒ SKIP（不判红），
+        #   见 generate_current() 的说明（"跑不了 ≠ 判红"）。
         want_gen = (mode == "generate") or (not args.no_generate)
         gen_error = ""
+        gen_skip = ""
         gen_msg = ""
         if want_gen:
-            ok, msg = generate_current(case)
-            if ok:
+            gen_status, msg = generate_current(case)
+            if gen_status == "OK":
                 gen_msg = msg
+            elif gen_status == "SKIP":
+                gen_skip = msg
             else:
                 gen_error = msg
 
@@ -746,6 +767,9 @@ def main() -> int:
             if gen_error:
                 n_gen_fail += 1
                 print(f"[golden] case={case.name}  tier={case.tier}  产出失败：{gen_error}")
+            elif gen_skip:
+                n_skip += 1
+                print(f"[golden] case={case.name}  tier={case.tier}  产出跳过：{gen_skip}")
             else:
                 n_pass += 1
                 print(f"[golden] case={case.name}  tier={case.tier}  {gen_msg}")
@@ -754,6 +778,11 @@ def main() -> int:
         if gen_error:
             rep = DiffReport(case=case.name, tier=case.tier, verdict="ERROR")
             rep.message = f"当前渲染产出失败：{gen_error}"
+        elif gen_skip:
+            # ⚠ **判不了 ≠ 判红**：产出者没构建 ⇒ 环境未就绪 ⇒ 如实跳过。
+            #   （与"基线缺失""基线是 LFS 指针"同档：不是绿，也不是红。）
+            rep = DiffReport(case=case.name, tier=case.tier, verdict="SKIPPED")
+            rep.message = f"当前渲染产出跳过：{gen_skip}"
         else:
             if gen_msg:
                 print(f"[golden] {case.name}: {gen_msg}")
@@ -774,7 +803,8 @@ def main() -> int:
             n_pass += 1
 
     if mode == "generate":
-        print(f"[golden] 汇总: 共 {len(cases)} 例，产出成功 {n_pass}，产出失败 {n_gen_fail}")
+        print(f"[golden] 汇总: 共 {len(cases)} 例，产出成功 {n_pass}，"
+              f"产出失败 {n_gen_fail}，产出跳过 {n_skip}")
         if n_gen_fail:
             print(f"[golden] FAIL: {n_gen_fail} 个场景未能产出当前渲染", file=sys.stderr)
             return 1

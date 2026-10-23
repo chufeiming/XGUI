@@ -125,6 +125,7 @@ target_include_directories(xgui_flags INTERFACE
 set(XGUI_LAYERS Core Platform Draw Text Render Input Layout Widget Shell App)
 
 set(XGUI_LAYER_LIBS "")
+set(XGUI_CONSUMED_STUB_SRCS "")
 set(prev_layer "")
 foreach(layer IN LISTS XGUI_LAYERS)
     set(layer_dir "${XGUI_SRC_DIR}/${layer}")
@@ -136,6 +137,34 @@ foreach(layer IN LISTS XGUI_LAYERS)
          "${layer_dir}/*.cpp" "${layer_dir}/*.c")
     if(NOT layer_srcs)
         continue()
+    endif()
+
+    # ── 骨架期桩**并入本层库**（而不是单独的 xgui_stubs 归档）──────────────
+    #
+    #  2026-10-23 负责人裁定（批次 5 冻结时实测暴露的**链接期缺口**）：
+    #  此前 `src/Stubs/<layer>_stubs.cpp` 被编成独立的 `xgui_stubs` 静态归档，
+    #  而**那个归档不被任何可执行文件链接** ⇒ 公共头承诺的导出在**链接期**
+    #  仍然缺失 ⇒ 任何**真的调用**骨架期 API 的代码都会**链接失败**。
+    #  ⇒ 头注释里"每个导出函数都必须**有符号**"的承诺**只做到了源码扫描层**，
+    #    没做到**链接层** ⇒ "幽灵 API"在链接期照样咬人。
+    #  ⇒ 修法：把 `<layer>_stubs.cpp` **并进该层自己的库** ⇒ 层的公共面在
+    #    链接期**一定**有符号（真实现优先，桩兜底）。
+    #
+    #  ⚠ **为什么这样反而更安全**（旧方案的两个隐患同时消失）：
+    #    ① 旧方案下若有人把 `xgui_stubs` 链进可执行文件，**静态归档的成员
+    #       只在"该符号仍未定义"时才被拉入** ⇒ 桩会**遮蔽**真实现 ⇒ 整个层
+    #       静默返回 XG_NOT_IMPLEMENTED（假死）而**链接期不报重复符号**。
+    #       （实测 `tools/xsnapshot/build_local.sh` 正是"有就链"⇒ 该隐患真实存在。）
+    #    ② 新方案下桩与真实现**同属一个库** ⇒ 若真实现落地而桩未摘除，
+    #       会得到**重复符号的硬错误**（响亮失败）⇒ 而不是静默遮蔽。
+    #  ⇒ 真实实现落地后重跑 `python3 tools/gen_stubs.py` 即自动摘除对应桩。
+    string(TOLOWER "${layer}" _xgui_layer_lower)
+    file(GLOB _xgui_layer_stub_srcs CONFIGURE_DEPENDS
+         "${XGUI_SRC_DIR}/Stubs/${_xgui_layer_lower}_stubs.cpp")
+    if(_xgui_layer_stub_srcs)
+        list(APPEND layer_srcs ${_xgui_layer_stub_srcs})
+        list(APPEND XGUI_CONSUMED_STUB_SRCS ${_xgui_layer_stub_srcs})
+        message(STATUS "XGUI: ${layer} 层并入骨架期桩 ${_xgui_layer_stub_srcs}")
     endif()
 
     set(layer_lib "xgui_${layer}")
@@ -153,6 +182,28 @@ foreach(layer IN LISTS XGUI_LAYERS)
     list(APPEND XGUI_LAYER_LIBS ${layer_lib})
     set(prev_layer ${layer_lib})
 endforeach()
+
+# ⚠ **孤儿桩必须当场报错**（不许静默）：`src/Stubs/` 下若存在**没有对应层**去
+#   消费的桩文件（例如 `component_stubs.cpp` —— Component 是**可选库**，不在
+#   XGUI_LAYERS 里），它就**不会被任何目标编译** ⇒ 该层的公共面在链接期
+#   **仍然缺符号** ⇒ "幽灵 API"从源码扫描层的盲区里溜回来了。
+#   ⇒ 配置期就**响亮失败**，而不是等某天链接报错才发现。
+file(GLOB XGUI_ALL_STUB_SRCS CONFIGURE_DEPENDS "${XGUI_SRC_DIR}/Stubs/*.cpp")
+set(XGUI_ORPHAN_STUB_SRCS "")
+foreach(stub IN LISTS XGUI_ALL_STUB_SRCS)
+    list(FIND XGUI_CONSUMED_STUB_SRCS "${stub}" _stub_idx)
+    if(_stub_idx EQUAL -1)
+        list(APPEND XGUI_ORPHAN_STUB_SRCS "${stub}")
+    endif()
+endforeach()
+if(XGUI_ORPHAN_STUB_SRCS)
+    message(FATAL_ERROR
+        "XGUI: 孤儿骨架桩（没有任何层消费它们 ⇒ 链接期仍缺符号）：\n  "
+        "${XGUI_ORPHAN_STUB_SRCS}\n"
+        "  修法：给它对应的层（若该层在 XGUI_LAYERS 里）——骨架桩文件必须命名为 "
+        "<layer>_stubs.cpp 且 layer 属于 XGUI_LAYERS；否则说明该层没有真实库，"
+        "应改用该层自己的实现文件，或让 gen_stubs.py 摘除它。")
+endif()
 
 # 汇总库（对外唯一入口）
 if(XGUI_LAYER_LIBS)
@@ -267,14 +318,14 @@ endif()
 #  XG_NOT_IMPLEMENTED（MILD），否则它们就是"幽灵 API"（门禁 G-幽灵 判红），
 #  且"返回 OK"的假实现会制造"编译过、行为错"的假绿灯。
 #
-#  真实实现落地后重新运行 `python3 tools/gen_stubs.py` 即可自动摘掉对应桩。
+#  ⭐ **桩并入各层自己的库**（见上方分层库收集段的说明）⇒ 层的公共面在
+#  **链接期**就一定有符号 ⇒ "有符号"这条承诺不再只是源码扫描层的事实。
+#  ⇒ 真实实现落地后重新运行 `python3 tools/gen_stubs.py` 即可自动摘掉对应桩。
+#
+#  ⚠ **不再存在独立的 `xgui_stubs` 归档**：它此前不被任何可执行文件链接
+#  （⇒ 骨架期 API 在链接期照样缺符号），而一旦被链接又会让桩**遮蔽**真实现
+#  （静默假死，链接期不报重复符号）⇒ 两种形态都有害，故整体取消。
 # ─────────────────────────────────────────────────────────────────────────────
-file(GLOB XGUI_STUB_SRCS CONFIGURE_DEPENDS "${XGUI_SRC_DIR}/Stubs/*.cpp")
-if(XGUI_STUB_SRCS)
-    add_library(xgui_stubs STATIC ${XGUI_STUB_SRCS})
-    target_link_libraries(xgui_stubs PUBLIC xgui_flags)
-    target_include_directories(xgui_stubs PRIVATE "${XGUI_SRC_DIR}")
-endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 测试
