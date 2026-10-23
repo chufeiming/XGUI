@@ -39,6 +39,16 @@
  *                      在此之前控件 bounds 恒 0×0 ⇒ 默认绘制器一条命令都不产出
  *                      ⇒ 公共面「样式 → 绘制」链结构性不可达，缺口 D-13/D-16），
  *                      **不改任何既有签名**。
+ *      2026-10-23  rev5  **升 minor 0.8.0 → 0.9.0**（批次 5 公共面冻结落地）：
+ *                      公共面**纯追加**（`XGUI/Layout/Anchor.h` 新头：
+ *                      `XgAnchorItem` ＋ `XgAnchor_SetItem`/`AskItem` ⇒ 让
+ *                      `XG_LAYOUT_KIND_ANCHOR` 这个**早已在公共面承诺、却在实现侧
+ *                      恒返回 XG_UNSUPPORTED** 的枚举值第一次有属性入口；
+ *                      `XgLayoutDirection` ＋ `XgLayout_SetDirection`/`AskDirection`
+ *                      ⇒ RTL 逻辑方向的公共入口；`XgLayout_SetAbsolute`/
+ *                      `AskAbsolute`/`ClearAbsolute` ⇒ 绝对定位的公共入口），
+ *                      **不改任何既有签名** ⇒ 按 18 篇 §3 的"ABI 冻结粒度 = minor"
+ *                      口径，同一个版本名不得对应两套 ABI ⇒ 随之升 minor 并重拍快照。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H
@@ -54,7 +64,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 8
+#define XGUI_VERSION_MINOR 9
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

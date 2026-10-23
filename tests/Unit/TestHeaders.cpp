@@ -44,6 +44,14 @@
  *                       B2-2 `XgPaintSink_AskArena`、B2-3 `XgPaintTreeOpts` ＋
  *                       `XgWidget_PaintTreeEx` 的签名与布局，并钉住
  *                       **既有导出未变**（`XgWidget_PaintTree` 仍是三参）。
+ *      2026-10-23  rev4  追加**批次 5 公共面冻结**的契约断言
+ *                       （`Batch5PublicSurfaceAdditionsAreFrozen`）：钉住
+ *                       B5-1 `XgAnchorItem` ＋ `XgAnchor_SetItem`/`AskItem`、
+ *                       B5-2 `XgLayoutDirection` ＋ `XgLayout_SetDirection`/
+ *                       `AskDirection`、B5-3 `XgLayout_SetAbsolute`/`AskAbsolute`/
+ *                       `ClearAbsolute` 的签名与字段偏移；并以"**调用必失败**"
+ *                       钉住本仓最核心的不变量——**绝不伪成功**（该断言在骨架期桩
+ *                       与真实实现两种状态下都成立 ⇒ 不会随实现落地而失效）。
  *============================================================================*/
 #include <stddef.h>
 
@@ -58,6 +66,9 @@
 #include "XGUI/App/Loop.h"
 #include "XGUI/App/Plugin.h"
 #include "XGUI/App/Resource.h"
+#include "XGUI/Layout/Anchor.h"
+#include "XGUI/Layout/Layout.h"
+#include "XGUI/Layout/LayoutMgr.h"
 #include "XGUI/Render/PaintSink.h"
 #include "XGUI/Shell/Menu.h"
 #include "XGUI/Shell/Notify.h"
@@ -285,4 +296,76 @@ XG_CONTRACT_TEST(Headers, Batch2PublicSurfaceAdditionsAreFrozen) {
                   "XgPaintCtx::scale 必须是 float");
     static_assert(offsetof(XgPaintCtx, scale) < offsetof(XgPaintCtx, deviceScale),
                   "XgPaintCtx 的字段顺序未变");
+}
+
+/* ── 批次 5 公共面冻结（B5-1 锚定 / B5-2 方向 / B5-3 绝对定位）的新增契约 ────────── */
+
+XG_CONTRACT_TEST(Headers, Batch5PublicSurfaceAdditionsAreFrozen) {
+    /* ⚠ 本用例是**批次 5 公共面冻结**的契约钉子：
+     *   ① B5-1 `XgAnchorItem` ＋ `XgAnchor_SetItem`/`AskItem`（新头
+     *      `XGUI/Layout/Anchor.h`）⇒ 让 `XG_LAYOUT_KIND_ANCHOR` 这个**早已在公共面
+     *      承诺、却在实现侧恒返回 XG_UNSUPPORTED** 的枚举值第一次有属性入口；
+     *   ② B5-2 `XgLayoutDirection` ＋ `XgLayout_SetDirection`/`AskDirection`
+     *      ⇒ RTL 逻辑方向的公共入口（08 篇 §8）；
+     *   ③ B5-3 `XgLayout_SetAbsolute`/`AskAbsolute`/`ClearAbsolute`
+     *      ⇒ 绝对定位的公共入口。
+     *   三组都**只追加**、**不改任何既有签名**。 */
+
+    /* ① `XgAnchorItem` 的字段偏移被钉住（ABI 的实质是偏移，不是顺序）。 */
+    static_assert(offsetof(XgAnchorItem, h) == 0, "XgAnchorItem::h 必须打头");
+    CHECK_EQ(static_cast<long long>(offsetof(XgAnchorItem, h)), 0);
+    CHECK_EQ(static_cast<long long>(offsetof(XgAnchorItem, v)),
+             static_cast<long long>(sizeof(XgEdge)));
+    CHECK_EQ(static_cast<long long>(offsetof(XgAnchorItem, offsetH)),
+             static_cast<long long>(offsetof(XgAnchorItem, v) + sizeof(XgEdge)));
+    CHECK_EQ(static_cast<long long>(offsetof(XgAnchorItem, offsetV)),
+             static_cast<long long>(offsetof(XgAnchorItem, offsetH) + sizeof(float)));
+    /* 两个偏移字段**等宽**（float）⇒ 插入新字段不会让它们错位。 */
+    CHECK_EQ(static_cast<long long>(offsetof(XgAnchorItem, offsetV) -
+                 static_cast<long long>(offsetof(XgAnchorItem, offsetH))),
+             static_cast<long long>(sizeof(float)));
+
+    /* ② 方向枚举：0 值哨兵 ＋ 两个值互不相同（枚举值即 ABI，不得重排）。 */
+    CHECK_EQ(XG_LAYOUT_DIRECTION_LTR, 0);
+    CHECK_EQ(XG_LAYOUT_DIRECTION_RTL, 1);
+    CHECK(XG_LAYOUT_DIRECTION_LTR != XG_LAYOUT_DIRECTION_RTL);
+
+    /* ③ `XG_LAYOUT_KIND_ANCHOR` 的**枚举值本身**被钉住（=5）：它是"公共面早已承诺、
+     *    实现侧却恒拒绝"的那个值 ⇒ 一旦被重排，宿主按旧值编译的插件就会拿到
+     *    另一个布局管理器 ⇒ 静默错位。 */
+    CHECK_EQ(XG_LAYOUT_KIND_ANCHOR, 5);
+
+    /* ④ 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*setAnchor)(XgLayout, XgHandle, const XgAnchorItem*) = &XgAnchor_SetItem;
+    XgStatus (*askAnchor)(XgLayout, XgHandle, XgAnchorItem*) = &XgAnchor_AskItem;
+    XgStatus (*setDirection)(XgLayout, XgLayoutDirection) = &XgLayout_SetDirection;
+    XgStatus (*askDirection)(XgLayout, XgLayoutDirection*) = &XgLayout_AskDirection;
+    XgStatus (*setAbsolute)(XgLayout, XgHandle, const XgRectF*) = &XgLayout_SetAbsolute;
+    XgStatus (*askAbsolute)(XgLayout, XgHandle, XgRectF*) = &XgLayout_AskAbsolute;
+    XgStatus (*clearAbsolute)(XgLayout, XgHandle) = &XgLayout_ClearAbsolute;
+
+    /* ⚠ **不能**断言"函数地址非空"（**恒真**：取址必非空 ⇒ 恒真断言是假绿灯）⇒
+     *   改为**真的调用它们**，断言公开面**明确失败**。
+     *   ⭐ 这条断言在"骨架期桩"与"真实实现"两种状态下**都成立**：
+     *     桩期返回 `XG_NOT_IMPLEMENTED`（MILD，绝不伪成功），
+     *     真实实现期对空参数返回 `XG_BAD_PARAM` ⇒ 两者都是**失败**。
+     *   ⇒ 它钉住的是本仓最核心的不变量：**"绝不伪成功"**——
+     *     公共面承诺的导出要么做对，要么**大声地失败**，不得返回 `XG_OK`。 */
+    XgAnchorItem anchorItem = {XG_EDGE_START, XG_EDGE_START, 0.0f, 0.0f};
+    XgLayoutDirection dir = XG_LAYOUT_DIRECTION_LTR;
+    XgRectF rect = {};
+    CHECK(!XG_SUCCEEDED(setAnchor(XG_HANDLE_NULL, XG_HANDLE_NULL, &anchorItem)));
+    CHECK(!XG_SUCCEEDED(askAnchor(XG_HANDLE_NULL, XG_HANDLE_NULL, &anchorItem)));
+    CHECK(!XG_SUCCEEDED(setDirection(XG_HANDLE_NULL, XG_LAYOUT_DIRECTION_RTL)));
+    CHECK(!XG_SUCCEEDED(askDirection(XG_HANDLE_NULL, &dir)));
+    CHECK(!XG_SUCCEEDED(setAbsolute(XG_HANDLE_NULL, XG_HANDLE_NULL, &rect)));
+    CHECK(!XG_SUCCEEDED(askAbsolute(XG_HANDLE_NULL, XG_HANDLE_NULL, &rect)));
+    CHECK(!XG_SUCCEEDED(clearAbsolute(XG_HANDLE_NULL, XG_HANDLE_NULL)));
+
+    /* ⑤ **既有导出未变**：`XgLayout_AskGeometry` 仍是三参（方向/绝对定位**没有**被
+     *    塞进旧签名），且 `XgLayout_Dump`/`XgLayout_Solve` 的签名原样。 */
+    XgStatus (*askGeometry)(XgLayout, XgHandle, XgRectF*) = &XgLayout_AskGeometry;
+    XgStatus (*solve)(XgLayout, XgHandle, int32_t*) = &XgLayout_Solve;
+    CHECK(!XG_SUCCEEDED(askGeometry(XG_HANDLE_NULL, XG_HANDLE_NULL, &rect)));
+    CHECK(!XG_SUCCEEDED(solve(XG_HANDLE_NULL, XG_HANDLE_NULL, nullptr)));
 }

@@ -25,8 +25,8 @@
  *      **不静默截断**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、draw/rect（仅允许向下依赖）
- *  导出:   XgMeasureMode、XgMeasureResult、XgLayoutStats、XgLayoutTrace、XgLayout_*、
- *          XG_LAYOUT_DEPTH_MAX
+ *  导出:   XgMeasureMode、XgMeasureResult、XgLayoutStats、XgLayoutTrace、
+ *          XgLayoutDirection、XgLayout_*、XG_LAYOUT_DEPTH_MAX
  *  不变量: 同一控件的 Measure 缓存键含度量版本号，版本号递增即缓存失效；
  *          XgLayout_Invalidate 只影响该控件到根的路径，不影响兄弟子树
  *  线程:   thread-affine（布局对象绑定创建线程，跨线程访问返回 XG_WRONG_THREAD）
@@ -44,6 +44,11 @@
  *      2026-10-22  rev4  追加 XgLayoutTrace 与 XgLayout_AskTrace（**单次求解**的
  *                       传播轨迹读回口；XgLayoutStats 只是**跨求解的累计量**，回答不了
  *                       "这一次求解传播了几步"⇒ 08 篇 §3.4 的可解释性缺一个读回口）
+ *      2026-10-23  rev5  **批次 5 公共面冻结 B5-2/B5-3**：追加 `XgLayoutDirection`
+ *                       ＋ `XgLayout_SetDirection`/`AskDirection`（逻辑方向 ⇒ RTL
+ *                       镜像的公共入口，08 篇 §8）与 `XgLayout_SetAbsolute`/
+ *                       `AskAbsolute`/`ClearAbsolute`（绝对定位的公共入口）。
+ *                       **纯追加**，不改任何既有签名 ⇒ ABI 只增不减。
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUT_H
 #define XGUI_LAYOUT_LAYOUT_H
@@ -232,6 +237,90 @@ XgStatus XgLayout_Dump(XgLayout layout, XgHandle container,
  *          只能从 `XgLayout_Dump()` 的文本里看 ⇒ L6/L7 无法闭环。
  */
 XgStatus XgLayout_AskGeometry(XgLayout layout, XgHandle child, XgRectF* out);
+
+/// 布局逻辑方向（枚举值即 ABI，只追加不复用）[STABLE]
+typedef enum XgLayoutDirection {
+    XG_LAYOUT_DIRECTION_LTR = 0,  ///< 从左到右：START=左，END=右
+    XG_LAYOUT_DIRECTION_RTL = 1   ///< 从右到左：START=右，END=左
+} XgLayoutDirection;
+
+/**
+ * @brief 设置布局的逻辑方向。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @param[in] dir    逻辑方向。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout 无效，或 dir 不是合法枚举值。
+ * @retval XG_STALE_HANDLE 布局对象悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **方向只改变"逻辑边"的解释，不改变任何既有数据**（08 篇 §8）：约束图里
+ *       的边写的是 `START`/`END`（**逻辑边**）而不是 `LEFT`/`RIGHT` ⇒ 方向翻转时
+ *       **约束本身不用重写**，只有求解时"起止"的物理含义翻转。
+ * @note 方向只影响**水平轴**；垂直轴的 START=上、END=下恒定。
+ * @note 方向**不是**"把所有东西镜像"：数值、图标、时间、路径**不镜像**（那是内容
+ *       不是布局）；字符级镜像由文本层（BiDi）处理 ⇒ 两层都做就是双重镜像。
+ * @note 设置方向**不立即求解**；求解由 `XgLayout_Solve()` 统一触发。
+ * @see XgLayout_AskDirection()
+ * @see XgLayout_Solve()
+ */
+XgStatus XgLayout_SetDirection(XgLayout layout, XgLayoutDirection dir);
+
+/**
+ * @brief 查询布局的逻辑方向。[STABLE]
+ * @param[in]  layout 布局对象句柄。
+ * @param[out] out    逻辑方向（失败时**不写**；从未设置过时为 LTR）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout/out 无效。
+ * @retval XG_STALE_HANDLE 布局对象悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @see XgLayout_SetDirection()
+ */
+XgStatus XgLayout_AskDirection(XgLayout layout, XgLayoutDirection* out);
+
+/**
+ * @brief 把某个子节点设为**绝对定位**（不参与流式排列）。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @param[in] child  子节点控件句柄。
+ * @param[in] rect   目标矩形（父坐标系；不可空）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout/child/rect 无效（rect 为空，或宽高为负）。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @note **绝对定位的子项不参与流式排列**（不占位、不被 gap/track 影响），但**仍然
+ *       是该布局的子项**（可被 `XgLayout_AskGeometry` 读回、可被绘制、可被遍历）。
+ * @note 坐标系与 `XgLayout_AskGeometry()` 一致 ⇒ **父容器的坐标系**。
+ * @note 绝对定位**优先于**流式排列与锚定属性：三者同时存在时以本接口为准。
+ * @note 追加/修改属性**不立即求解**；求解由 `XgLayout_Solve()` 统一触发。
+ * @see XgLayout_ClearAbsolute()
+ * @see XgLayout_AskAbsolute()
+ */
+XgStatus XgLayout_SetAbsolute(XgLayout layout, XgHandle child, const XgRectF* rect);
+
+/**
+ * @brief 查询某个子节点的绝对定位矩形。[STABLE]
+ * @param[in]  layout 布局对象句柄。
+ * @param[in]  child  子节点控件句柄。
+ * @param[out] out    矩形（失败时**不写**）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout/child/out 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_NOT_FOUND   该子节点**不是**绝对定位（未设置过，或已被清除）。
+ * @see XgLayout_SetAbsolute()
+ */
+XgStatus XgLayout_AskAbsolute(XgLayout layout, XgHandle child, XgRectF* out);
+
+/**
+ * @brief 清除某个子节点的绝对定位（使其回到流式排列）。[STABLE]
+ * @param[in] layout 布局对象句柄。
+ * @param[in] child  子节点控件句柄。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    layout/child 无效。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 对象不属于当前线程。
+ * @retval XG_NOT_FOUND   该子节点本来就不是绝对定位。
+ * @see XgLayout_SetAbsolute()
+ */
+XgStatus XgLayout_ClearAbsolute(XgLayout layout, XgHandle child);
 
 #ifdef __cplusplus
 } /* extern "C" */

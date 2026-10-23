@@ -966,6 +966,12 @@ XGUI/Input/Pointer.h	FUNC	XgPointer_SetCapture	XgHandle target
 XGUI/Input/Touch.h	FUNC	XgTouch_AskPoint	int32_t index, XgTouchPoint* out
 XGUI/Input/Touch.h	FUNC	XgTouch_AskPointCount	int32_t* out
 XGUI/Input/Touch.h	FUNC	XgTouch_SetMaxPoints	int32_t max
+XGUI/Layout/Anchor.h	FUNC	XgAnchor_AskItem	XgLayout layout, XgHandle child, XgAnchorItem* out
+XGUI/Layout/Anchor.h	FUNC	XgAnchor_SetItem	XgLayout layout, XgHandle child, const XgAnchorItem* item
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	XgEdge	h
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	XgEdge	v
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	float	offsetH
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	float	offsetV
 XGUI/Layout/Constraint.h	ENUM	XgAxis	XG_AXIS_H	0
 XGUI/Layout/Constraint.h	ENUM	XgAxis	XG_AXIS_V	1
 XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_ADD	3
@@ -1038,15 +1044,22 @@ XGUI/Layout/Grid.h	STRUCT	XgGridSpan	int32_t	rowSpan
 XGUI/Layout/Grid.h	STRUCT	XgGridTrack	float	grow
 XGUI/Layout/Grid.h	STRUCT	XgGridTrack	float	min
 XGUI/Layout/Grid.h	STRUCT	XgGridTrack	float	preferred
+XGUI/Layout/Layout.h	ENUM	XgLayoutDirection	XG_LAYOUT_DIRECTION_LTR	0
+XGUI/Layout/Layout.h	ENUM	XgLayoutDirection	XG_LAYOUT_DIRECTION_RTL	1
 XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_MINIMUM	1
 XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_PREFERRED	0
 XGUI/Layout/Layout.h	FUNC	XgLayout_Arrange	XgLayout layout, XgHandle widget, const XgRectF* rect
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskAbsolute	XgLayout layout, XgHandle child, XgRectF* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskDirection	XgLayout layout, XgLayoutDirection* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskGeometry	XgLayout layout, XgHandle child, XgRectF* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskStats	XgLayout layout, XgLayoutStats* out
 XGUI/Layout/Layout.h	FUNC	XgLayout_AskTrace	XgLayout layout, XgLayoutTrace* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_ClearAbsolute	XgLayout layout, XgHandle child
 XGUI/Layout/Layout.h	FUNC	XgLayout_Dump	XgLayout layout, XgHandle container, char* buf, int32_t cap, int32_t* outBytes
 XGUI/Layout/Layout.h	FUNC	XgLayout_Invalidate	XgLayout layout, XgHandle widget
 XGUI/Layout/Layout.h	FUNC	XgLayout_Measure	XgLayout layout, XgHandle widget, float availWidth, float availHeight, XgMeasureMode mode, XgMeasureResult* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_SetAbsolute	XgLayout layout, XgHandle child, const XgRectF* rect
+XGUI/Layout/Layout.h	FUNC	XgLayout_SetDirection	XgLayout layout, XgLayoutDirection dir
 XGUI/Layout/Layout.h	FUNC	XgLayout_Solve	XgLayout layout, XgHandle container, int32_t* outUnsatisfied
 XGUI/Layout/Layout.h	MACRO	XG_LAYOUT_DEPTH_MAX	1000
 XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	int64_t	arrangeCount
