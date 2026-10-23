@@ -54,6 +54,8 @@
 #  线程:   单线程（只读文件 + 跑测试二进制）
 #  变更:
 #      2026-10-23  rev1  初版（组员·门禁与度量组：文档数字陈旧度审计）
+#      2026-10-24  rev2  修死代码：abi_version 改在 int() 之前解析 ⇒ 版本号陈旧
+#                   不再"结构性不可见"（判据变严；未放宽任何既有判据）
 # =============================================================================
 """XGUI 文档数字陈旧度审计：把"会过期的数字"变成可复算的对账清单。"""
 
@@ -363,15 +365,22 @@ def audit(files: list[str],
             for kind, pattern in CLAIM_PATTERNS:
                 for m in pattern.finditer(norm):
                     text = m.group(1)
-                    try:
-                        claimed = int(text.replace(",", ""))
-                    except ValueError:
-                        continue
+                    # ⚠ **版本号必须先于 int() 单独解析**（"0.9.0" 不是十进制整数）。
+                    #   历史缺陷（2026-10-24 rev2 修）：先 int(text) ⇒ "0.9.0" 抛
+                    #   ValueError ⇒ continue ⇒ 下面的 abi_version 分支**永远不可达**
+                    #   ⇒ "文档写的 ABI 版本 ≠ 公共头实际版本"**结构性不可见**
+                    #   （文档写 0.9.0、实测 0.10.0 也无人喊疼）。
                     if kind == "abi_version":
                         parts = text.split(".")
+                        if len(parts) != 3:
+                            continue
                         claimed = (int(parts[0]) * 10000 + int(parts[1]) * 100
                                    + int(parts[2]))
                     else:
+                        try:
+                            claimed = int(text.replace(",", ""))
+                        except ValueError:
+                            continue
                         # ⚠ **小于阈值的数字不作计数声明**：单个用例的断言增量
                         #   （"+9 断言"）、失败数（"0 失败"）都不是"总量" ⇒
                         #   拿它们去对账必然对不上 ⇒ 只会制造噪声。
