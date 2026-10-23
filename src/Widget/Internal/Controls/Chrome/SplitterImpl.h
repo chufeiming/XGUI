@@ -9,7 +9,6 @@
  *  说明:
  *      **本头是 Internal 私有头**：禁止被任何公共头 include（17 篇 §1）。
  *      公共 API 只暴露句柄与 `XgSplitter_*` 十二个冻结导出。
- *
  *      **默认绘制的接线点**：`XgWidgetCore_PaintTree()` 在控件既无绘制回调又无
  *      钩子表时**什么都不画**——kind 默认绘制需要核心在派发处补一次按 kind 的
  *      分派。本头提供 `XgISplitter_DefaultPaint()`，签名与 `XgWidgetPaintFn`
@@ -35,6 +34,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 分割器控件真实实现）
+ *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_CHROME_SPLITTERIMPL_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_CHROME_SPLITTERIMPL_H

@@ -9,7 +9,6 @@
  *  说明:
  *      **本头是 Internal 私有头**：禁止被任何公共头 include（17 篇 §1）。
  *      公共 API 只暴露句柄与 `XgView_*` 七个冻结导出。
- *
  *      **为什么需要内部几何注入口**：可见区间的计算公式是
  *      `first = floor(scrollOffset / rowHeight)`、
  *      `last = first + ceil(viewportHeight / rowHeight) - 1`，三个输入分别来自
@@ -39,6 +38,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 虚拟化视图真实实现）
+ *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_VIEWIMPL_H
 #define XGUI_WIDGET_INTERNAL_VIEWIMPL_H

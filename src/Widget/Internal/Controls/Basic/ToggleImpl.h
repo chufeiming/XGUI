@@ -9,7 +9,6 @@
  *  说明:
  *      **本头是 Internal 私有头**：禁止被任何公共头 include（17 篇 §1）。
  *      公共 API 只暴露句柄与 `XgToggle_*` 七个冻结导出。
- *
  *      **勾选态的"唯一存储"是交互状态位**（冻结头说明）：`XG_STATE_CHECKED` /
  *      `XG_STATE_INDETERMINATE` 是勾选态的**唯一存储**，控件**不得缓存第二份**
  *      ⇒ `XgToggle_AskCheckState()` 从状态位**推导**，不读缓存。外部经
@@ -33,6 +32,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：开关真实实现）
+ *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_TOGGLEIMPL_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_BASIC_TOGGLEIMPL_H
