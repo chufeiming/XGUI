@@ -247,8 +247,12 @@ const PanelStyleCache* panelStyleSnapshot(XgWidget w, PanelState* state,
     }
     cacheMissCounter().fetch_add(1, std::memory_order_relaxed);
     /* ③ 慢路径：取回属性值（一次加锁）⇒ 重算内容区与外观色 ⇒ 回填缓存。 */
-    XgStyleValue values[kPanelPropCount];
-    bool present[kPanelPropCount];
+    /* ⚠ **零初始化**（兜底）：`XgI_StyleAskProps` 的契约是"写满两个出参"，但它
+     *   在**参数非法**时会直接返回 `XG_BAD_PARAM` 而**不写**出参 ⇒ 调用方若照样
+     *   读缓冲就会读到未初始化内存。故本处零初始化（契约修在 `Style.cpp`，
+     *   这里只做兜底）。 */
+    XgStyleValue values[kPanelPropCount] = {};
+    bool present[kPanelPropCount] = {};
     uint64_t freshGeneration = 0u;
     (void)xgui_style::XgI_StyleAskProps(w, kPanelStyleProps, kPanelPropCount, values, present,
                                         &freshGeneration);

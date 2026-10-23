@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "Framework/Assert.h"
+#include "Framework/NoSanitizeEnum.h"
 #include "Framework/Runner.h"
 
 #include "Shell/Internal/ShellBackend.h"
@@ -83,6 +84,21 @@ void resetShell() {
 /// 造一个应用实例句柄（L9 尚未实现 ⇒ 句柄是不透明令牌）。
 XgApplication makeApp(uint32_t token) {
     return XgHandle_Make(token, 1u, 4u);
+}
+
+/// 造一个**越界**的通知级别并调用发送入口（**必须整体 no_sanitize**）。
+///
+/// ⚠ 越界枚举值按 C++ 标准就是 UB，UBSan 的 enum 检查会报"load of value 9,
+///   which is not a valid value for type"——而本用例要验证的恰恰是"越界的级别
+///   必须被拒"⇒ 这个 UB 是**被测行为本身**，不是缺陷。故把产生与传递该值的
+///   代码整体排除出 UBSan（先例：`tests/Unit/Widget/TestScroll.cpp`）。
+XGUI_TEST_NO_SANITIZE_ENUM
+XgStatus sendInvalidLevel(XgApplication app) {
+    /* 造一个越界的级别值（按位复制，绕开编译期的枚举范围检查） */
+    XgNotifyLevel invalid = XG_NOTIFY_INFO;
+    const unsigned char raw = 9u;
+    memcpy(&invalid, &raw, sizeof(raw));
+    return XgNotify_Send(app, invalid, "标题", "正文");
 }
 
 }  // namespace
@@ -162,11 +178,8 @@ XG_TEST(ShellNotify, SendRejectsInvalidLevel) {
     XgI_Shell_SetNotifyBackend(&kFakeBackend, nullptr);
 
     const XgApplication app = makeApp(9u);
-    XgNotifyLevel invalid = XG_NOTIFY_INFO;
-    /* 造一个越界的级别值（按位复制，绕开编译期的枚举范围检查） */
-    const unsigned char raw = 9u;
-    memcpy(&invalid, &raw, sizeof(raw));
-    CHECK_EQ(XgNotify_Send(app, invalid, "标题", "正文"), XG_RANGE);
+    /* 越界的级别值 ⇒ 被拒（造值与传递都在 no_sanitize 的辅助函数里） */
+    CHECK_EQ(sendInvalidLevel(app), XG_RANGE);
     CHECK_EQ(gNotify.sendCount, 0);
 
     CHECK_EQ(XgNotify_Send(app, XG_NOTIFY_CRITICAL, "标题", "正文"), XG_OK);

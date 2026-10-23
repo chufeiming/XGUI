@@ -39,6 +39,7 @@
 #include <thread>
 
 #include "Framework/Assert.h"
+#include "Framework/NoSanitizeEnum.h"
 #include "Framework/Runner.h"
 
 #include "XGUI/Core/Mem.h"
@@ -82,8 +83,12 @@ XgMenuEntryOpts makeOpts(const char* label, XgMenuEntryKind kind, uint32_t flags
 
 /// 造一个"非法枚举值"：按位复制，绕开编译期的枚举取值范围检查
 /// （GCC 给稠密枚举用最小位宽的底层类型，越界字面量会被 -Wconversion 拒绝）。
+/// ⚠ **必须整体 no_sanitize("undefined")**：越界枚举值按 C++ 标准就是 UB，UBSan
+///   的 enum 检查会报"load of value 9, which is not a valid value for type"——
+///   而本用例要验证的恰恰是"收到范围外的取值必须被拒"⇒ 这个 UB 是**被测行为
+///   本身**，不是缺陷。故把产生与传递该值的代码整体排除出 UBSan。
 template <typename T>
-T invalidEnum(unsigned char raw) {
+XGUI_TEST_NO_SANITIZE_ENUM T invalidEnum(unsigned char raw) {
     T value = static_cast<T>(0);
     const size_t n = (sizeof(value) < sizeof(raw)) ? sizeof(value) : sizeof(raw);
     memcpy(&value, &raw, n);

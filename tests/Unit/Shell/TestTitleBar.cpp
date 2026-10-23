@@ -29,6 +29,7 @@
 #include <thread>
 
 #include "Framework/Assert.h"
+#include "Framework/NoSanitizeEnum.h"
 #include "Framework/Runner.h"
 
 #include "Shell/Internal/ShellBackend.h"
@@ -69,6 +70,19 @@ bool gAllowSelfDraw = true;
 bool decorProvider(void* user) {
     (void)user;
     return gAllowSelfDraw;
+}
+
+/// 造一个**越界**的按钮标识并调用可见性设置入口（**必须整体 no_sanitize**）。
+///
+/// ⚠ 理由同 `TestNotify.cpp`：越界枚举值按 C++ 标准就是 UB，而本用例要验证的
+///   恰恰是"越界的按钮标识必须被拒"⇒ 这个 UB 是**被测行为本身**，不是缺陷。
+XGUI_TEST_NO_SANITIZE_ENUM
+XgStatus setInvalidButtonVisible(XgWindow window) {
+    /* 造一个越界的按钮标识（按位复制，绕开编译期的枚举范围检查） */
+    XgTitleBarButton invalid = XG_TITLEBAR_CLOSE;
+    const unsigned char raw = 9u;
+    memcpy(&invalid, &raw, sizeof(raw));
+    return XgTitleBar_SetButtonVisible(window, invalid, false);
 }
 
 }  // namespace
@@ -203,11 +217,8 @@ XG_TEST(ShellTitleBar, SetButtonVisibleRejectsInvalidButton) {
     const XgTitleBarLayout layout = makeLayout();
     CHECK_EQ(XgTitleBar_SetLayout(window, &layout), XG_OK);
 
-    /* 造一个越界的按钮标识（按位复制，绕开编译期的枚举范围检查） */
-    XgTitleBarButton invalid = XG_TITLEBAR_CLOSE;
-    const unsigned char raw = 9u;
-    memcpy(&invalid, &raw, sizeof(raw));
-    CHECK_EQ(XgTitleBar_SetButtonVisible(window, invalid, false), XG_BAD_PARAM);
+    /* 越界的按钮标识 ⇒ 被拒（造值与传递都在 no_sanitize 的辅助函数里） */
+    CHECK_EQ(setInvalidButtonVisible(window), XG_BAD_PARAM);
     CHECK_EQ(XgTitleBar_SetButtonVisible(XG_HANDLE_NULL, XG_TITLEBAR_CLOSE, false), XG_BAD_PARAM);
 
     /* 负例没有改布局 */

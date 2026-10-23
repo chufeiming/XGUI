@@ -32,6 +32,7 @@
  *      2026-10-20  rev1  初版（L7 分隔线控件真实实现）
  *============================================================================*/
 #include "Framework/Assert.h"
+#include "Framework/NoSanitizeEnum.h"
 #include "Framework/Runner.h"
 
 #include <string.h>
@@ -66,8 +67,12 @@ void destroyWidget(XgWidget widget) {
 /// @tparam E 枚举类型。
 /// @param[in] raw 原始位值。
 /// @return 位值为 raw 的枚举值。
+/// ⚠ **必须整体 no_sanitize("undefined")**：越界枚举值按 C++ 标准就是 UB，UBSan
+///   的 enum 检查会报"load of value 7, which is not a valid value for type"——
+///   而本用例要验证的恰恰是"收到范围外的取值必须被拒"⇒ 这个 UB 是**被测行为
+///   本身**，不是缺陷。故把产生与传递该值的代码整体排除出 UBSan。
 template <typename E>
-E invalidEnum(int32_t raw) {
+XGUI_TEST_NO_SANITIZE_ENUM E invalidEnum(int32_t raw) {
     E value;
     memcpy(&value, &raw, sizeof(value));
     return value;

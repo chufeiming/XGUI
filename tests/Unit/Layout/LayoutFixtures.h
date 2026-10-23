@@ -29,6 +29,8 @@
 
 #include <string.h>
 
+#include "Framework/NoSanitizeEnum.h"
+
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Layout/Constraint.h"
 
@@ -45,8 +47,13 @@ constexpr uint32_t kFakeWidgetPartition = 30u;
 ///       结果未指定，因为 99 在枚举范围外"）。而测试要验证的恰恰是"收到范围外
 ///       的取值必须被拒"⇒ 必须能造出这样的值。枚举的底层类型是 int（4 字节，
 ///       与 int32_t 一致），故按位拷贝是良定义的。
+/// ⚠ **必须整体 no_sanitize("undefined")**：越界枚举值按 C++ 标准就是 UB，UBSan
+///   的 enum 检查会报"load of value 42, which is not a valid value for type"——
+///   而本用例要验证的恰恰是"收到范围外的取值必须被拒"⇒ 这个 UB 是**被测行为
+///   本身**，不是缺陷。故把产生与传递该值的代码整体排除出 UBSan（先例：
+///   `tests/Unit/Widget/TestScroll.cpp` 的同名辅助函数同款写法）。
 template <typename Enum>
-Enum outOfRangeEnum(int32_t raw) {
+XGUI_TEST_NO_SANITIZE_ENUM Enum outOfRangeEnum(int32_t raw) {
     Enum value = static_cast<Enum>(0);
     memcpy(&value, &raw, sizeof(value));
     return value;

@@ -2171,6 +2171,23 @@ XgStatus XgI_StyleAskGeneration(XgHandle widget, uint64_t* generation) {
     return XG_OK;
 }
 
+/// 写满"一个属性都没命中"的出参（`present` 全 false + `values` 全零）。
+///
+/// ⚠ **契约**（见 `StyleEngine.h` 的 `@param[out]` 约定）：本接口**必须**写满两个
+///   出参——调用方的缓冲是**未初始化**的 ⇒ 少写一个位置 = 调用方读到未初始化内存。
+///   "控件未在样式引擎登记"与"生效链无表"两条**早返回**路径同样适用（契约注释
+///   ①② 已写明这两种情形一律 `present=false` ⇒ 调用方回落 kind 默认值）。
+///
+/// @param[out] values 属性值序列（逐位置写零值）。
+/// @param[out] present 命中标记序列（逐位置写 false）。
+/// @param[in]  count  属性个数。
+static void writeAbsentProps(XgStyleValue* values, bool* present, int32_t count) {
+    for (int32_t i = 0; i < count; ++i) {
+        present[i] = false;
+        values[i] = XgStyleValue{};
+    }
+}
+
 XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t count,
                             XgStyleValue* values, bool* present, uint64_t* generation) {
     if (props == nullptr || values == nullptr || present == nullptr || generation == nullptr ||
@@ -2192,6 +2209,7 @@ XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t 
     /* ② 控件未登记 ⇒ 无从匹配选择器 ⇒ 一律回落 kind 默认值。 */
     const int32_t index = findBinding(eng, widget);
     if (index < 0) {
+        writeAbsentProps(values, present, count);  /* 早返回**也**要写满出参（契约） */
         return XG_OK;
     }
     /* ③ 读产物前先校交互状态版本（A-048）：版本变了 ⇒ 产物作废 ⇒ 重编译
@@ -2200,6 +2218,7 @@ XgStatus XgI_StyleAskProps(XgHandle widget, const XgStylePropId* props, int32_t 
     const StyleBinding& binding = bindingAt(eng, index);
     *generation = binding.tableGeneration;
     if (sheet == XG_HANDLE_NULL) {
+        writeAbsentProps(values, present, count);  /* 早返回**也**要写满出参（契约） */
         return XG_OK;
     }
     /* ④ 逐属性二分查找（属性表按 prop 升序）。

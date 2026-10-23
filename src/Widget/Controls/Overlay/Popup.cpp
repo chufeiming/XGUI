@@ -52,6 +52,7 @@
 #include <cmath>
 #include <mutex>
 #include <new>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -428,12 +429,25 @@ XgStatus XgPopup_Show(XgPopup popup, const XgPopupOpts* spec) {
     if (spec != nullptr && (spec->flags & ~kKnownFlags) != 0u) {
         return XG_BAD_PARAM;  /* 含未定义标志位 */
     }
-    if (spec != nullptr
-        && spec->placement != XG_POPUP_PLACEMENT_POINTER
-        && spec->placement != XG_POPUP_PLACEMENT_ABSOLUTE
-        && spec->placement != XG_POPUP_PLACEMENT_RELATIVE
-        && spec->placement != XG_POPUP_PLACEMENT_CENTER) {
-        return XG_BAD_PARAM;
+    /* ⚠ **按位**读出放置策略再**比数值**（全程不做"枚举左值转换"）：
+     *   `placement` 是**枚举结构体成员** ⇒ 它的每一次 load 都会被 UBSan 的
+     *   enum 检查插桩（"load of value N, which is not a valid value for type"）。
+     *   而本函数必须能**拒收越界取值**（公共面是纯 C ABI ⇒ C 侧可传任意整数）
+     *   ⇒ 越界值恰恰是本函数的**输入** ⇒ 不能把它当枚举读。
+     *   故按位拷进该枚举的**底层类型**再比数值：零 ABI、不加编译属性、
+     *   引擎其余代码仍受 UBSan 全量保护。 */
+    XgPopupPlacement placement = XG_POPUP_PLACEMENT_POINTER;
+    if (spec != nullptr) {
+        using PlacementRaw = std::underlying_type_t<XgPopupPlacement>;
+        PlacementRaw raw = static_cast<PlacementRaw>(0);
+        memcpy(&raw, &spec->placement, sizeof(raw));
+        if (raw != static_cast<PlacementRaw>(XG_POPUP_PLACEMENT_POINTER)
+            && raw != static_cast<PlacementRaw>(XG_POPUP_PLACEMENT_ABSOLUTE)
+            && raw != static_cast<PlacementRaw>(XG_POPUP_PLACEMENT_RELATIVE)
+            && raw != static_cast<PlacementRaw>(XG_POPUP_PLACEMENT_CENTER)) {
+            return XG_BAD_PARAM;  /* 越界的放置策略 */
+        }
+        placement = static_cast<XgPopupPlacement>(raw);
     }
     PopupState* state = nullptr;
     XgStatus st = acquireWithSemantics(popup, &state);
@@ -467,7 +481,7 @@ XgStatus XgPopup_Show(XgPopup popup, const XgPopupOpts* spec) {
             }
         }
         if (spec != nullptr) {
-            state->placement = spec->placement;
+            state->placement = placement;
             state->flags = spec->flags;
             state->x = spec->x;
             state->y = spec->y;
