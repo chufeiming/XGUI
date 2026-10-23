@@ -173,6 +173,27 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Golden/GoldenTest.cpp")
     set_tests_properties(xgui_golden PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# ── G-构建覆盖门禁（构建覆盖面：源文件"从不被任何目标编译"） ─────────────
+#
+#  它回答一个其它门禁**回答不了**的问题："这个源文件真的被任何目标编译了吗？"
+#  本仓真实发生过同族事故：某架构的源码**从不被任何门禁编译** ⇒ 它的编译/链接
+#  回归**永远不会被发现**；而因为其它门禁全绿 ⇒ **看起来一切正常**。
+#  ⇒ "全绿"本身没有信息量：静默缺口的表现恰恰就是全绿。
+#
+#  ⚠ **显式传 `--build-dir=${CMAKE_BINARY_DIR}`**：门禁要读**正在被测的那棵树**
+#    的编译命令（而不是仓库里另一棵可能过期的树 ⇒ 过期会被如实标成"疑似过期"，
+#    不会伪装成覆盖缺口）。
+#  ⚠ 它返回 77 = SKIPPED（读不到构建树 / 没有证据）⇒ 显式声明 SKIP 语义，
+#    **不得**显示成 Failed（"读不到"与"门禁坏了"的处置完全不同），也**不得**
+#    当成绿。
+if(Python3_EXECUTABLE AND EXISTS "${XGUI_TOOLS_DIR}/buildcover.py")
+    add_test(NAME xgui_gate_buildcover
+             COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/buildcover.py"
+                     --build-dir=${CMAKE_BINARY_DIR}
+             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(xgui_gate_buildcover PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ── 模糊测试层（L5 模糊测试：tests/Fuzz） ──────────────────────────────────
 #
 # ⚠ **为什么放在最后**：Fuzz 子目录**自包含**（自己定义目标、自己注册 ctest

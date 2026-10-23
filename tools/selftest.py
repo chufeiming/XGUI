@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -653,6 +654,76 @@ def mut_coverage_stats(root: str) -> str:
     return "把 14 篇 §11 的「能力项总数」从 %s 手工改成 %s" % (old, new)
 
 
+# ── G-构建覆盖：构建覆盖面门禁的负例 ─────────────────────────────────────
+# ⚠ 自检的副本里**没有 build/**（copytree 忽略 build*）⇒ 门禁会如实报
+#   「无法判定」（77 = SKIPPED）⇒ 负例就无从谈起 ⇒ 必须先**合成**一棵
+#   构建树（compile_commands.json 列出全部源文件），再由施加器制造缺口。
+# ⚠ 合成树里必须写 CMakeCache.txt（CMAKE_HOME_DIRECTORY = 副本根）⇒ 门禁的
+#   "这棵树是不是本仓的"核验才不会被别的隔离副本的树顶掉。
+
+
+def setup_buildcover_tree(root: str) -> str:
+    """在副本里装一棵**合成构建树**：compile_commands.json 列出全部源文件。"""
+    src_dir = os.path.join(root, "src")
+    files: list[str] = []
+    for dirpath, _dirs, names in os.walk(src_dir):
+        for fn in names:
+            if fn.endswith((".c", ".cpp")):
+                files.append(os.path.join(dirpath, fn))
+    files.sort()
+    tree = os.path.join(root, "build", "cov")
+    os.makedirs(tree, exist_ok=True)
+    entries = [{"file": p, "command": "g++ -c %s" % p} for p in files]
+    with open(os.path.join(tree, "compile_commands.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=1)
+    with open(os.path.join(tree, "CMakeCache.txt"), "w", encoding="utf-8") as f:
+        f.write("CMAKE_HOME_DIRECTORY:INTERNAL=%s\n" % root)
+        f.write("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+    return tree
+
+
+def mut_buildcover_drop_from_tree(root: str) -> str:
+    """G-构建覆盖：把一个**真实存在**的源文件从构建树的编译命令里删掉。
+
+    ⇒ 它仍在仓库里、却从不被任何目标编译 ⇒ 门禁必须判红并**点名它**。
+    """
+    p = os.path.join(root, "build", "cov", "compile_commands.json")
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        entries = json.load(f)
+    victim = None
+    suffix = os.path.join("src", "Core", "Status.cpp")
+    for e in entries:
+        if e.get("file", "").endswith(suffix):
+            victim = e
+            break
+    if victim is None:
+        return ""
+    entries.remove(victim)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=1)
+    return ("把 src/Core/Status.cpp 从构建树的编译命令里删掉"
+            "（它仍在仓库里 ⇒ 从不被任何目标编译）")
+
+
+def mut_buildcover_uncollected(root: str) -> str:
+    """G-构建覆盖：新增一个**不在任何收集目录**下的源文件。
+
+    这正是本仓真实事故的形态："某架构的源码从不被任何门禁编译" ⇒ 它的
+    编译/链接回归永远不会被发现，而其它门禁全绿 ⇒ 看起来一切正常。
+    """
+    d = os.path.join(root, "src", "__Selftest_Uncollected")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "NeverBuilt.cpp")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write("/* 自检用：位于任何收集目录之外 ⇒ 永远不会被任何目标编译 */\n"
+                "int xgui_selftest_never_built(void) { return 0; }\n")
+    return ("新增 src/__Selftest_Uncollected/NeverBuilt.cpp"
+            "（不在 CMake 的收集范围 ⇒ 永远不会被编译）")
+
+
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词[, 装置]) ─────────
 CASES = [
     ("G-覆盖/手工改统计数字", "coverage.py", (), mut_coverage_stats, "不一致"),
@@ -693,6 +764,14 @@ CASES = [
      "APP_SELFTEST_GHOST"),
     ("G-码登记/登记文本与宏名不一致", "coderegcheck.py", (), mut_coderegcheck_text,
      "名称不一致"),
+    # G-构建覆盖：两条负例分别对应两种缺口形态（真缺口 / 永久缺口）。
+    # ⚠ 装置（合成构建树）是**必需**的：副本里没有 build/ ⇒ 门禁会报 77。
+    ("G-构建覆盖/源文件从不被任何目标编译", "buildcover.py",
+     ("--build-dir", "build/cov"), mut_buildcover_drop_from_tree,
+     "src/Core/Status.cpp", setup_buildcover_tree),
+    ("G-构建覆盖/目录不被任何目标收集", "buildcover.py",
+     ("--build-dir", "build/cov"), mut_buildcover_uncollected,
+     "src/__Selftest_Uncollected/NeverBuilt.cpp", setup_buildcover_tree),
 ]
 
 # G6 负例（需要 POSIX 可执行脚本 ⇒ Windows 侧不挂载，见上面的显式提示）
@@ -880,18 +959,35 @@ def reg_gates_ctest_consistency(root: str) -> tuple[bool, str]:
     ⚠ 还要**自证会咬**：光断言"当前相等"不证明这条断言有用——若比较器恒返回
     相等，它也永远绿。⇒ 追加一次**人为破坏**（从 CMakeLists 文本里删掉
     `asan_gate.py` 的登记）⇒ 两个集合必须立刻不相等（不咬 ⇒ 判据坏了）。
+
+    ⚠ **扫描范围含 `tests/CMakeLists.txt`**（2026-10-23 补）：门禁条目**可以**
+      登记在子目录的 CMakeLists 里（例：G-构建覆盖门禁登记在 `tests/`）。
+      ⇒ 只扫根 CMakeLists.txt 的话，"登记在子目录的门禁"对这条断言**完全
+      不可见** ⇒ 断言会对它失明（新增门禁只登记在子目录 ⇒ 断言照样绿 ⇒
+      失明重现）。⇒ 两侧都扫，集合取并集。
     """
     gates = _load_gates(root)
-    with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
-        cmake_text = f.read()
-    ctest = ctest_gate_scripts(cmake_text)
+    ctest_files = ("CMakeLists.txt", os.path.join("tests", "CMakeLists.txt"))
+    texts: dict[str, str] = {}
+    for rel in ctest_files:
+        p = os.path.join(root, rel)
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                texts[rel] = f.read()
+    ctest: set[str] = set()
+    for text in texts.values():
+        ctest |= ctest_gate_scripts(text)
     mine = {script for _code, script, _desc in gates.GATES}
     only_mine = sorted(mine - ctest)
     only_ctest = sorted(ctest - mine)
     # 自证会咬：抽掉一个门禁的 ctest 登记 ⇒ 必须被抓出来
     broken = re.sub(r"list\s*\(\s*APPEND\s+XGUI_GATE_SCRIPTS\s+asan_gate\.py\s*\)",
-                    "", _strip_cmake_comments(cmake_text))
+                    "", _strip_cmake_comments(texts.get("CMakeLists.txt", "")))
     broken_set = ctest_gate_scripts(broken)
+    for rel, text in texts.items():
+        if rel == "CMakeLists.txt":
+            continue
+        broken_set |= ctest_gate_scripts(text)
     bites = ("asan_gate.py" not in broken_set) and (broken_set != mine)
     ok = not only_mine and not only_ctest and bites
     return ok, ("编排 %d 项 / ctest 门禁类 %d 项；只在编排=%s；只在 ctest=%s；"
@@ -1032,6 +1128,35 @@ def reg_benchgate_absent_suite(root: str) -> tuple[bool, str]:
     return True, "缺席洞负例套件全绿（%d 条 PASS）" % passed
 
 
+def reg_stalenum_neg(root: str) -> tuple[bool, str]:
+    """文档数字陈旧度审计（`tools/stalenum.py`）的**判别力**必须完好。
+
+    ⚠ 这条负例跑的是**副本里**的 `tools/stalenum_neg.py`（脚本按 `__file__`
+      推导 REPO）⇒ 既不会串到宿主仓库的模块缓存，也不会测到宿主那份。
+    ⚠ 夹具**自带合成实测值** ⇒ 副本里没有 build/ 也能跑 ⇒ 自检不会因为
+      "跑不了"而变成"永远绿"。
+    """
+    script = os.path.join(root, "tools", "stalenum_neg.py")
+    if not os.path.isfile(script):
+        return False, "缺少负例脚本：%s" % script
+    try:
+        proc = subprocess.run([sys.executable, script], cwd=root,
+                              capture_output=True, text=True, errors="replace",
+                              timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "跑负例脚本失败：%s" % exc
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode == 77:
+        return False, "本机跑不了该负例（rc=77）"
+    if proc.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
+        return False, "负例套件 rc=%d：%s" % (proc.returncode, " / ".join(tail))
+    if "PASS" not in out:
+        return False, "负例套件输出里找不到「PASS」"
+    passed = sum(1 for ln in out.splitlines() if "[OK ]" in ln)
+    return True, "文档数字陈旧度审计负例套件全绿（%d 条 OK）" % passed
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -1039,6 +1164,7 @@ REGRESSIONS = [
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
+    ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
