@@ -32,7 +32,7 @@
  *      （**传播中被确定**的变量数，硬软两段合计）。⚠ **实现是一趟传播、没有多轮
  *      迭代** ⇒ "迭代次数"只能对应前者，"传播步数"对应后者（不得凭空造字段）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、layout/constraint（仅允许向下或同层依赖）
+ *  依赖:   core/status、core/handle、layout/constraint、layout/layout（同层或向下）
  *  导出:   无（内部契约；实现见 src/Layout/Engine.cpp）
  *  不变量: 求解输出与输入节点**同序同长**；节点[0] 为容器锚点；
  *          失败时 status 非 XG_OK 且不产出位置
@@ -42,6 +42,8 @@
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
  *      2026-10-22  rev2  求解结果追加 variableCount / propagationSteps 两个传播轨迹
  *                       计数（单次求解的可解释性读回口，见公共头 XgLayout_AskTrace）
+ *      2026-10-23  rev3  求解入口追加**逻辑方向**参数（批次 5 B5-2）：方向只影响
+ *                       水平轴的逻辑边解释，约束本身不用重写（08 篇 §8）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_SOLVER_H
 #define XGUI_LAYOUT_INTERNAL_SOLVER_H
@@ -53,6 +55,7 @@
 #include "XGUI/Core/Handle.h"
 #include "XGUI/Core/Status.h"
 #include "XGUI/Layout/Constraint.h"
+#include "XGUI/Layout/Layout.h"
 
 namespace xgui {
 namespace layout {
@@ -87,11 +90,15 @@ struct SolveResult {
 ///
 /// @param[in]  constraints 容器的约束表（只取参与求解的项）。
 /// @param[in]  nodes      节点表；**nodes[0] 必须是容器锚点**。
+/// @param[in]  direction  布局的逻辑方向（**只影响水平轴**的逻辑边解释）。
 /// @param[out] out        求解结果（失败时只写 status 与诊断计数）。
 /// @return XG_OK 成功；XG_LAYOUT_CYCLE 约束图成环；XG_LAYOUT_INFEASIBLE 硬约束互斥。
 /// @note 失败时**不产出位置**（调用方不得使用半成品几何）。
+/// @note 方向是**求解期**的物理解释：约束图里写的是逻辑边（START/END），方向
+///       翻转时约束本身不用重写（08 篇 §8）。
 XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
                               const std::vector<SolveNode>& nodes,
+                              XgLayoutDirection direction,
                               SolveResult& out);
 
 }  // namespace layout

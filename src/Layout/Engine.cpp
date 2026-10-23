@@ -33,6 +33,16 @@
  *      **管理器的几何是"约束图的预设"**：Flex / Grid / Stack 的摆放先算出来，
  *      再由**显式约束的求解结果覆盖位置**（显式声明优先于预设）。
  *
+ *      **方向翻转只发生在"边的物理解释"这一层**（`edgeOffsetOf`）：约束图里写的
+ *      是**逻辑边**（START/END），方向翻转时约束本身不用重写，只有"起止"的
+ *      物理含义翻转（08 篇 §8）⇒ 同一份约束在 LTR/RTL 下自动得到镜像摆放。
+ *      锚定规格展开出的约束边同样走这条路径（AnchorRules.h）⇒ **同一份锚定
+ *      规格在 LTR/RTL 下写法不变**。
+ *
+ *      **锚定与绝对定位的落点**：锚定在求解前展开成两条约束边（与 Flex/Grid
+ *      同源）；绝对定位的子项在 `layoutChildren` 里被**移出流式排列**但保留在
+ *      子项序列里（⇒ 仍是该布局的子项，可读回 / 可遍历）。
+ *
  *      **传播轨迹的计数点**（08 篇 §3.4 的可解释性 ⇒ 公共头 XgLayout_AskTrace）：
  *        · `variableCount`     ← `varCount`（节点数 × 2 轴），即"参与求解的变量数"；
  *        · `propagationSteps`  ← **传播中新确定**的变量数：硬约束段 + 软约束段两处
@@ -53,7 +63,12 @@
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
  *      2026-10-22  rev2  求解器产出传播轨迹计数（variableCount / propagationSteps），
  *                       供公共头 XgLayout_AskTrace 读回（单次求解的可解释性）
+ *      2026-10-23  rev3  批次 5 B5-1/B5-2/B5-3 的求解侧落地：边的物理解释**方向
+ *                       感知**（edgeOffsetOf 是方向翻转的唯一落点）；锚定规格在
+ *                       求解前展开成约束边；绝对定位子项移出流式排列但保留子项
+ *                       身份；新增"绑定子树全量失效"（方向切换 ⇒ 重排）
  *============================================================================*/
+#include "Layout/Internal/AnchorRules.h"
 #include "Layout/Internal/ConstraintStore.h"
 #include "Layout/Internal/Geometry.h"
 #include "Layout/Internal/LayoutStore.h"
@@ -101,13 +116,24 @@ struct SolveEdge {
     bool    dropped = false;    ///< true = 已被放弃（计入未满足数）
 };
 
-/// 边相对控件起点的偏移。
-float edgeOffsetOf(XgEdge edge, float size, float baseline) {
+/// 边相对控件起点的偏移（**方向感知**：水平轴的 START/END 是**逻辑边**）。
+///
+/// @param[in] edge      边。
+/// @param[in] size      控件在该轴上的尺寸。
+/// @param[in] baseline  基线偏移（仅 BASELINE 边用）。
+/// @param[in] rtl       水平轴是否处于 RTL（逻辑起 = 右、逻辑止 = 左）。
+/// @param[in] axisIndex 轴下标（0 = 水平，1 = 垂直）。
+/// @return 边相对控件起点的偏移。
+/// @note **方向只影响水平轴**：垂直轴的 START=上、END=下恒定（08 篇 §8）。
+/// @note 这是**方向翻转的唯一落点**：约束图里写的是逻辑边（START/END），
+///       方向翻转时约束本身不用重写，只有"起止"的物理解释翻转 ⇒ 同一份约束
+///       在 LTR / RTL 下自动得到镜像的摆放。
+float edgeOffsetOf(XgEdge edge, float size, float baseline, bool rtl, int32_t axisIndex) {
     switch (edge) {
         case XG_EDGE_START:
-            return 0.0f;
+            return (axisIndex == 0 && rtl) ? size : 0.0f;
         case XG_EDGE_END:
-            return size;
+            return (axisIndex == 0 && rtl) ? 0.0f : size;
         case XG_EDGE_CENTER:
             return size * 0.5f;
         case XG_EDGE_BASELINE:
@@ -135,6 +161,7 @@ int32_t varIndexOf(int32_t nodeIndex, int32_t axisIndex) {
 
 XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
                               const std::vector<SolveNode>& nodes,
+                              XgLayoutDirection direction,
                               SolveResult& out) {
     out.status = XG_OK;
     out.unsatisfied = 0;
@@ -147,6 +174,8 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
     if (nodes.empty()) {
         return XG_BAD_PARAM;
     }
+    /* 方向只影响**水平轴**的逻辑边解释（08 篇 §8）：默认 LTR ⇒ 既有行为不变。 */
+    const bool rtl = (direction == XG_LAYOUT_DIRECTION_RTL);
 
     /* 节点下标查找（句柄 → 下标）。 */
     std::unordered_map<XgHandle, int32_t> indexOf;
@@ -194,8 +223,8 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
                                          : nodes[static_cast<size_t>(toIndex)].sizeV;
         const float baseFrom = nodes[static_cast<size_t>(fromIt->second)].baseline;
         const float baseTo = nodes[static_cast<size_t>(toIndex)].baseline;
-        const float offFrom = edgeOffsetOf(c.fromEdge, sizeFrom, baseFrom);
-        const float offTo = edgeOffsetOf(c.toEdge, sizeTo, baseTo);
+        const float offFrom = edgeOffsetOf(c.fromEdge, sizeFrom, baseFrom, rtl, axis);
+        const float offTo = edgeOffsetOf(c.toEdge, sizeTo, baseTo, rtl, axis);
 
         SolveEdge edge;
         edge.source = varIndexOf(toIndex, axis);
@@ -840,6 +869,10 @@ void placeGrid(const LayoutObject& obj, const XgRectF& rect,
 }
 
 /// Stack 的子项摆放（默认四边钉到容器；按对齐缩放）。
+///
+/// @note **水平对齐是逻辑的**（08 篇 §13.2："水平对齐对应 XG_AXIS_H 的起止边——
+///       逻辑方向而非物理左右"）：RTL 下"起始边"= 右、"终止边"= 左 ⇒ 对齐编码
+///       本身不随方向改变，只随方向改变而解释不同。
 void placeStack(const LayoutRegistry& reg, const LayoutObject& obj,
                 const XgRectF& rect, const std::vector<XgHandle>& children,
                 std::vector<XgRectF>& outRects) {
@@ -847,11 +880,20 @@ void placeStack(const LayoutRegistry& reg, const LayoutObject& obj,
     outRects.assign(count, rect);
     const int32_t hAlign = stackAlignPart(obj.stackAlign, 0);
     const int32_t vAlign = stackAlignPart(obj.stackAlign, kStackAlignVShift);
+    /* 逻辑对齐 ⇒ 物理对齐（RTL 下起止互换；居中与拉伸与方向无关）。 */
+    int32_t hPhysical = hAlign;
+    if (isRtlLayout(obj)) {
+        if (hAlign == kStackAlignStart) {
+            hPhysical = kStackAlignEnd;
+        } else if (hAlign == kStackAlignEnd) {
+            hPhysical = kStackAlignStart;
+        }
+    }
     for (size_t i = 0u; i < count; ++i) {
         const float w = knownSizeOf(reg, children[i], 0);
         const float h = knownSizeOf(reg, children[i], 1);
         XgRectF out = rect;
-        switch (hAlign) {
+        switch (hPhysical) {
             case kStackAlignCenter:
                 out.origin.x = rect.origin.x + (rect.size.width - w) * 0.5f;
                 out.size.width = w;
@@ -1125,13 +1167,7 @@ void layoutChildren(const LayoutRegistry& reg, const WidgetNode& node,
                     std::vector<XgRectF>& outRects) {
     outChildren.clear();
     outRects.clear();
-    const LayoutObject* obj = nullptr;
-    if (!XgHandle_IsNull(node.boundLayout)) {
-        auto objIt = reg.layouts.find(node.boundLayout);
-        if (objIt != reg.layouts.end()) {
-            obj = &objIt->second;
-        }
-    }
+    const LayoutObject* obj = boundLayoutOf(reg, node);
     std::vector<XgHandle> kids;
     if (obj != nullptr) {
         collectOrderedChildren(reg, *obj, kids);
@@ -1143,28 +1179,82 @@ void layoutChildren(const LayoutRegistry& reg, const WidgetNode& node,
     }
     outChildren = kids;
     outRects.assign(kids.size(), rect);
+
+    /* **绝对定位的子项不参与流式排列**（不占位、不被 gap/track 影响），但**仍是
+     * 该布局的子项** ⇒ 它保留在 outChildren 里（可被 AskGeometry 读回、可被
+     * 遍历、可被绘制），只是不进管理器的排列算法。
+     * 优先级：绝对定位 > 锚定属性 > 流式排列（08 篇 §13.3.1）。 */
+    std::vector<XgHandle> flowKids;
+    std::vector<size_t> flowSlots;
+    flowKids.reserve(kids.size());
+    flowSlots.reserve(kids.size());
+    for (size_t i = 0u; i < kids.size(); ++i) {
+        XgRectF absolute = rect;
+        if (obj != nullptr && absoluteRectOf(*obj, kids[i], &absolute)) {
+            outRects[i] = absolute;  /* 绝对定位：矩形直接给定（父坐标系） */
+            continue;
+        }
+        flowKids.push_back(kids[i]);
+        flowSlots.push_back(i);
+    }
+    if (flowKids.empty()) {
+        return;
+    }
+
+    std::vector<XgRectF> flowRects;
+    flowRects.assign(flowKids.size(), rect);
     if (obj == nullptr) {
-        placeFallback(reg, rect, kids, outRects);
+        placeFallback(reg, rect, flowKids, flowRects);
     } else if (isFlexKind(obj->kind)) {
-        placeFlex(reg, *obj, rect, kids, outRects);
+        placeFlex(reg, *obj, rect, flowKids, flowRects);
     } else if (obj->kind == XG_LAYOUT_KIND_GRID) {
-        placeGrid(*obj, rect, kids, outRects);
+        placeGrid(*obj, rect, flowKids, flowRects);
     } else if (obj->kind == XG_LAYOUT_KIND_STACK) {
-        placeStack(reg, *obj, rect, kids, outRects);
+        placeStack(reg, *obj, rect, flowKids, flowRects);
     } else {
-        placeFallback(reg, rect, kids, outRects);
+        /* ANCHOR 等：子项的位置由**锚定属性**（展开成约束边）决定，
+         * 管理器只给"兜底预设"（原点 + 首选尺寸）。 */
+        placeFallback(reg, rect, flowKids, flowRects);
+    }
+    for (size_t j = 0u; j < flowKids.size(); ++j) {
+        outRects[flowSlots[j]] = flowRects[j];
     }
 }
 
 XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
                         const std::vector<XgHandle>& kids,
-                        std::vector<XgRectF>& kidRects, SolveResult& solved) {
+                        std::vector<XgRectF>& kidRects, SolveResult& solved,
+                        const LayoutObject* obj) {
     solved.status = XG_OK;
     solved.unsatisfied = 0;
     solved.cycleCount = 0;
     solved.variableCount = 0;
     solved.propagationSteps = 0;
-    if (node.constraints.empty() || kids.empty()) {
+    /* 逻辑方向（批次 5 B5-2）：默认 LTR ⇒ 既有行为逐位不变。 */
+    const XgLayoutDirection direction =
+        (obj != nullptr) ? obj->layoutDirection : XG_LAYOUT_DIRECTION_LTR;
+
+    /* 约束表 = **用户显式约束** + **锚定展开的约束边**。
+     * ⚠ **锚定是约束图的一种形状，不是第二套求解器**（08 篇 §4.1）：一条锚定
+     *   规格展开成两条边（水平 + 垂直），与 Flex/Grid 同源 ⇒ 求解器只有一套。
+     * ⚠ **锚定边排在用户约束之后**：求解器在同一目标变量上只保留强度最高的
+     *   软约束，强度相同时**先到者胜** ⇒ 用户显式约束优先于锚定属性
+     *   （锚定属性负责"默认位置"，见 Anchor.h 的 @note）。 */
+    std::vector<XgConstraint> allConstraints = node.constraints;
+    if (obj != nullptr) {
+        const bool rtl = isRtlLayout(*obj);
+        for (XgHandle child : kids) {
+            if (isAbsoluteChild(*obj, child)) {
+                continue;  /* 绝对定位优先于锚定属性 */
+            }
+            auto it = obj->anchorItems.find(child);
+            if (it == obj->anchorItems.end()) {
+                continue;
+            }
+            expandAnchorConstraints(child, it->second, rtl, allConstraints);
+        }
+    }
+    if (allConstraints.empty() || kids.empty()) {
         return XG_OK;
     }
     /* 子图节点：容器锚点 + 子项 + 约束里引用到的其它控件。 */
@@ -1199,7 +1289,7 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
     for (size_t i = 0u; i < solveNodes.size(); ++i) {
         nodeIndex.emplace(solveNodes[i].widget, static_cast<int32_t>(i));
     }
-    for (const XgConstraint& c : node.constraints) {
+    for (const XgConstraint& c : allConstraints) {
         if (XgHandle_IsNull(c.to)) {
             continue;
         }
@@ -1211,7 +1301,7 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
         nodeIndex.emplace(c.to, static_cast<int32_t>(solveNodes.size()));
         solveNodes.push_back(sn);
     }
-    const XgStatus solveStatus = solveConstraintGraph(node.constraints, solveNodes, solved);
+    const XgStatus solveStatus = solveConstraintGraph(allConstraints, solveNodes, direction, solved);
     if (solveStatus != XG_OK) {
         return solveStatus;
     }
@@ -1259,7 +1349,7 @@ XgStatus arrangeSubtree(LayoutRegistry& reg, XgHandle widget,
         }
         SolveResult solved;
         const XgStatus solveStatus =
-            solveAndPlace(node, selfRect, kids, kidRects, solved);
+            solveAndPlace(node, selfRect, kids, kidRects, solved, boundLayoutOf(reg, node));
         if (solveStatus != XG_OK) {
             return solveStatus;
         }
@@ -1275,6 +1365,34 @@ XgStatus arrangeSubtree(LayoutRegistry& reg, XgHandle widget,
         }
     }
     return XG_OK;
+}
+
+/* ── 全量失效（方向切换 ⇒ 布局全量失效 + 重排，08 篇 §8 实现要点第 4 条） ── */
+
+void invalidateBoundSubtree(LayoutRegistry& reg, LayoutObject& obj) {
+    if (XgHandle_IsNull(obj.boundWidget)) {
+        return;  /* 未绑定容器 ⇒ 无子树可失效 */
+    }
+    std::vector<Visit> visits;
+    if (collectTree(reg, obj.boundWidget, visits) != XG_OK) {
+        /* 深度超限 ⇒ 退化为"全表标脏"（不留半失效状态；深度本身仍由求解 / 布置
+         * 的深度检查把关——这里不静默截断，而是把能失效的全部失效掉）。 */
+        for (auto& entry : reg.widgets) {
+            entry.second.dirty = true;
+            entry.second.measureVersion += 1u;
+            obj.stats.invalidatedCount += 1;
+        }
+        return;
+    }
+    for (const Visit& v : visits) {
+        auto it = reg.widgets.find(v.widget);
+        if (it == reg.widgets.end()) {
+            continue;
+        }
+        it->second.dirty = true;
+        it->second.measureVersion += 1u;
+        obj.stats.invalidatedCount += 1;
+    }
 }
 
 }  // namespace layout

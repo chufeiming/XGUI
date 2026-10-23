@@ -21,6 +21,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-23  rev2  批次 5 B5-1 **解禁 ANCHOR** ⇒ 更新两处**因裁定而过时**
+ *                       的期望值：① ANCHOR 不再是 XG_UNSUPPORTED；② ListKinds
+ *                       的种类数由 5 变 6。SPLITTER **仍**是 XG_UNSUPPORTED
+ *                       （08 篇 §13.3.1）。这是"判据跟着冻结裁定走"，不是放宽。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -36,7 +40,7 @@ XG_TEST(Layout, MgrCreateAndKind) {
     /* 正例：枚举内的每一种受支持种类都能创建，且 AskKind 读回一致。 */
     const XgLayoutKind kinds[] = {XG_LAYOUT_KIND_STACK, XG_LAYOUT_KIND_BOX_H,
                                    XG_LAYOUT_KIND_BOX_V, XG_LAYOUT_KIND_FLEX,
-                                   XG_LAYOUT_KIND_GRID};
+                                   XG_LAYOUT_KIND_GRID, XG_LAYOUT_KIND_ANCHOR};
     for (XgLayoutKind kind : kinds) {
         XgLayout layout = XG_HANDLE_NULL;
         CHECK_EQ(XgLayoutMgr_Create(kind, &layout), XG_OK);
@@ -62,12 +66,17 @@ XG_TEST(Layout, MgrCreateBadParams) {
 }
 
 XG_TEST(Layout, MgrCreateUnsupportedKind) {
-    /* 负例：本构建未启用的种类（无属性入口）⇒ XG_UNSUPPORTED（不是 BAD_PARAM）。 */
+    /* 负例：本构建仍未启用的种类（无属性入口）⇒ XG_UNSUPPORTED（不是 BAD_PARAM）。
+     * ⚠ **ANCHOR 已解禁**（批次 5 补了属性面 ⇒ 08 篇 §13.3.1 裁定）：它不再属于
+     *   "本构建未启用"，而是**真实可创建**的能力（见 MgrCreateAndKind 与
+     *   TestAnchorDirectionAbsolute.cpp）。 */
     XgLayout layout = XG_HANDLE_NULL;
-    CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_ANCHOR, &layout), XG_UNSUPPORTED);
-    CHECK(layout == XG_HANDLE_NULL);
     CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_SPLITTER, &layout), XG_UNSUPPORTED);
     CHECK(layout == XG_HANDLE_NULL);
+
+    /* 同形正例：已解禁的 ANCHOR ⇒ 成功且句柄被写出（能力位与实际能力一致）。 */
+    CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_ANCHOR, &layout), XG_OK);
+    CHECK(layout != XG_HANDLE_NULL);
 
     /* 同形正例：已启用的同类入口 ⇒ 成功。 */
     CHECK_EQ(XgLayoutMgr_Create(XG_LAYOUT_KIND_GRID, &layout), XG_OK);
@@ -182,14 +191,16 @@ XG_TEST(Layout, MgrListKindsTwoStage) {
                               XG_LAYOUT_KIND_STACK, XG_LAYOUT_KIND_STACK};
     count = 0;
     CHECK_EQ(XgLayoutMgr_ListKinds(kinds, 1, &count), XG_OVERFLOW);
-    CHECK_EQ(count, 5);
+    CHECK_EQ(count, 6);
 
-    /* 同形正例：容量恰好 ⇒ 成功且读回 5 种受支持种类。 */
+    /* 同形正例：容量恰好 ⇒ 成功且读回 6 种受支持种类（批次 5 解禁 ANCHOR 后）。 */
     count = 0;
-    CHECK_EQ(XgLayoutMgr_ListKinds(kinds, 5, &count), XG_OK);
-    CHECK_EQ(count, 5);
+    CHECK_EQ(XgLayoutMgr_ListKinds(kinds, 6, &count), XG_OK);
+    CHECK_EQ(count, 6);
     bool sawFlex = false;
     bool sawGrid = false;
+    bool sawAnchor = false;
+    bool sawSplitter = false;
     for (int32_t i = 0; i < count; ++i) {
         if (kinds[i] == XG_LAYOUT_KIND_FLEX) {
             sawFlex = true;
@@ -197,10 +208,19 @@ XG_TEST(Layout, MgrListKindsTwoStage) {
         if (kinds[i] == XG_LAYOUT_KIND_GRID) {
             sawGrid = true;
         }
+        if (kinds[i] == XG_LAYOUT_KIND_ANCHOR) {
+            sawAnchor = true;
+        }
+        if (kinds[i] == XG_LAYOUT_KIND_SPLITTER) {
+            sawSplitter = true;
+        }
     }
     CHECK(sawFlex);
     CHECK(sawGrid);
+    CHECK(sawAnchor);
+    /* SPLITTER 仍未启用 ⇒ 不得出现在能力位里（少报与虚报同样是错的）。 */
+    CHECK(!sawSplitter);
 
     /* 负例：outCount 为空 ⇒ XG_BAD_PARAM。 */
-    CHECK_EQ(XgLayoutMgr_ListKinds(kinds, 5, nullptr), XG_BAD_PARAM);
+    CHECK_EQ(XgLayoutMgr_ListKinds(kinds, 6, nullptr), XG_BAD_PARAM);
 }

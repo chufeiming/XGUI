@@ -28,9 +28,9 @@
  *      ——若分两次取锁，第二次解引用的是第一次拿到的指针，而中间映射可能重哈希
  *      ⇒ **悬空指针**。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/thread、draw/rect、layout/constraint、
- *          layout/flex、layout/grid、layout/layout、layout/layoutmgr、
- *          layout/stack（仅允许向下或同层依赖）
+ *  依赖:   core/status、core/handle、core/thread、draw/rect、layout/anchor、
+ *          layout/constraint、layout/flex、layout/grid、layout/layout、
+ *          layout/layoutmgr、layout/stack（仅允许向下或同层依赖）
  *  导出:   无（内部数据模型；实现见 src/Layout 下的实现文件）
  *  不变量: 活布局对象的 (slot, gen) 与槽位表一致；每个条目的 owner 线程恒为
  *          首次创建它的线程；控件节点的 boundLayout 若非空则该布局对象必然存在
@@ -40,6 +40,8 @@
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
  *      2026-10-22  rev2  布局对象追加 trace 字段（最近一次求解的传播轨迹快照；
  *                       公共头 XgLayout_AskTrace 的读回源）
+ *      2026-10-23  rev3  布局对象追加三项批次 5 的定位属性：逻辑方向
+ *                       （B5-2）、锚定规格表（B5-1）、绝对定位表（B5-3）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_LAYOUTSTORE_H
 #define XGUI_LAYOUT_INTERNAL_LAYOUTSTORE_H
@@ -54,6 +56,7 @@
 #include "XGUI/Core/Status.h"
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Draw/Rect.h"
+#include "XGUI/Layout/Anchor.h"
 #include "XGUI/Layout/Constraint.h"
 #include "XGUI/Layout/Flex.h"
 #include "XGUI/Layout/Grid.h"
@@ -126,6 +129,18 @@ struct LayoutObject {
     /* Stack 属性 */
     int32_t stackAlign = kStackAlignDefault;
     int32_t stackCurrent = -1;  ///< 当前页索引（-1 = 无当前页）
+
+    /* 逻辑方向（B5-2）：**只影响水平轴**的"逻辑边"解释（08 篇 §8）。
+     * 默认 LTR ⇒ 既有行为逐位不变；切成 RTL 后 START=右、END=左。 */
+    XgLayoutDirection layoutDirection = XG_LAYOUT_DIRECTION_LTR;
+
+    /* 锚定规格表（B5-1）：子控件句柄 → 锚定规格。**锚定是约束图的一种形状**
+     * （08 篇 §4.1）：求解时展开成两条约束边，与 Flex/Grid 同源。 */
+    std::unordered_map<XgHandle, XgAnchorItem> anchorItems;
+
+    /* 绝对定位表（B5-3）：子控件句柄 → 矩形（**父容器坐标系**）。
+     * 绝对定位的子项不参与流式排列，但**仍是该布局的子项**。 */
+    std::unordered_map<XgHandle, XgRectF> absoluteItems;
 
     /* 子项登记（登记顺序即排列顺序） */
     std::vector<ChildEntry> children;
@@ -393,6 +408,44 @@ inline bool isChildOfLayout(const LayoutRegistry& reg, const LayoutObject& obj,
 inline bool isFlexKind(XgLayoutKind kind) {
     return kind == XG_LAYOUT_KIND_FLEX || kind == XG_LAYOUT_KIND_BOX_H
         || kind == XG_LAYOUT_KIND_BOX_V;
+}
+
+/// 取控件绑定的布局管理器（未绑定或已失效 ⇒ nullptr）。
+///
+/// @param[in] reg  句柄表（调用方持锁）。
+/// @param[in] node 控件节点。
+/// @return 绑定的管理器指针（nullptr = 无）。
+inline const LayoutObject* boundLayoutOf(const LayoutRegistry& reg, const WidgetNode& node) {
+    if (XgHandle_IsNull(node.boundLayout)) {
+        return nullptr;
+    }
+    auto it = reg.layouts.find(node.boundLayout);
+    if (it == reg.layouts.end()) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
+/// 该子项是否被设为**绝对定位**（B5-3）。
+inline bool isAbsoluteChild(const LayoutObject& obj, XgHandle child) {
+    return obj.absoluteItems.find(child) != obj.absoluteItems.end();
+}
+
+/// 取子项的绝对定位矩形（未设置 ⇒ false，出参不写）。
+inline bool absoluteRectOf(const LayoutObject& obj, XgHandle child, XgRectF* out) {
+    auto it = obj.absoluteItems.find(child);
+    if (it == obj.absoluteItems.end()) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = it->second;
+    }
+    return true;
+}
+
+/// 布局是否处于 RTL（水平轴的逻辑边翻转：START=右、END=左）。
+inline bool isRtlLayout(const LayoutObject& obj) {
+    return obj.layoutDirection == XG_LAYOUT_DIRECTION_RTL;
 }
 
 }  // namespace layout

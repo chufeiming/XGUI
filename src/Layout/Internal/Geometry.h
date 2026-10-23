@@ -30,6 +30,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-23  rev2  批次 5 B5-1/B5-2/B5-3：solveAndPlace 追加布局管理器参数
+ *                       （逻辑方向 + 锚定属性）、新增"绑定子树全量失效"入口
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_GEOMETRY_H
 #define XGUI_LAYOUT_INTERNAL_GEOMETRY_H
@@ -68,6 +70,8 @@ XgStatus measureSubtree(LayoutRegistry& reg, XgHandle widget,
 /// @param[in]  rect        容器最终矩形（父坐标系）。
 /// @param[out] outChildren 子控件句柄序列（与 outRects 同序）。
 /// @param[out] outRects    子控件矩形序列（与 outChildren 同序）。
+/// @note **绝对定位的子项不参与流式排列，但仍在 outChildren 里**（仍是该布局
+///       的子项：可被 AskGeometry 读回、可被遍历）。
 void layoutChildren(const LayoutRegistry& reg, const WidgetNode& node,
                     const XgRectF& rect, std::vector<XgHandle>& outChildren,
                     std::vector<XgRectF>& outRects);
@@ -77,12 +81,16 @@ void layoutChildren(const LayoutRegistry& reg, const WidgetNode& node,
 /// @param[in]  node     容器节点。
 /// @param[in]  rect     容器最终矩形（父坐标系）。
 /// @param[in]  kids     子项句柄序列。
-/// @param[out] kidRects 子项矩形（进：管理器摆放；出：约束覆盖后的位置）。
+/// @param[in]  kidRects 子项矩形（进：管理器摆放；出：约束覆盖后的位置）。
 /// @param[out] solved   求解结果（未满足软约束数等）。
+/// @param[in]  obj      容器绑定的布局管理器（可空 ⇒ 无方向、无锚定属性）。
 /// @return XG_OK 成功；XG_LAYOUT_CYCLE 约束图成环；XG_LAYOUT_INFEASIBLE 硬约束互斥。
+/// @note 参与求解的约束 = **用户显式约束 ＋ 锚定属性展开的约束边**（锚定是
+///       约束图的一种形状，不是第二套求解器，08 篇 §4.1）。
 XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
                         const std::vector<XgHandle>& kids,
-                        std::vector<XgRectF>& kidRects, SolveResult& solved);
+                        std::vector<XgRectF>& kidRects, SolveResult& solved,
+                        const LayoutObject* obj);
 
 /// 布置子树（**无递归**：显式栈；深度超限返回 XG_LAYOUT_DEPTH_LIMIT）。
 ///
@@ -93,6 +101,14 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
 ///         XG_LAYOUT_CYCLE 约束图成环；XG_LAYOUT_INFEASIBLE 硬约束互斥。
 XgStatus arrangeSubtree(LayoutRegistry& reg, XgHandle widget,
                          const XgRectF& rect);
+
+/// 把布局**绑定容器的整棵子树**标脏并递增度量版本号（**全量失效**）。
+///
+/// @param[in] reg 句柄表（调用方持锁）。
+/// @param[in] obj 布局管理器（失效计数写回其中）。
+/// @note 用途：切换逻辑方向 ⇒ 布局全量失效 + 重排（08 篇 §8 实现要点第 4 条）。
+/// @note 深度超限时退化为"全表标脏"（不留半失效状态）。
+void invalidateBoundSubtree(LayoutRegistry& reg, LayoutObject& obj);
 
 }  // namespace layout
 }  // namespace xgui

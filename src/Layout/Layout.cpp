@@ -22,12 +22,21 @@
  *
  *      **本层看不到控件对象表** ⇒ 控件句柄的悬空判定由持有控件表的那一层负责；
  *      本层只判定"句柄非空 / 本层分区匹配 / 线程亲和"。这是分层的代价。
+ *
+ *      **逻辑方向只改变"逻辑边"的解释**（批次 5 B5-2）：设置方向 ⇒ 绑定容器的
+ *      整棵子树**全量失效 + 重排**（08 篇 §8）；约束本身不用重写——约束图里写的
+ *      是逻辑边（START/END），翻转发生在求解期的物理解释上（见 Engine.cpp）。
+ *
+ *      **绝对定位优先于锚定与流式排列**（批次 5 B5-3）：绝对定位的子项不参与
+ *      流式排列（不占位），但**仍是该布局的子项**（可被 AskGeometry 读回）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、draw/rect、layout/layout、
  *          layout/internal/geometry、layout/internal/layoutstore、
  *          layout/internal/solver（仅允许向下或同层依赖）
  *  导出:   XgLayout_Measure、XgLayout_Arrange、XgLayout_Invalidate、XgLayout_Solve、
- *          XgLayout_AskStats、XgLayout_AskTrace、XgLayout_Dump、XgLayout_AskGeometry
+ *          XgLayout_AskStats、XgLayout_AskTrace、XgLayout_Dump、XgLayout_AskGeometry、
+ *          XgLayout_SetDirection、XgLayout_AskDirection、XgLayout_SetAbsolute、
+ *          XgLayout_AskAbsolute、XgLayout_ClearAbsolute
  *  不变量: 度量缓存条目数有界；失效只影响该控件到根的路径，不影响兄弟子树；
  *          失败路径不写出半成品几何
  *  线程:   thread-affine（布局对象绑定创建线程，跨线程访问 XG_WRONG_THREAD）
@@ -36,6 +45,9 @@
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
  *      2026-10-22  rev2  追加 XgLayout_AskTrace：读回**最近一次求解**的传播轨迹
  *                       （变量数 / 传播步数 / 被放弃的软约束数）；每次 Solve 清零重计
+ *      2026-10-23  rev3  批次 5 B5-2/B5-3 的真实实现：逻辑方向（Set/AskDirection，
+ *                       切换方向 ⇒ 绑定子树全量失效 + 重排）与绝对定位
+ *                       （Set/Ask/ClearAbsolute）
  *============================================================================*/
 #include "Layout/Internal/Geometry.h"
 #include "Layout/Internal/LayoutStore.h"
@@ -318,7 +330,8 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         std::vector<XgRectF> kidRects;
         xgui::layout::layoutChildren(reg, *node, node->bounds, kids, kidRects);
         xgui::layout::SolveResult solved;
-        st = xgui::layout::solveAndPlace(*node, node->bounds, kids, kidRects, solved);
+        st = xgui::layout::solveAndPlace(*node, node->bounds, kids, kidRects, solved,
+                                         xgui::layout::boundLayoutOf(reg, *node));
         /* 轨迹快照：求解器跑过就有计数。⚠ 失败路径（成环 / 互斥）上这是**已处理到
          * 的程度**（变量数已计入图、传播步数为中断前的步数），不是"成功求解"的量。 */
         obj->trace.variableCount = solved.variableCount;
@@ -343,6 +356,135 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         obj->stats.unsatisfiedCount += solved.unsatisfied;
         if (outUnsatisfied != nullptr) {
             *outUnsatisfied = solved.unsatisfied;
+        }
+        return XG_OK;
+    });
+}
+
+/* ── 逻辑方向（B5-2）与绝对定位（B5-3） ───────────────────────────────────── */
+
+XgStatus XgLayout_SetDirection(XgLayout layout, XgLayoutDirection dir) {
+    const int32_t value = static_cast<int32_t>(dir);
+    if (value < static_cast<int32_t>(XG_LAYOUT_DIRECTION_LTR)
+        || value > static_cast<int32_t>(XG_LAYOUT_DIRECTION_RTL)) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, dir](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        obj->layoutDirection = dir;
+        /* 切换方向 ⇒ 布局**全量失效 + 重排**（08 篇 §8 实现要点第 4 条）。
+         * 失效的是"绑定容器的整棵子树" ⇒ 下一帧的 Arrange 会重排全部子项。 */
+        xgui::layout::invalidateBoundSubtree(reg, *obj);
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_AskDirection(XgLayout layout, XgLayoutDirection* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, out](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;  /* 失败不写出参 */
+        }
+        /* 从未设置过时为 LTR（契约明说）。 */
+        *out = obj->layoutDirection;
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_SetAbsolute(XgLayout layout, XgHandle child, const XgRectF* rect) {
+    if (rect == nullptr || XgHandle_IsNull(child)) {
+        return XG_BAD_PARAM;
+    }
+    if (rect->size.width < 0.0f || rect->size.height < 0.0f) {
+        return XG_BAD_PARAM;  /* 宽高为负 ⇒ 非法矩形 */
+    }
+    return withRegistry([layout, child, rect](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        obj->absoluteItems[child] = *rect;
+        /* 绝对定位的子项**仍是该布局的子项**（可被 AskGeometry 读回 / 可被遍历）
+         * ⇒ 登记进子项表（已登记则不重复登记）。 */
+        bool found = false;
+        for (const xgui::layout::ChildEntry& entry : obj->children) {
+            if (entry.child == child) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            xgui::layout::ChildEntry entry;
+            entry.child = child;
+            obj->children.push_back(entry);
+        }
+        WidgetNode* node = nullptr;
+        const XgStatus nodeSt = lookupWidgetLocked(reg, child, true, &node);
+        if (nodeSt != XG_OK) {
+            return nodeSt;
+        }
+        obj->stats.invalidatedCount += 1;
+        if (!XgHandle_IsNull(obj->boundWidget)) {
+            auto it = reg.widgets.find(obj->boundWidget);
+            if (it != reg.widgets.end()) {
+                it->second.dirty = true;
+                it->second.measureVersion += 1u;
+            }
+        }
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_AskAbsolute(XgLayout layout, XgHandle child, XgRectF* out) {
+    if (out == nullptr || XgHandle_IsNull(child)) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, child, out](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        auto it = obj->absoluteItems.find(child);
+        if (it == obj->absoluteItems.end()) {
+            return XG_NOT_FOUND;  /* 不是绝对定位（未设置或已清除）；失败不写出参 */
+        }
+        *out = it->second;
+        return XG_OK;
+    });
+}
+
+XgStatus XgLayout_ClearAbsolute(XgLayout layout, XgHandle child) {
+    if (XgHandle_IsNull(child)) {
+        return XG_BAD_PARAM;
+    }
+    return withRegistry([layout, child](LayoutRegistry& reg) -> XgStatus {
+        LayoutObject* obj = nullptr;
+        const XgStatus st = lookupLayoutLocked(reg, layout, &obj);
+        if (st != XG_OK) {
+            return st;
+        }
+        auto it = obj->absoluteItems.find(child);
+        if (it == obj->absoluteItems.end()) {
+            return XG_NOT_FOUND;  /* 本来就不是绝对定位 */
+        }
+        obj->absoluteItems.erase(it);
+        obj->stats.invalidatedCount += 1;
+        if (!XgHandle_IsNull(obj->boundWidget)) {
+            auto boundIt = reg.widgets.find(obj->boundWidget);
+            if (boundIt != reg.widgets.end()) {
+                boundIt->second.dirty = true;
+                boundIt->second.measureVersion += 1u;
+            }
         }
         return XG_OK;
     });

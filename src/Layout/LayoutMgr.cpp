@@ -15,12 +15,12 @@
  *      **一个管理器至多绑定一个控件**（LayoutMgr.h 的不变量）；替换管理器不改变
  *      控件身份 ⇒ 换布局策略不需要重建控件树。
  *
- *      **本构建启用的管理器是 5 种**：STACK / BOX_H / BOX_V / FLEX / GRID。
- *      ANCHOR 与 SPLITTER 在冻结的公共头里**没有任何属性入口**（没有
- *      XgAnchor_* / XgSplitter_* 头），本层无从表达它们的语义 ⇒ 按
- *      LayoutMgr.h 的 @retval 返回 XG_UNSUPPORTED（"该种类在当前构建中未启用"），
- *      而不是造一个"能创建但不能配置"的空壳。XgLayoutMgr_ListKinds() 如实列出
- *      启用的 5 种。
+ *      **本构建启用的管理器是 6 种**：STACK / BOX_H / BOX_V / FLEX / GRID /
+ *      ANCHOR。ANCHOR 自批次 5 冻结了属性面（`XgAnchor_SetItem`/`AskItem`）
+ *      ⇒ 这个枚举值**第一次可以真正实现**（08 篇 §13.3.1）。SPLITTER 仍无
+ *      属性入口（缺"拖动 → 回写位置"的公共通路），按 LayoutMgr.h 的 @retval
+ *      返回 XG_UNSUPPORTED（"该种类在当前构建中未启用"），而不是造一个"能创建
+ *      但不能配置"的空壳。XgLayoutMgr_ListKinds() 如实列出启用的 6 种。
  *
  *      **BOX_H / BOX_V 是 Flex 的退化形态**：方向固定、无 grow/shrink ⇒ 复用同一
  *      套 Flex 语义（08 篇 §4.1：管理器是约束图的预设，不是第二套语义）。
@@ -34,6 +34,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
+ *      2026-10-23  rev2  批次 5 B5-1：**解禁 XG_LAYOUT_KIND_ANCHOR**（属性面已
+ *                       冻结）⇒ 启用种类由 5 种变 6 种；SPLITTER 仍 XG_UNSUPPORTED
  *============================================================================*/
 #include "Layout/Internal/LayoutStore.h"
 
@@ -43,13 +45,14 @@
 
 namespace {
 
-/// 本构建启用的内置布局管理器种类（ANCHOR / SPLITTER 无属性入口，未启用）。
+/// 本构建启用的内置布局管理器种类（SPLITTER 无属性入口，未启用）。
 const XgLayoutKind kEnabledKinds[] = {
     XG_LAYOUT_KIND_STACK,
     XG_LAYOUT_KIND_BOX_H,
     XG_LAYOUT_KIND_BOX_V,
     XG_LAYOUT_KIND_FLEX,
     XG_LAYOUT_KIND_GRID,
+    XG_LAYOUT_KIND_ANCHOR,
 };
 
 /// 启用种类的数量。
@@ -75,8 +78,12 @@ XgStatus XgLayoutMgr_Create(XgLayoutKind kind, XgLayout* out) {
         || kindValue > static_cast<int32_t>(XG_LAYOUT_KIND_SPLITTER)) {
         return XG_BAD_PARAM;  /* 枚举外的值：非法 */
     }
-    if (kind == XG_LAYOUT_KIND_ANCHOR || kind == XG_LAYOUT_KIND_SPLITTER) {
-        return XG_UNSUPPORTED;  /* 本构建未启用（无属性入口） */
+    if (kind == XG_LAYOUT_KIND_SPLITTER) {
+        /* SPLITTER 延后到批次 6（08 篇 §13.3.1）：可拖动分隔条还缺"拖动 → 回写
+         * 位置"的公共通路（拖动是 L5 的输入语义，L6 不得反向依赖 L5）⇒ 继续
+         * 返回 XG_UNSUPPORTED，且 ListKinds() 继续不列它 ⇒ **能力位与实际能力
+         * 一致**（少报与虚报同样是错的）。 */
+        return XG_UNSUPPORTED;
     }
     return withRegistry([kind, out](LayoutRegistry& reg) -> XgStatus {
         /* 槽位分配：优先复用空闲槽位（世代号在释放时递增 ⇒ 旧句柄不会复活）。 */
