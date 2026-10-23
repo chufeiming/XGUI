@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
     /* 圆角矩形路径 */
     XgPath* card = nullptr;
     Step("XgPath_Create", XgPath_Create(arena, &card));
-    Step("RoundedRectPath(卡���)", RoundedRectPath(card, 40.0f, 40.0f, 300.0f, 200.0f, 24.0f));
+    Step("RoundedRectPath(卡片)", RoundedRectPath(card, 40.0f, 40.0f, 300.0f, 200.0f, 24.0f));
 
     /* 圆形路径（用两段 180° 弧） */
     XgPath* circle = nullptr;

@@ -192,7 +192,7 @@ XG_CONTRACT_TEST(Headers, StructFieldOffsetsAreStable) {
 }
 
 XG_CONTRACT_TEST(Headers, ErrorCodeSegmentEncoding) {
-    /* 高 16 位是段号、低 16 位是段内序号——这���编码必须稳定 */
+    /* 高 16 位是段号、低 16 位是段内序号——这种编码必须稳定 */
     const XgStatus st = XG_MAKE_STATUS(XG_SEG_DRAW, 3);
     CHECK_EQ(XgStatus_Segment(st), static_cast<long long>(XG_SEG_DRAW));
     CHECK_EQ(XgStatus_Number(st), 3);

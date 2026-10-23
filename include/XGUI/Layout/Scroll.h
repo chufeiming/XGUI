@@ -71,7 +71,7 @@ typedef struct XgScrollAnchor {
  * @retval XG_BAD_PARAM   scroll 无效或 axis 非法。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 范围变化会把当前偏移**夹到新范围内**（不报���）。
+ * @note 范围变化会把当前偏移**夹到新范围内**（不报错）。
  * @see XgScroll_SetOffset()
  */
 XgStatus XgScroll_SetRange(XgHandle scroll, XgScrollAxis axis, float min, float max);

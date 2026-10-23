@@ -8,7 +8,7 @@
 #  A-033「extern "C" 块用正则收尾」的教训：口径不统一 ⇒ 结论不统一）。
 #
 #  本模块提供：
-#    · strip_comments_keep_lines()  ���注释但**保留行数**（行号可追溯）
+#    · strip_comments_keep_lines()  剥注释但**保留行数**（行号可追溯）
 #    · typedef_map()                收集 typedef → 底层类型的映射
 #    · parse_params()               形参表 → [(类型, 形参名)]（切分顶层逗号）
 #    · normalize_type()             类型串归一（见下方归一规则 R1–R7）

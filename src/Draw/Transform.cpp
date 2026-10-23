@@ -23,7 +23,7 @@
  *      与 `XgTransformStack_Snapshot` 的出参写作 `XgTransformStack*` /
  *      `XgTransformSnapshot*`，而同族 API（`XgPath_Create`/`XgBrush_CreateSolid`/
  *      `XgPen_Create`）一律是 `T`；而这两个类型是不透明类型，调用方既无法
- *      ��栈对象，也无法知道它的大小。故本实现按"出参槽写入句柄指针"处理（与同族
+ *      分配栈对象，也无法知道它的大小。故本实现按"出参槽写入句柄指针"处理（与同族
  *      API 的 `*out = 句柄` 语义一致），调用方需以
  *      `reinterpret_cast<XgTransformStack*>(&stack)` 传槽。待主智能体裁定。
  *      深度限额 64 层：变换栈的深度来自"save/restore 配对"，正常 GUI 嵌套

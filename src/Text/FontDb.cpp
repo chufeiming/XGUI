@@ -127,7 +127,7 @@ bool familyEquals(const std::string& a, const char* b) {
     return b[i] == '\0';
 }
 
-/// 家族名别名匹配（a �� b ⇒ "Noto Sans CJK SC" 之于 "Noto Sans CJK"）。
+/// 家族名别名匹配（a ≈ b ⇒ "Noto Sans CJK SC" 之于 "Noto Sans CJK"）。
 bool familyAlias(const std::string& a, const char* b) {
     if (b == nullptr) {
         return false;

@@ -979,7 +979,7 @@ int RunSelfTest() {
 
     /* 负例 2：提交串期望错 ⇒ IME_COMPOSE_CJK 必须 FAIL */
     KeyCase wrong2 = cases[5];
-    wrong2.imeCommitExpect = "\xE4\xBD\xA0\xE5\xA5\x8C";  /* 你��（差一个字节） */
+    wrong2.imeCommitExpect = "\xE4\xBD\xA0\xE5\xA5\x8C";  /* 你好（差一个字节） */
     Report neg2;
     CheckImePath(wrong2, &session, &neg2);
     ++checks;

@@ -84,7 +84,7 @@ XgStatus XgDiag_SetHandler(XgDiagFn fn, void* user);
 XgStatus XgDiag_SetLevel(XgDiagLevel level);
 
 /**
- * @brief 发出���条诊断记录。[INTERNAL]
+ * @brief 发出一条诊断记录。[INTERNAL]
  * @param[in] level   等级。
  * @param[in] status  关联错误码。
  * @param[in] message 静态文本。

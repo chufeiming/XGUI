@@ -140,7 +140,7 @@ XG_TEST(Widget, ParentChildInvariant) {
     CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_LABEL, parent, &child),
              static_cast<long long>(XG_OK));
 
-    /* 两侧一致：父的子链里有子，子�� parent 是父 */
+    /* 两侧一致：父的子链里有子，子的 parent 是父 */
     XgHandle children[4] = {0, 0, 0, 0};
     int32_t count = 0;
     CHECK_EQ(XgWidget_AskChildren(parent, children, 4, &count), static_cast<long long>(XG_OK));

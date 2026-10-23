@@ -11,7 +11,7 @@
  *      L0 对象表的槽位上，但 L0 的 Store 是 **Core 私有头**（`Core/Internal/
  *      Store.h`），而门禁 G4（depscan）明文规定"Internal 私有头只在本层内可见"
  *      ——L7 无法引用它；L0 也没有公开的"创建对象"入口（公共头里没有
- *      `XgObject_Create`）。故 L7 维护**自己的槽位表**，句柄位布局仍遵��
+ *      `XgObject_Create`）。故 L7 维护**自己的槽位表**，句柄位布局仍遵循
  *      `XgHandle_Make`（partition|slot|gen），世代号语义与 L0 一致。
  *
  *      **分区号取 1 而非 0**：L0 对象表的分区号是 0。若 L7 也用 0，则"控件句柄"
