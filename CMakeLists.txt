@@ -87,8 +87,15 @@ if(XGUI_SANITIZE STREQUAL "address")
     add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address)
 elseif(XGUI_SANITIZE STREQUAL "undefined")
-    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=undefined)
+    # ⚠ `-fno-sanitize-recover=undefined` = **转硬**（UBSan 专用）。
+    #   UBSan 默认是**可恢复**模式：发现 UB 只打印一行 "runtime error:" 然后
+    #   **继续跑** ⇒ 进程退出码仍是 0 ⇒ **任何 UBSan 发现都不可能让测试变红**
+    #   ⇒ 消毒器形同虚设（全量套件"全绿"跑的是没被判红的二进制）。
+    #   加上它之后**遇错即止**（进程非 0 退出）⇒ UBSan 才真的能"判红"。
+    #   ⚠ 编译旗与链接旗**都要带**：链接期需要消毒器运行时；
+    #     ⚠ 该旗**不是** `-fno-sanitize=`（后者 = 显式关闭消毒器，别混）。
+    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+    add_link_options(-fsanitize=undefined -fno-sanitize-recover=undefined)
 elseif(XGUI_SANITIZE STREQUAL "thread")
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
     add_link_options(-fsanitize=thread)
@@ -451,6 +458,25 @@ if(Python3_FOUND)
     #     SKIP_RETURN_CODE 77 声明显示为 "Skipped"，**不得**显示成 Failed
     #     （"跑不了"与"门禁坏了"的处置完全不同）。
     list(APPEND XGUI_GATE_SCRIPTS asan_gate.py)
+    # G-未定义行为（UBSan 侧）：**必须进 ctest 列表**——`asan_gate.py` 只核验
+    # "消毒器旗串**落位**"，它自己文件头的注释里写明**不含**"全量套件在消毒器
+    #   下无报告"这一半 ⇒ UBSan 这一侧此前是**空的**：
+    #   · 根因①：UBSan 默认**可恢复**（发现 UB 只打印一行 "runtime error:" 就
+    #     **继续跑** ⇒ 退出码仍是 0 ⇒ **任何 UBSan 发现都不可能让测试变红**）
+    #     ⇒ 已在 `XGUI_SANITIZE=undefined` 分支补上 `-fno-sanitize-recover=undefined`
+    #     （编译旗与链接旗各一份）⇒ UBSan 才真的能"判红"；
+    #   · 根因②：门禁清单里**没有** UBSAN 档 ⇒ 门禁编排不会执行任何 UBSan 检查。
+    #   · tools/ubsan_gate.py 的**默认行为**就是核验（不传参数也成立）：
+    #     ① L1 源码层：undefined 分支的编译旗与链接旗都含转硬记号、且未被条件包住；
+    #     ② L2 探针层：cmake **只配置不编译**一个临时树，断言转硬记号真落在
+    #        **每一条**编译命令与可执行文件链接命令上；
+    #     ③ L0 判别力自检：用**同一套旗串**编译并运行一个**故意含 UB** 的探针
+    #        ⇒ 断言它确实打印 `runtime error:` 且**退出码非 0**（"门禁全绿"本身
+    #        没有信息量 ⇒ 门禁必须自带已知答案的自检）。
+    #   · 它返回 77 = SKIPPED（跑不了，如没有 cmake / 没有可用编译器）⇒ 由下方
+    #     统一的 SKIP_RETURN_CODE 77 声明显示为 "Skipped"，**不得**显示成 Failed
+    #     （"跑不了"与"门禁坏了"的处置完全不同），也**不得**当成绿。
+    list(APPEND XGUI_GATE_SCRIPTS ubsan_gate.py)
     foreach(script IN LISTS XGUI_GATE_SCRIPTS)
         if(EXISTS "${XGUI_TOOLS_DIR}/${script}")
             add_test(NAME "xgui_gate_${script}"

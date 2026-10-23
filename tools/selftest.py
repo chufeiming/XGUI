@@ -224,6 +224,49 @@ def mut_asan_flag_disabled(root: str) -> str:
     return "给 xgui_Core 追加 `-fno-sanitize=address`（消毒器被显式关闭）"
 
 
+def mut_ubsan_hard_token_removed(root: str) -> str:
+    """G-未定义行为：把 UBSan 的**转硬**记号从 undefined 分支里删掉。
+
+    ⚠ 这条负例打的是**判红能力**：UBSan 默认是**可恢复**模式 —— 发现 UB 只
+      打印一行 "runtime error:" 然后**继续跑** ⇒ 进程退出码仍是 0 ⇒
+      **任何 UBSan 发现都不可能让测试变红**（"UBSan 在跑"与"UBSan 能判红"是
+      两件事）⇒ 没有 `-fno-sanitize-recover=undefined`，UBSan 门禁就是空的。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = ("    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer"
+           " -fno-sanitize-recover=undefined)\n")
+    new = "    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)\n"
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return ("把 undefined 分支的 `-fno-sanitize-recover=undefined` 删掉"
+            "（UBSan 退回可恢复模式 ⇒ 判不了红）")
+
+
+def mut_ubsan_ruler_broken(root: str) -> str:
+    """G-未定义行为：把 ubsan_gate 的**判据**（必需记号）改坏。
+
+    ⚠ 这条负例盯的是**尺子本身**：判据与自检**共用同一份旗串来源**
+      （`REQUIRED_TOKENS`）⇒ 谁削弱了判据，自检当场抓住（"打印一行就继续跑"
+      的可恢复模式退出码是 0 ⇒ 自检的"退出码必须非 0"断言立刻炸）。
+      ⇒ 尺子的口径自检必须能**抓住**这种改坏（同 `mut_planck_ruler` 的立意）。
+    """
+    p = os.path.join(root, "tools", "ubsan_gate.py")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = ('REQUIRED_TOKENS = ("-fsanitize=undefined", '
+           '"-fno-sanitize-recover=undefined")')
+    new = 'REQUIRED_TOKENS = ("-fsanitize=undefined",)'
+    if old not in text:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "把 ubsan_gate 的必需记号去掉转硬记号（判据被改坏 ⇒ 自检必须抓住）"
+
+
 def mut_abi(root: str) -> str:
     p = os.path.join(root, "include", "XGUI", "Core", "Status.h")
     with open(p, encoding="utf-8") as f:
@@ -631,6 +674,10 @@ CASES = [
     ("G7/旗串被条件包住", "asan_gate.py", (), mut_asan_flag_nested, "被包在第"),
     ("G7/消毒器被显式关掉", "asan_gate.py", (), mut_asan_flag_disabled,
      "显式关闭"),
+    ("G-未定义行为/转硬记号被删掉", "ubsan_gate.py", (),
+     mut_ubsan_hard_token_removed, "缺记号"),
+    ("G-未定义行为/判据被改坏必须被抓住", "ubsan_gate.py", (),
+     mut_ubsan_ruler_broken, "红灯"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
     ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
     ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
