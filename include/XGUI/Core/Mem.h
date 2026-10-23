@@ -55,6 +55,9 @@ extern "C" {
 ///   3. `XgMem_Stats.liveBytes` 统计的是**用户请求尺寸之和（不含前缀）** ⇒
 ///      它与宿主按分配器实际尺寸算出的口径**每块差 16 字节**，这是**有意
 ///      为之**（内核口径面向"用户要了多少"，宿主口径面向"池里占了多少"）。
+///   4. ⚠ **宿主池交出的"用户指针"与其分配基址相距须 ≥ 16 字节**：内核在释放
+///      与重分配时**读指针前方那 16 字节**做尺寸前缀校验 ⇒ 若宿主池的用户指针
+///      紧贴其分配基址（相距 < 16 字节），内核会**越界读**（ASan 下必红）。
 typedef void* (*XgAllocFn)(void* ptr, size_t size, void* user);
 
 /// 内存统计快照（按分类计数；用于宿主泄漏看板与性能剖析）
@@ -65,13 +68,15 @@ typedef void* (*XgAllocFn)(void* ptr, size_t size, void* user);
 /// ⚠ `allocCount` 统计的是**累计分配请求次数**（`XgMem_Realloc` 也计一次），
 ///   `freeCount` 统计的是**累计释放次数**（重分配不计释放）⇒
 ///   `allocCount - freeCount` = 存活块数 **+ 重分配次数**，不等于存活块数。
+/// ⚠ `freeCount` **含**对"非本分配器分配的指针"的释放次数（那是**调用方违约**）；
+///   该次数从未计入 `allocCount` ⇒ 更不能用 `allocCount - freeCount` 推算存活块数。
 typedef struct XgMemStats {
     int64_t  allocCount;    ///< 累计分配次数
     int64_t  freeCount;     ///< 累计释放次数
     int64_t  liveBytes;     ///< 当前在用字节数（分配未释放）
     int64_t  peakBytes;     ///< 历史峰值在用字节数
     int64_t  arenaCount;    ///< 当前存活 Arena 数
-    int64_t  arenaLiveBytes;///< 当前存活 Arena 占用的总字节数
+    int64_t  arenaLiveBytes;///< 当前存活 Arena 的**真实占用**（块头 ＋ 块数据区 ＋ Arena 控制块）
     int64_t  overLimitCount;///< 累计因配额/上限被拒绝的次数
 } XgMemStats;
 
@@ -82,7 +87,11 @@ typedef struct XgMemStats {
  * @return XgStatus 成功返回 XG_OK。
  * @note 进程级全局（非会话级）：分配器必须在任何对象创建前就位。中途切换会让旧内存
  *       用新分配器释放，故不提供"每会话不同分配器"。
- * @warning 切换前宿主须保证不存在由旧分配器分配且尚需释放的内存。
+ * @warning 切换前宿主须保证不存在由**旧分配器**分配且尚需释放的**通用堆内存**
+ *          （`XgMem_Alloc` / `XgMem_Realloc` 的结果）。
+ * @note ⚠ **Arena 的块与 Arena 控制块自带分配器归属**：分配时记录、释放时
+ *       **原路归还**给当时的分配器 ⇒ **切换分配器不影响它们的释放**
+ *       ⇒ 宿主"退出前切回默认分配器"这一常见写法对 Arena 也是安全的。
  * @see XgAllocFn
  */
 XgStatus XgMem_SetAllocator(XgAllocFn fn, void* user);
@@ -199,8 +208,11 @@ void XgArena_Reset(XgArena* arena);
 /**
  * @brief 查询 Arena 当前用量与峰值。[STABLE]
  * @param[in]  arena 目标 Arena（NULL 时输出 0）。
- * @param[out] used  当前已用字节（可空）。
- * @param[out] peak  历史峰值字节（可空）。
+ * @param[out] used  当前**已交出**的字节数（可空；跨块累计，按 8 字节对齐计）。
+ * @param[out] peak  历史峰值字节（可空；= `used` 的历史最大值，**Reset 不清零**）。
+ * @note ⚠ **`used` 与 `XgMemStats.arenaLiveBytes` 是两个量**：前者是"已经从 Arena
+ *       拿走了多少字节"（面向配额与用量），后者是"Arena 实际占了多少内存"
+ *       （含块头与控制块，面向真实占用）。
  * @note 峰值是内存调优与配额设定的依据（PERF 标注点常用）。
  * @see XgArena_Reset()
  */

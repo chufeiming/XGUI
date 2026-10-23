@@ -141,7 +141,7 @@ typedef struct XgPaintCtx {
     int32_t        structSize;  ///< 结构大小（向前兼容守卫）
     void*          cmdSink;     ///< L4 绘制命令接收器（不透明句柄；类型由 07 篇收敛）
     const XgRectF* clip;        ///< 当前裁剪矩形（**树空间**；逻辑像素；借用视图）
-    const XgStyleTable* style;  ///< 本控件编译后的样式属性表（借用视图）
+    const XgStyleTable* style;  ///< 本控件编译后的样式属性表（借用视图；**仅在本次绘制回调内有效**，样式变更或控件解绑后即失效 ⇒ 不得跨帧持有）
     float          scale;       ///< 设备缩放（分数缩放时非整数）
     float          deviceScale; ///< 设备像素缩放（供像素对齐用）
 } XgPaintCtx;

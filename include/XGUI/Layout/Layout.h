@@ -136,7 +136,9 @@ XgStatus XgLayout_Measure(XgLayout layout, XgHandle widget,
  * @retval XG_LAYOUT_CYCLE 约束图存在环。
  * @retval XG_LAYOUT_INFEASIBLE 硬约束互斥，无法满足。
  * @note Arrange **不缓存**（08 篇 §6.3）但**无分配**——只写子控件的矩形字段。
- * @warning 矩形使用父容器的坐标系；跨坐标系换算由调用方负责。
+ * @warning 矩形使用**父坐标系**（即"容器自身矩形所在的那个空间"：子项矩形 ＝
+ *          容器矩形原点 ＋ 相对偏移）⇒ 与控件层的分配矩形**同空间**；
+ *          跨坐标系换算由调用方负责。
  * @see XgLayout_Measure()
  */
 XgStatus XgLayout_Arrange(XgLayout layout, XgHandle widget, const XgRectF* rect);
