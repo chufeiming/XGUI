@@ -12,6 +12,27 @@
 #    自检负例）"被破了。⇒ 现两侧**逐条一致**（由 `tools/selftest.py` 的
 #    回归断言"编排 ⇄ ctest 清单逐条一致"机器盯着）。
 #
+#  ⚠ **SKIPPED 分两档**（2026-10-24 补，组员 W-P2）：此前收尾摘要把所有 77
+#    一律写成"已登记的门禁空洞" ⇒ 把「**本次运行环境未就绪**（缺构建树 /
+#    缺 Release 产出者 / 无编译器）」与「**已登记的长期空洞**」混为一谈 ⇒
+#    读者会把"跑不了"当成"没做"（门禁语义被稀释，也违反 AGENTS.md §3.5
+#    第 9 条"判不了就跳过 ⇒ 每条失败路径必须归入产品缺陷（红）/ 环境未就绪
+#    （77）两档"的要求）。⇒ 现按**可判定依据**分档：
+#      · **A 类 · 本次运行环境未就绪** —— 跑不了 ≠ 没做 ⇒ 写明"在什么前提
+#        下会真跑"；
+#      · **B 类 · 已登记的长期空洞** —— AGENTS.md §6 登记表**仍开口**的项
+#        （或环境已就绪却仍跳过 ⇒ 门禁自身缺口；§6 未登记者会被点名建议登记）。
+#    ★ 分档**不靠猜门禁的措辞**：环境前置条件由本脚本**自己核验事实**
+#      （文件系统 / 工具链），登记状态由**解析 AGENTS.md §6 表**得到 ⇒
+#      依据可复算，且不因别的脚本改措辞而漂移。
+#    ★ SKIPPED **一律不是通过**：分档**不改变**退出码语义（77 仍是 77）。
+#
+#  ⚠ **编排 ⇄ ctest 清单一致性**：收尾摘要**自报**两侧条目数与差集 ⇒
+#    人为删掉一条编排条目时**摘要必须报出条目数不符**（此前没有任何一处
+#    会在摘要里说这件事）。判定口径**借用** `tools/selftest.py` 的解析器
+#    （唯一事实源，避免两处口径漂移）；取不到解析器 ⇒ **不可判定 ⇒ 不判红**
+#    （AGENTS.md §3.5 第 9 条："判不了就跳过"）。
+#
 #  用法：
 #     python3 tools/gates.py                     # 用默认构建目录
 #     python3 tools/gates.py --build-dir DIR     # 指定构建目录（示例快照门禁用）
@@ -21,7 +42,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import importlib.util
+import io
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -75,6 +101,356 @@ GATES = [
     ("G-自检", "selftest.py", "门禁自检（负例验证：每个门禁都必须**能判红**；故意制造红灯，自身不调用本编排 ⇒ 不递归）"),
 ]
 
+# ── 环境前置条件探针 ─────────────────────────────────────────────────────
+#   每个探针返回 (状态, 未满足说明, 真跑前提)：
+#       状态 ∈ {"满足", "未满足", "不可判定"}
+#   ★ 只做**事实核验**（文件系统 / 工具链），**不猜门禁的输出文本** ⇒
+#     结论可复算，且不因别的脚本改措辞而漂移。
+#   ★ 没有探针的门禁（纯静态分析）⇒ 前置条件恒"满足" ⇒ 它若跳过，
+#     就**不是**环境问题（归 B 档：门禁自身缺口）。
+
+_PROBE_OK = "满足"
+_PROBE_NO = "未满足"
+_PROBE_NA = "不可判定"
+
+
+def _probe_release_bench(ctx):
+    """G6 性能门禁：需要 **release 构型**的 `xgui_bench`（benchgate 不回退 Debug）。
+
+    ⚠ 候选落位与 `tools/benchgate.py` 的 `find_binary()` 同口径（不另抄一份
+      规则：抄一份就会两边漂移）。
+    """
+    rels = ["build-release/xgui_bench", "build-release/tools/xgui_bench"]
+    if os.name == "nt":
+        rels = ["build-release/xgui_bench.exe", "build-release/tools/xgui_bench.exe",
+                "build-release/xgui_bench.bat", "build-release/tools/xgui_bench.bat"] + rels
+    for rel in rels:
+        if os.path.isfile(os.path.join(REPO, rel.replace("/", os.sep))):
+            return (_PROBE_OK, "",
+                    "Release 构型产出 xgui_bench：tools/build_wsl.sh build release")
+    return (_PROBE_NO,
+            "本次环境缺 Release 构型产出器（%s 均不存在）" % "、".join(rels[:2]),
+            "Release 构型产出 xgui_bench：tools/build_wsl.sh build release")
+
+
+def _manifest_bin_names(manifest: str):
+    """从黄金快照清单里取产出者名（`{bin:NAME}` 占位符）—— 与 golden.py 同源。
+
+    ⚠ 清单不可读 ⇒ 返回 None（**不可判定**，不许猜）。
+    """
+    names: list[str] = []
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 5:
+                    continue
+                for m in re.finditer(r"\{bin:([A-Za-z0-9_.\-]+)\}", parts[4]):
+                    if m.group(1) not in names:
+                        names.append(m.group(1))
+    except OSError:
+        return None
+    return names
+
+
+def _probe_golden_producer(ctx):
+    """黄金快照门禁：需要**构建树里的产出器**（否则每个场景都判不了）。"""
+    manifest = os.path.join(REPO, "tests", "Golden", "manifest.txt")
+    names = _manifest_bin_names(manifest)
+    if not names:
+        return (_PROBE_NA,
+                "黄金快照清单不可读或没有 {bin:...} 产出者 ⇒ 前置条件无法判定", "")
+    bin_dir = os.environ.get("XGUI_GOLDEN_BIN_DIR", os.path.join(REPO, "build"))
+    cands = []
+    for name in names:
+        cands.append(name)
+        if os.name == "nt":
+            cands.append(name + ".exe")
+    for cand in cands:
+        if os.path.isfile(os.path.join(bin_dir, cand)):
+            return (_PROBE_OK, "",
+                    "构建树里有黄金快照产出器（%s）" % os.path.join(bin_dir, cand))
+    if os.path.isdir(bin_dir):
+        for entry in sorted(os.listdir(bin_dir)):
+            for cand in cands:
+                path = os.path.join(bin_dir, entry, cand)
+                if os.path.isfile(path):
+                    return (_PROBE_OK, "", "构建树里有黄金快照产出器（%s）" % path)
+    return (_PROBE_NO,
+            "本次环境缺黄金快照产出器（%s 下无 %s）" % (bin_dir, "、".join(names)),
+            "构建树里有黄金快照产出器（先构建本仓：tools/build_wsl.sh test）")
+
+
+def _tree_belongs_to_repo(tree: str) -> tuple[bool, str]:
+    """核验构建树**是不是本仓的**（与 `tools/buildcover.py` 同口径）。
+
+    ⚠ 隔离副本留下的构建树指向**副本的**源码 ⇒ 拿它当本仓证据会得出假红 ⇒
+      以 `CMakeCache.txt` 的 `CMAKE_HOME_DIRECTORY` 为准。
+    """
+    cache = os.path.join(tree, "CMakeCache.txt")
+    if not os.path.isfile(cache):
+        return True, ""
+    home = ""
+    try:
+        with open(cache, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("CMAKE_HOME_DIRECTORY:"):
+                    home = line.split("=", 1)[-1].strip()
+                    break
+    except OSError:
+        return True, ""
+    if not home:
+        return True, ""
+    norm = lambda p: p.replace("\\", "/").rstrip("/")  # noqa: E731
+    if norm(home) == norm(REPO):
+        return True, ""
+    tail = norm(home).split("/")[-1]
+    if tail and tail == norm(REPO).split("/")[-1]:
+        return True, ""
+    return False, "构建树属于**另一棵树**（CMAKE_HOME_DIRECTORY=%s）" % home
+
+
+def _probe_build_tree(ctx):
+    """构建覆盖面门禁：需要**本仓的构建树**（compile_commands.json / build.ninja）。
+
+    ⚠ 候选顺序与 `tools/buildcover.py` 的 `find_build_tree()` 同口径。
+    """
+    marks = ("build.ninja", "compile_commands.json")
+    main = os.path.join(REPO, "build")
+    if any(os.path.isfile(os.path.join(main, m)) for m in marks):
+        ok, why = _tree_belongs_to_repo(main)
+        if ok:
+            return (_PROBE_OK, "", "存在本仓的构建树（%s）" % main)
+        return (_PROBE_NO,
+                "本次环境的构建树**不属于本仓**：%s ⇒ 不能当本仓的证据" % why,
+                "存在**本仓的**构建树（<repo>/build 或 build/*/）")
+    if os.path.isdir(main):
+        for entry in sorted(os.listdir(main)):
+            cand = os.path.join(main, entry)
+            if os.path.isdir(cand) and any(
+                    os.path.isfile(os.path.join(cand, m)) for m in marks):
+                ok, _why = _tree_belongs_to_repo(cand)
+                if ok:
+                    return (_PROBE_OK, "", "存在本仓的构建树（%s）" % cand)
+    return (_PROBE_NO,
+            "本次环境缺构建树（<repo>/build 及 build/*/ 均无 build.ninja / "
+            "compile_commands.json 证据）",
+            "存在本仓的构建树（<repo>/build 或 build/*/）")
+
+
+def _probe_examplesnap(ctx):
+    """示例快照门禁：需要**构建目录**（产出器在其中）。"""
+    build_dir = ctx.get("build_dir") or ""
+    if not build_dir:
+        return (_PROBE_NA, "未指定构建目录 ⇒ 前置条件无法判定", "")
+    if not os.path.isdir(build_dir):
+        return (_PROBE_NO,
+                "本次环境缺示例产出器所在构建目录：%s（目录不存在）" % build_dir,
+                "构建目录存在且其中有示例产出器（tools/build_wsl.sh test）")
+    cands = [os.path.join(build_dir, "xsnapshot", "xgui_examplesnap"),
+             os.path.join(build_dir, "tools", "xsnapshot", "xgui_examplesnap")]
+    for cand in cands:
+        if os.path.isfile(cand):
+            return (_PROBE_OK, "", "构建目录存在且其中有示例产出器（%s）" % cand)
+    if shutil.which("cmake") is None:
+        return (_PROBE_NO,
+                "构建目录存在但无示例产出器，且本机无 cmake 现场构建：%s" % build_dir,
+                "构建目录存在且其中有示例产出器（tools/build_wsl.sh test）")
+    return (_PROBE_OK, "",
+            "构建目录存在（示例产出器可现场构建）：%s" % build_dir)
+
+
+def _probe_toolchain(ctx):
+    """消毒器三档门禁：需要 **cmake + 可用 C++ 编译器**（要现场配置/编译探针树）。"""
+    if shutil.which("cmake") is None:
+        return (_PROBE_NO, "本次环境缺 cmake（消毒器门禁要现场配置探针树）",
+                "本机有 cmake + 可用 C++ 编译器")
+    if not any(shutil.which(c) for c in ("cc", "gcc", "clang", "c++", "g++", "clang++")):
+        return (_PROBE_NO, "本次环境缺 C++ 编译器（消毒器门禁要现场编译探针）",
+                "本机有 cmake + 可用 C++ 编译器")
+    return (_PROBE_OK, "", "本机有 cmake + 可用 C++ 编译器")
+
+
+def _probe_none(ctx):
+    """无环境前置条件的门禁（纯静态分析）⇒ 前置条件恒满足。"""
+    return (_PROBE_OK, "", "")
+
+
+ENV_PROBES = {
+    "benchgate.py": _probe_release_bench,
+    "golden.py": _probe_golden_producer,
+    "buildcover.py": _probe_build_tree,
+    "examplesnap_gate.py": _probe_examplesnap,
+    "asan_gate.py": _probe_toolchain,
+    "ubsan_gate.py": _probe_toolchain,
+    "tsan_gate.py": _probe_toolchain,
+}
+
+
+def probe_env(script: str, ctx: dict) -> tuple[str, str, str]:
+    """核验某门禁的**环境前置条件**。返回 (状态, 未满足说明, 真跑前提)。"""
+    probe = ENV_PROBES.get(script, _probe_none)
+    try:
+        return probe(ctx)
+    except Exception:  # noqa: BLE001 —— 探针坏了 ⇒ 不可判定，不许崩编排
+        return (_PROBE_NA, "环境前置条件探针异常 ⇒ 不可判定", "")
+
+
+# ── AGENTS.md §6「已登记的门禁空洞」登记表 ───────────────────────────────
+#   ★ 登记表**只存在于文档里** ⇒ 这里**解析文档**而不是在代码里另抄一份 ⇒
+#     文档改了摘要跟着改（不会两处漂移）。
+#   ★ 表里非门禁行（"仓库无 CI" / "`XGUI_WITH_GTEST` 离线开关"）**不计入**
+#     —— 它们不是编排里的门禁脚本。
+#   ★ "已清偿" ⇒ 该洞已还清 ⇒ **不再是**长期空洞；其余 ⇒ 仍开口。
+
+
+def _md_plain(text: str) -> str:
+    """去掉 Markdown 强调符（`**` 与 `` ` ``）⇒ 摘要里好读。"""
+    return text.replace("**", "").replace("`", "").strip()
+
+
+def parse_hole_registry(root: str) -> dict:
+    """解析 AGENTS.md §6 表 ⇒ {脚本: {标题, 状态, 清偿条件, 仍开口}}。
+
+    ⚠ 解析不出来（文件缺失 / 表格变形）⇒ 返回空表 ⇒ 摘要如实写"登记表不可读"，
+      **不猜**。
+    """
+    path = os.path.join(root, "AGENTS.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return {}
+    registry: dict = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        hole, status, cure = cells[0], cells[1], cells[2]
+        m = re.search(r"xgui_gate_([A-Za-z0-9_]+)", hole)
+        if not m:
+            continue
+        registry[m.group(1) + ".py"] = {
+            "标题": _md_plain(hole),
+            "状态": _md_plain(status),
+            "清偿条件": _md_plain(cure),
+            "仍开口": "已清偿" not in status,
+        }
+    return registry
+
+
+# ── 编排 ⇄ ctest 清单核对 ───────────────────────────────────────────────
+#   ★ 口径**唯一事实源 = `tools/selftest.py`**（它就是盯着这条的回归断言）
+#     ⇒ 这里借用它的解析器，不另抄一份（抄一份 ⇒ 两处口径漂移）。
+#   ★ 取不到解析器 ⇒ **不可判定 ⇒ 不判红**（§3.5 第 9 条）。
+
+
+def _load_selftest_parser(root: str):
+    """借用 `tools/selftest.py` 的 ctest 清单解析器。
+
+    ⚠ 用 importlib 只**取它的函数**，不跑它的自检流程 ⇒ 无副作用；
+      导入期的模块级输出（Windows 侧的一条提示）被静默吞掉。
+    """
+    path = os.path.join(root, "tools", "selftest.py")
+    if not os.path.isfile(path):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "xgui_gates_selftest_parser", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                spec.loader.exec_module(mod)
+        finally:
+            sys.modules.pop(spec.name, None)
+        return mod
+    except Exception:  # noqa: BLE001 —— 量具取不到就"不可判定"，不许崩编排
+        return None
+
+
+def ctest_gate_scripts(root: str):
+    """ctest 门禁类条目集合。返回 (集合 | None, 说明)。"""
+    mod = _load_selftest_parser(root)
+    if mod is None or not hasattr(mod, "ctest_gate_scripts"):
+        return None, "取不到 tools/selftest.py 的清单解析器"
+    scripts: set = set()
+    for rel in ("CMakeLists.txt", os.path.join("tests", "CMakeLists.txt")):
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        scripts |= set(mod.ctest_gate_scripts(text))
+    return scripts, ""
+
+
+# ── 门禁自报的跳过原因 ───────────────────────────────────────────────────
+
+
+def extract_skip_reason(stdout: str, stderr: str) -> str:
+    """取门禁**自报**的跳过原因（原文摘录，一行）。
+
+    ★ 优先挑"SKIPPED: 原因"形态的行 ⇒ 不会把"⚠ 这是已登记的门禁空洞"这类
+      **警示语**当成原因。
+    """
+    cands: list[str] = []
+    for stream in (stdout or "", stderr or ""):
+        for line in stream.splitlines():
+            s = line.strip()
+            if s and "SKIP" in s:
+                cands.append(s)
+    if not cands:
+        return ""
+    ranked = sorted(cands,
+                     key=lambda s: (0 if re.search(r"SKIP\w*\s*[：:]", s) else 1, -len(s)))
+    return ranked[0]
+
+
+# ── 收尾摘要 ─────────────────────────────────────────────────────────────
+
+
+def _classify(script: str, state: str, registry: dict) -> tuple[str, str]:
+    """给一个 SKIPPED 项定档。返回 (档位, 判定依据)。
+
+    ★ 判定顺序（依据可复算）：
+      ① 该门禁在 AGENTS.md §6 登记表里**仍开口** ⇒ B 档（已登记的长期空洞）；
+      ② 否则环境前置条件**确实未满足** ⇒ A 档（本次运行环境未就绪）；
+      ③ 否则（环境就绪却仍跳过）⇒ B 档（门禁自身缺口，非环境问题）。
+    """
+    entry = registry.get(script)
+    if entry and entry["仍开口"]:
+        return ("B", "AGENTS.md §6 登记为**未清偿**（%s）⇒ 属**已登记的长期空洞**"
+                % entry["状态"])
+    if state == _PROBE_NO:
+        return ("A", "本次环境前置条件**确实未满足** ⇒ 属**本次运行环境未就绪**"
+                     "（跑不了 ≠ 没做；但仍不得视为通过）")
+    return ("B", "环境前置条件已满足却仍跳过 ⇒ 属**门禁自身缺口**（非环境问题）")
+
+
+def _print_skip_item(item: dict) -> None:
+    print("    · [%s] %s" % (item["code"], item["script"]))
+    if item["reason"]:
+        print("        本次原因（门禁自报）：%s" % item["reason"])
+    print("        可判定依据：%s" % item["依据"])
+    if item["环境事实"]:
+        print("        本次环境事实：%s" % item["环境事实"])
+    if item["真跑前提"]:
+        print("        真跑前提：%s" % item["真跑前提"])
+    if item["清偿条件"]:
+        print("        清偿条件（AGENTS.md §6）：%s" % item["清偿条件"])
+    print("        登记状态（AGENTS.md §6）：%s" % item["登记状态"])
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI 静态门禁总入口")
@@ -83,12 +459,15 @@ def main() -> int:
     args = ap.parse_args()
     build_dir = os.path.abspath(args.build_dir or _default_build_dir())
 
+    registry = parse_hole_registry(REPO)
+    ctx = {"build_dir": build_dir}
+
     failed = []
     skipped = []
     print("=" * 68)
     print("XGUI 静态门禁")
     print("=" * 68)
-    print(f"编排条目：{len(GATES)} 项（口径与 ctest 门禁类条目逐条一致）")
+    print(f"编排条目：{len(GATES)} 项（口径与 ctest 门禁类条目逐条一致；核对结果见收尾摘要）")
     for code, script, desc in GATES:
         print(f"  · [{code}] {script} —— {desc}")
     print(f"构建目录：{build_dir}")
@@ -124,8 +503,10 @@ def main() -> int:
             # 77 = ctest 的 SKIP 码：门禁**如实报告自己跑不了**（如基线未生成）。
             # ⚠ 绝不能把 SKIPPED 当成通过——返回 0 会在 ctest 里显示 "Passed"，
             #   那是"SKIPPED 冒充通过"的假绿，本仓明令禁止。
-            skipped.append((code, script))
-            print("    => SKIPPED（门禁跑不了；已如实登记，不得视为通过）")
+            item = _make_skip_item(code, script, extract_skip_reason(out, err),
+                                   registry, ctx)
+            skipped.append(item)
+            print("    => SKIPPED（%s；**不得视为通过**）" % item["档位提示"])
         elif proc.returncode != 0:
             if err:
                 for ln in err.splitlines():
@@ -134,25 +515,105 @@ def main() -> int:
             print(f"    => RED")
         else:
             if "SKIPPED" in out or "SKIPPED" in err:
-                skipped.append((code, script))
-                print("    => SKIPPED（已如实登记，不得视为通过）")
+                item = _make_skip_item(code, script, extract_skip_reason(out, err),
+                                       registry, ctx)
+                skipped.append(item)
+                print("    => SKIPPED（%s；**不得视为通过**）" % item["档位提示"])
             else:
                 print("    => GREEN")
+
+    # ── 编排 ⇄ ctest 清单核对（收尾摘要必须自报条目数）────────────────────
+    ctest_set, why = ctest_gate_scripts(REPO)
+    mine = {script for _code, script, _desc in GATES}
+    integrity_ok = True
+    if ctest_set is None:
+        integrity_msg = ("编排核对：**不可判定**（%s）⇒ 不判红" % why)
+    else:
+        only_mine = sorted(mine - ctest_set)
+        only_ctest = sorted(ctest_set - mine)
+        integrity_ok = not only_mine and not only_ctest
+        if integrity_ok:
+            integrity_msg = ("编排核对：编排 %d 项 ⇄ ctest 门禁类 %d 项 ⇒ **逐条一致** ✓"
+                             % (len(mine), len(ctest_set)))
+        else:
+            integrity_msg = (
+                "编排核对：编排 %d 项 ⇄ ctest 门禁类 %d 项 ⇒ **条目数不符 / 清单不一致**"
+                "（只在编排=%s；只在 ctest=%s）" % (len(mine), len(ctest_set),
+                                                only_mine, only_ctest))
+
+    bucket_a = [it for it in skipped if it["档"] == "A"]
+    bucket_b = [it for it in skipped if it["档"] == "B"]
 
     print("\n" + "=" * 68)
     if failed:
         print(f"门禁结果：{len(failed)} 项判红 —— "
               + ", ".join(f"[{c}] {s}" for c, s in failed))
-        print("=" * 68)
-        return 1
-    if skipped:
+    elif skipped:
         print(f"门禁结果：全绿，但 {len(skipped)} 项 SKIPPED —— "
-              + ", ".join(f"[{c}] {s}" for c, s in skipped))
-        print("⚠ SKIPPED 项是**已登记的门禁空洞**，不得当作通过。")
+              "**下列各项一律不得视为通过**（按 A/B 两档列明）")
     else:
         print("门禁结果：全绿")
+    if skipped:
+        print("-" * 68)
+        print("▸ A 类 · 本次运行环境未就绪（**跑不了 ≠ 没做**）：%d 项" % len(bucket_a))
+        for item in bucket_a:
+            _print_skip_item(item)
+        print("▸ B 类 · 已登记的长期空洞 / 门禁自身缺口：%d 项" % len(bucket_b))
+        for item in bucket_b:
+            _print_skip_item(item)
+        print("-" * 68)
+    print(integrity_msg)
+    if not integrity_ok:
+        print("⚠ 编排 ⇄ ctest 门禁清单不一致 ⇒ 编排自身判红"
+              "（口径硬规则：新增门禁必须三处同步，见 AGENTS.md §3.5）。")
+    if skipped:
+        print("⚠ SKIPPED **一律不得视为通过**"
+              "（ctest 里显示 Skipped，不是 Passed；「跑不了」≠「通过」）。")
     print("=" * 68)
-    return 0
+    return 1 if (failed or not integrity_ok) else 0
+
+
+def _make_skip_item(code: str, script: str, reason: str,
+                    registry: dict, ctx: dict) -> dict:
+    """组装一个 SKIPPED 项的摘要条目（含分档与可判定依据）。"""
+    state, unmet, precondition = probe_env(script, ctx)
+    bucket, basis = _classify(script, state, registry)
+    entry = registry.get(script)
+    if entry:
+        if entry["仍开口"]:
+            reg_state = "登记为**未清偿**：%s ⇒ 长期口径未销号" % entry["状态"]
+            # ⚠ 「清偿条件」只对**仍开口**的洞有意义（已清偿的洞，它的清偿条件
+            #   是"当初怎么还的"⇒ 印在这里会误导读者以为还没还）。
+            cure = entry["清偿条件"]
+        else:
+            reg_state = "记为**已清偿** ⇒ 长期空洞已还清（本次跳过**不是**长期空洞）"
+            cure = ""
+    else:
+        reg_state = ("**未登记**该门禁 ⇒ 本次按%s计" % ("环境未就绪" if bucket == "A"
+                                                          else "门禁自身缺口"))
+        cure = ""
+    if state == _PROBE_NO:
+        env_fact = unmet
+    elif state == _PROBE_OK:
+        env_fact = "环境前置条件**已满足** ⇒ 本次跳过**不是**环境问题"
+    else:
+        env_fact = "环境前置条件**不可判定**（%s）" % unmet
+    if bucket == "A":
+        tip = "本次因环境未就绪跳过；不是门禁缺失"
+    else:
+        tip = "已登记的长期空洞 / 门禁自身缺口"
+    return {
+        "code": code,
+        "script": script,
+        "reason": reason,
+        "档": bucket,
+        "档位提示": tip,
+        "依据": basis,
+        "环境事实": env_fact,
+        "真跑前提": precondition,
+        "清偿条件": cure,
+        "登记状态": reg_state,
+    }
 
 
 if __name__ == "__main__":
