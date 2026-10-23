@@ -27,7 +27,10 @@
  *      启动后（事件循环进入过 `XgLoop_Run`）修改被拒绝（`XG_READONLY`），
  *      而不是"返回成功但无效果"——后者是伪成功。线程亲和：应用实例绑定创建
  *      线程；其它线程访问其接口返回 `XG_WRONG_THREAD`（公共头的不变量行：
- *      亲和线程恒为创建线程）。
+ *      亲和线程恒为创建线程）。**实例持有事件循环，循环空闲时驱动应用帧循环**：
+ *      创建实例时给循环挂上层内帧钩子（`XgI_AppFrame_Hook`）⇒ 循环空闲的那一轮
+ *      会跑一帧（求解 → 回写 → 绘制，见 AppFrame.cpp）⇒ "布局求解 → 几何回写 →
+ *      绘制"第一次有了**生产调用方**（缺口 D-16）；未挂载帧图时钩子空转。
  *------------------------------------------------------------------------------
  *  依赖:   app/internal/appstore、app/internal/apptypes、app/application、
  *          app/loop、core/handle、core/thread
@@ -39,6 +42,8 @@
  *  变更:
  *      2026-10-21  rev1  初版（L9 应用层真实实现：应用实例）
  *      2026-10-23  rev2  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-23  rev3  创建实例时给事件循环挂上层内帧钩子 ⇒ 循环空闲时驱动
+ *                      应用帧循环（求解→回写→绘制；缺口 D-16 的生产调用方）
  *============================================================================*/
 #include "App/Internal/AppStore.h"
 #include "App/Internal/AppTypes.h"
@@ -103,6 +108,10 @@ XgStatus XgApplication_Create(const XgAppConfig* config, XgApplication* out) {
         return st;
     }
     slot->loop = loop;
+    /* 挂上**层内帧钩子** ⇒ 事件循环空闲时会驱动应用帧循环（求解→回写→绘制）。
+     * 钩子的上下文是应用实例句柄；未挂载帧图时钩子返回 XG_NOT_FOUND（空转）。 */
+    loop->frameHook = XgI_AppFrame_Hook;
+    loop->frameUser = handle;
 
     if (config != nullptr) {
         slot->config = *config;
