@@ -49,6 +49,9 @@
  *                       镜像的公共入口，08 篇 §8）与 `XgLayout_SetAbsolute`/
  *                       `AskAbsolute`/`ClearAbsolute`（绝对定位的公共入口）。
  *                       **纯追加**，不改任何既有签名 ⇒ ABI 只增不减。
+ *      2026-10-23  rev6  **注释级订正**（零 ABI 改动）：`XgLayout_SetAbsolute` 的
+ *                       `@note` 补明"**矩形是物理坐标、不随布局方向（RTL）翻转**；
+ *                       逻辑方向只作用于流式与锚定"——08 篇 §13.3.2 的边界裁定。
  *============================================================================*/
 #ifndef XGUI_LAYOUT_LAYOUT_H
 #define XGUI_LAYOUT_LAYOUT_H
@@ -290,6 +293,10 @@ XgStatus XgLayout_AskDirection(XgLayout layout, XgLayoutDirection* out);
  * @note **绝对定位的子项不参与流式排列**（不占位、不被 gap/track 影响），但**仍然
  *       是该布局的子项**（可被 `XgLayout_AskGeometry` 读回、可被绘制、可被遍历）。
  * @note 坐标系与 `XgLayout_AskGeometry()` 一致 ⇒ **父容器的坐标系**。
+ * @note ⚠ **矩形是物理坐标**：它是宿主给的**绝对位置**，**不随布局方向（RTL）翻转**
+ *       —— 逻辑方向只作用于**流式排列与锚定**。若随方向翻转，同一份矩形在
+ *       LTR / RTL 下会指向**不同位置** ⇒ 破坏宿主的心智模型
+ *       （08 篇 §13.3.2 的边界裁定）。
  * @note 绝对定位**优先于**流式排列与锚定属性：三者同时存在时以本接口为准。
  * @note 追加/修改属性**不立即求解**；求解由 `XgLayout_Solve()` 统一触发。
  * @see XgLayout_ClearAbsolute()

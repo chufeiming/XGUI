@@ -28,6 +28,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L3 文本与字体）
+ *      2026-10-23  rev2  **注释级订正**（零 ABI 改动）：实现落位注释
+ *                      `src/Text/Font/FontDb.cpp` → `src/Text/FontDb.cpp`
+ *                      （`src/Text/Font/` 目录不存在；设计资料/公共头注释
+ *                      不得指向不存在的路径）
  *============================================================================*/
 #ifndef XGUI_TEXT_FONTDB_H
 #define XGUI_TEXT_FONTDB_H
@@ -50,7 +54,7 @@ extern "C" {
 #define XG_FONT_COVERAGE_MIN 0.98f    ///< 覆盖率阈值（0..1）
 
 /// 字体库（不透明类型）：系统字体源的系统化视图
-/// 布局与实现细节私有（src/Text/Font/FontDb.cpp），只经 `XgFontDb_*` 访问
+/// 布局与实现细节私有（src/Text/FontDb.cpp），只经 `XgFontDb_*` 访问
 typedef struct XgFontDb XgFontDb;
 
 /// 字体回退链快照 [STABLE]

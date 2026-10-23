@@ -31,6 +31,10 @@
  *                      从"恒 XG_UNSUPPORTED"变成可实现——此前该枚举值已在公共面
  *                      承诺，实现侧却因"无属性入口"直接拒绝；缺口见 08 篇 §13.3
  *                      与 §13.3.1 的冻结裁定，覆盖矩阵见 14 篇 §6）
+ *      2026-10-23  rev2  **注释级订正**（零 ABI 改动）：`XgAnchor_SetItem` 的
+ *                      `@note` 补明"**锚定子项仍参与流式排列**；不占位请用
+ *                      `XgLayout_SetAbsolute`"——08 篇 §13.3.2 的边界裁定：
+ *                      "不占位"归绝对定位，锚定只是叠加在流式结果之上的定位形状。
  *============================================================================*/
 #ifndef XGUI_LAYOUT_ANCHOR_H
 #define XGUI_LAYOUT_ANCHOR_H
@@ -70,6 +74,10 @@ typedef struct XgAnchorItem {
  *       只有"起止"的物理含义随方向翻转。
  * @note **锚定只定位，不定尺寸**：子项在被锚定的两个轴上取其首选尺寸
  *       （Measure 的 preferred）。要指定尺寸请走约束图（`XgConstraint_Add`）。
+ * @note ⚠ **锚定子项仍参与流式排列**（锚定是**定位形状**，不是"脱离流式"）：
+ *       锚定属性叠加在流式结果**之上**，**不占位**是绝对定位的语义。
+ *       要让子项**不参与**流式排列（不占位、不被 gap/track 影响），请用
+ *       `XgLayout_SetAbsolute()`（08 篇 §13.3.2 的边界裁定）。
  * @note 追加/修改属性**不立即求解**；求解由 `XgLayout_Solve()` 统一触发。
  * @see XgAnchor_AskItem()
  * @see XgLayout_Solve()
