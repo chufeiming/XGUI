@@ -26,6 +26,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -1168,6 +1170,461 @@ def reg_asan_judgments(root: str) -> tuple[bool, str]:
                 % (d1, d2, d3, d4))
 
 
+# ── G7 三档消毒器门禁：两档归类契约的**仓内回归钉子** ───────────────────────
+# ⚠ **为什么要有这一段**（AGENTS.md §3.5 第 9 条）：
+#   门禁的每条失败路径必须归入「产品缺陷（红）」vs「环境未就绪（77/SKIP）」两档之一。
+#   三档消毒器门禁（asan / ubsan / tsan）的 L0 判别力自检里，**四类"探针跑不起来"**
+#   —— 探针编译失败 / 探针跑不了 / 对照探针编译失败 / 对照探针跑不了 ——
+#   必须归 **skip（⇒ 上层 77）**，不是 **fail（⇒ 上层 1 = 假红）**；
+#   且 L2 探针层的 `shutil.rmtree(workdir, …)` 必须**受空指针守卫保护**
+#   （`shutil.rmtree(None, ignore_errors=True)` 在 Python 3.14 上**照样抛
+#   TypeError** —— `ignore_errors` **不吞** TypeError ⇒ 未捕获异常 ⇒ rc=1 ⇒ **假红**）。
+#   ⇒ 这几条契约此前**只有仓外阳性对照**证明 ⇒ 谁把 skip 改回 fail、或把守卫删掉，
+#     **仓内没有任何门禁会喊** ⇒ 本节补上钉子。
+#
+# ⚠ **极性说明（本节为什么落在 `reg_*` 而不是 `CASES`）**：
+#   自检框架 `CASES` 的极性是「突变 ⇒ 门禁必须判红（rc≠0）」；而本契约的
+#   **健康态是 77**（不是 0）⇒ 方向**相反** ⇒ 塞进 `CASES` 只会得到
+#   "rc=77 ⇒ 跳过本负例"（框架把 77 一律当"判不了"）⇒ **钉不住任何东西**。
+#   ⇒ 改用 `reg_*` **模块级断言**：直接断言「返回的是 `skip` 而不是 `fail`」
+#   （**正向**断言：健康态本就该是 skip）⇒ **不必改框架的用例/判定结构**。
+#
+# ⚠ **每条断言都自带"自证会咬"**：断言之外，再对**突变过的副本**跑同一套检查
+#   ⇒ 必须报出"契约被破坏"⇒ 否则断言恒真（= 没有判别力）。
+
+#: 三档消毒器门禁脚本。
+SAN_GATE_SCRIPTS = ("asan_gate.py", "ubsan_gate.py", "tsan_gate.py")
+
+#: 每个门禁的「四类探针跑不起来」分支记号 ⇒ {情形: 该分支 skip 文案里的片段}。
+#:   该片段同时用于两处：
+#:     ① **断言**：skip 的说明里必须出现它 ⇒ 防止"因**别的**分支而绿"
+#:        （例如临时目录建不出来也会返回 skip ⇒ 不看文案就会被误判成绿）；
+#:     ② **突变定位**：把该行的 `("skip"` 改成 `("fail")` ⇒ 造出"退化版"。
+SAN_GATE_BRANCHES = {
+    "asan_gate.py": {
+        "probe_compile": "ASan 探针编译失败",
+        "probe_run": "ASan 探针跑不了",
+        "ctl_compile": "对照探针编译失败",
+        "ctl_run": "对照探针跑不了",
+    },
+    "ubsan_gate.py": {
+        "probe_compile": "UBSan 探针编译失败",
+        "probe_run": "转硬探针跑不了",
+        "ctl_compile": "对照探针编译失败",
+        "ctl_run": "对照探针跑不了",
+    },
+    "tsan_gate.py": {
+        "probe_compile": "TSan 探针编译失败",
+        "probe_run": "TSan 探针跑不了",
+        "ctl_compile": "对照探针编译失败",
+        "ctl_run": "对照探针跑不了",
+    },
+}
+
+#: 各门禁「探针报告」的假输出 —— 必须能被该门禁**自己的**报告正则认出来。
+#:   ⚠ 用**各门禁自己的**记号（asan/ubsan/tsan 三套文本不同）⇒ 走的是真判定路径。
+SAN_GATE_FAKE_REPORT = {
+    "asan_gate.py": ("ERROR: AddressSanitizer: heap-buffer-overflow on address "
+                     "0x000000000010 at pc 0x000000000040 (xgui-selftest)"),
+    "ubsan_gate.py": ("xgui_selftest.cpp:7:9: runtime error: signed integer "
+                      "overflow: 2147483647 + 1 cannot be represented in type 'int'"),
+    "tsan_gate.py": "WARNING: ThreadSanitizer: data race (xgui-selftest)",
+}
+
+
+def _load_gate_mod(root: str, script: str, tag: str):
+    """从指定副本目录加载门禁模块（避免与宿主仓库的模块缓存串味）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "xgui_selftest_gate_%s" % tag, os.path.join(tools_dir, script))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    # ⚠ **必须关掉字节码缓存**：`skip`→`fail` 的突变**长度不变** ⇒ 若两次加载
+    #   落在同一秒内，Python 会按（mtime, size）判定缓存命中 ⇒ **复用上一次的
+    #   .pyc** ⇒ 突变根本没生效 ⇒ 断言"恒绿"（假绿）⇒ 必须从源头关掉。
+    prev = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = prev
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+def _make_gate_mini_tree(root: str, script: str, text: str, scratch: str) -> str:
+    """造一棵**迷你树**（根 CMakeLists.txt ＋ tools/<脚本>）⇒ 用来跑**突变过的**门禁。
+
+    ⚠ **为什么必须带上根 CMakeLists.txt**：门禁脚本按 `__file__` 推导 REPO ⇒
+      L1 源码层要读 `REPO/CMakeLists.txt`；**读不到就在 L1 直接 77 短路** ⇒
+      **L2 根本没跑到** ⇒ 突变等于没测（断言会"因错误的理由而绿"）。
+      ⇒ 迷你树必须带上它（**内容与真仓逐字节相同**）。
+
+    ⚠ **必须清掉旧字节码缓存**：`.pyc` 头里记的源 mtime 只有**秒级**精度 ⇒
+      "长度不变的突变"（skip→fail 长度相同）在同一秒内重写 ⇒ 缓存被判定为
+      **命中** ⇒ 加载到的是**上一个突变体** ⇒ 突变根本没生效 ⇒ 逐次清干净。
+    """
+    tree = os.path.join(scratch, "tree_" + script[:-3])
+    tools_dir = os.path.join(tree, "tools")
+    os.makedirs(tools_dir, exist_ok=True)
+    shutil.copyfile(os.path.join(root, "CMakeLists.txt"),
+                    os.path.join(tree, "CMakeLists.txt"))
+    with open(os.path.join(tree, "tools", script), "w",
+              encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    cache = os.path.join(tools_dir, "__pycache__")
+    if os.path.isdir(cache):
+        shutil.rmtree(cache, ignore_errors=True)
+    return tree
+
+
+@contextlib.contextmanager
+def _selftest_san_tmpdir(scratch: str):
+    """把消毒器门禁的临时根**钉到自建的可写目录** ⇒ 断言不受环境牵连。
+
+    ⚠ 不钉的话：环境里 `TMPDIR` 不可写 ⇒ 门禁在"临时目录建不出来"处就返回
+      skip ⇒ 断言会**因错误的理由而绿** ⇒ 必须钉死。
+    """
+    os.makedirs(scratch, exist_ok=True)
+    old = os.environ.get("XGUI_SAN_TMPDIR")
+    os.environ["XGUI_SAN_TMPDIR"] = scratch
+    try:
+        yield scratch
+    finally:
+        if old is None:
+            os.environ.pop("XGUI_SAN_TMPDIR", None)
+        else:
+            os.environ["XGUI_SAN_TMPDIR"] = old
+
+
+def _mutate_skip_to_fail(text: str, marker: str) -> str | None:
+    """把「返回 skip 的那一行」改成返回 fail。返回 None = 没找到（突变没生效）。
+
+    ⚠ **必须确认突变只命中一行**：命中 0 行 ⇒ 突变没生效 ⇒ 断言会"假绿"；
+      命中 ≥2 行 ⇒ 改的不是我们想改的那条路径 ⇒ 结论无效。
+    """
+    lines = text.split("\n")
+    hits = [i for i, ln in enumerate(lines)
+            if '("skip"' in ln and marker in ln]
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    lines[i] = lines[i].replace('("skip"', '("fail"', 1)
+    return "\n".join(lines)
+
+
+def _mutate_guard_away(text: str, script: str) -> str | None:
+    """把 L2 的「空指针守卫」拆掉 ⇒ `rmtree(workdir)` 会在 workdir=None 时被调用。
+
+    ⚠ 三档门禁的守卫**写法不同**（两种形状），所以按脚本分别定位：
+      · asan / ubsan：`if workdir:` 包住 `shutil.rmtree(...)` ⇒ 改成 `if True:`；
+      · tsan：`if workdir is None: … else: try: … finally: rmtree(...)`
+        ⇒ 改成 `if False:` ⇒ 走进 else 分支 ⇒ finally 里的 rmtree 拿到 None。
+    """
+    if script == "tsan_gate.py":
+        pat = re.compile(r'(workdir, why = mkdtemp_or_none\("xgui_tsan_probe_"\)\n)'
+                         r'([ \t]*)if workdir is None:')
+        out, n = pat.subn(r'\g<1>\g<2>if False:', text, count=1)
+    else:
+        pat = re.compile(r"([ \t]*)if workdir:[ \t]*\n"
+                         r"([ \t]*)shutil\.rmtree\(workdir, ignore_errors=True\)")
+        out, n = pat.subn(r"\g<1>if True:\n"
+                           r"\g<2>shutil.rmtree(workdir, ignore_errors=True)",
+                           text, count=1)
+    return out if n == 1 else None
+
+
+def _probe_scenario(mod, scenario: str, report: str) -> tuple[str, str]:
+    """把门禁模块的 `self_check()` 逼进指定的「跑不起来」分支。返回 (状态, 说明)。
+
+    ⚠ **不碰真实编译器**：把 `find_cxx` / `_compile_probe` / `_run_probe`
+      换掉 ⇒ 断言**不依赖本机工具链** ⇒ 任何机器上都能跑，且**确定性**。
+    """
+    saved: dict[str, object] = {}
+
+    def put(name: str, val) -> None:
+        saved[name] = getattr(mod, name)
+        setattr(mod, name, val)
+
+    put("find_cxx", lambda: "/nonexistent/xgui-selftest-cxx")
+    if scenario == "probe_compile":
+        put("_compile_probe",
+            lambda cxx, flags, src, exe: (False, "SELFTEST 强制：探针编译失败"))
+        put("_run_probe", lambda exe: (0, "SELFTEST 主探针不该被运行"))
+    elif scenario == "probe_run":
+        put("_compile_probe",
+            lambda cxx, flags, src, exe: (True, "SELFTEST 强制：探针编译成功"))
+        put("_run_probe", lambda exe: (None, "SELFTEST 强制：探针跑不起来"))
+    else:
+        n = {"compile": 0, "run": 0}
+
+        def _compile(cxx, flags, src, exe):
+            n["compile"] += 1
+            if scenario == "ctl_compile" and n["compile"] >= 2:
+                return (False, "SELFTEST 强制：对照探针编译失败")
+            return (True, "SELFTEST 强制：探针编译成功")
+
+        def _run(exe):
+            n["run"] += 1
+            if n["run"] == 1:
+                return (1, report)
+            return (None, "SELFTEST 强制：对照探针跑不起来")
+
+        put("_compile_probe", _compile)
+        put("_run_probe", _run)
+    try:
+        return mod.self_check()
+    finally:
+        for k, v in saved.items():
+            setattr(mod, k, v)
+
+
+def _l2_guard_probe(mod, script: str) -> tuple[bool, str, bool]:
+    """把 L2 的临时目录逼成"建不出来"，看 `rmtree` 会不会拿到 None。
+
+    返回 (是否守住, 说明, L2 是否真的跑到)。
+    ⚠ **第三项是"前置判据"**：L2 没跑到 ⇒ 守卫根本没被考验 ⇒ 结论无效
+      （否则"断言恒绿"会伪装成"契约守住了"）。
+    """
+    calls: list[object] = []
+
+    class _Shim:
+        """代理到真 shutil，但 `rmtree(None)` **必定抛 TypeError**。
+
+        ⚠ 为什么要自己抛：Python 3.14 才会抛（3.13 及更早不抛）⇒ 断言会
+          **因 Python 版本而失去判别力** ⇒ 这里把 3.14 的行为**固定下来**
+          ⇒ 断言在任何 Python 上都有效。
+        """
+
+        def __getattr__(self, name):
+            return getattr(shutil, name)
+
+        def rmtree(self, path, *args, **kwargs):
+            calls.append(path)
+            if path is None:
+                raise TypeError("SELFTEST 模拟 Python 3.14："
+                                "shutil.rmtree(None, ignore_errors=True) 抛 TypeError")
+            return shutil.rmtree(path, *args, **kwargs)
+
+    saved: dict[str, object] = {}
+
+    def put(name: str, val) -> None:
+        saved[name] = getattr(mod, name)
+        setattr(mod, name, val)
+
+    put("shutil", _Shim())
+    put("mkdtemp_or_none",
+        lambda prefix: (None, "SELFTEST 强制：临时目录建不出来"))
+    put("probe_compile_commands",
+        lambda *a, **k: ("skip", "SELFTEST 强制：探针层跳过"))
+
+    argv = sys.argv
+    sys.argv = [script, "--no-self-check"]
+    buf = io.StringIO()
+    rc: int | None = None
+    err = ""
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = mod.main()
+    except Exception as exc:  # noqa: BLE001
+        err = "%s: %s" % (type(exc).__name__, exc)
+    finally:
+        sys.argv = argv
+        for k, v in saved.items():
+            setattr(mod, k, v)
+    out = buf.getvalue()
+    reached = "L2 探针层 SKIPPED" in out
+    none_calls = [c for c in calls if c is None]
+    ok = (not none_calls) and (not err) and reached
+    return ok, ("rmtree 调用 %d 次（None %d 次）／抛异常=%s／L2 已到达=%s／rc=%s"
+                % (len(calls), len(none_calls), err or "无", reached, rc)), reached
+
+
+def reg_san_gate_probe_failure_is_skip(root: str) -> tuple[bool, str]:
+    """G7 三档门禁：**四类"探针跑不起来"必须报 `skip`（⇒ 77），不得报 `fail`（⇒ 红）**。
+
+    ⚠ 这条钉的是 AGENTS.md §3.5 第 9 条的**核心**："跑不了" ⇒ 77；
+      "跑得起来、却证明不了判据" ⇒ 1（红）⇒ 两档**不可混**。
+      ⇒ 三档门禁的 L0 自检里，「探针编译失败 / 探针跑不了 / 对照探针编译失败 /
+      对照探针跑不了」这四类**都是"跑不了"** ⇒ 必须落 **skip**。
+
+    ⚠ **自证会咬**：对每个分支各造一份"skip→fail"的退化副本 ⇒ 同一套检查
+      必须报出「契约被破坏」⇒ 否则本断言恒真（= 没有判别力）。
+    """
+    problems: list[str] = []
+    checked = 0
+    scratch = os.path.join(root, "build", "selftest_san_branches")
+    with _selftest_san_tmpdir(scratch):
+        for script in SAN_GATE_SCRIPTS:
+            branches = SAN_GATE_BRANCHES[script]
+            report = SAN_GATE_FAKE_REPORT[script]
+            src_path = os.path.join(root, "tools", script)
+            with open(src_path, encoding="utf-8") as f:
+                base_text = f.read()
+            mod = _load_gate_mod(root, script, "br_" + script[:-3])
+            for scenario, marker in branches.items():
+                # ① 健康态：必须 skip，且说明里必须出现该分支的记号
+                state, detail = _probe_scenario(mod, scenario, report)
+                checked += 1
+                if state != "skip":
+                    problems.append("%s/%s：返回 %r（期望 skip ⇒ 77）"
+                                    % (script, scenario, state))
+                elif marker not in detail:
+                    problems.append("%s/%s：skip 的说明里没有记号「%s」"
+                                    "⇒ 走到了别的分支（假绿）"
+                                    % (script, scenario, marker))
+                # ② 自证会咬：把该分支改成 fail ⇒ 同一检查必须报出"契约被破坏"
+                mutated = _mutate_skip_to_fail(base_text, marker)
+                if mutated is None:
+                    problems.append("%s/%s：找不到唯一可突变的 skip 行"
+                                    "（判据已漂移 ⇒ 钉子失明）"
+                                    % (script, scenario))
+                    continue
+                vtree = _make_gate_mini_tree(root, script, mutated, scratch)
+                vmod = _load_gate_mod(vtree, script, "mut_" + script[:-3])
+                vstate, vdetail = _probe_scenario(vmod, scenario, report)
+                if vstate != "fail":
+                    problems.append("%s/%s：突变后返回 %r（期望 fail）"
+                                    "⇒ 断言没有牙" % (script, scenario, vstate))
+                elif marker not in vdetail:
+                    problems.append("%s/%s：突变后说明里没有记号「%s」"
+                                    "⇒ 突变没落在目标分支"
+                                    % (script, scenario, marker))
+    ok = not problems
+    return ok, ("三档门禁 × 四类情形 = %d 项：全部 skip 且自证会咬通过%s"
+                % (checked, "" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_san_gate_l2_rmtree_null_guard(root: str) -> tuple[bool, str]:
+    """G7 三档门禁：L2 探针层的 `shutil.rmtree(workdir, …)` 必须**受空指针守卫保护**。
+
+    ⚠ **为什么这条是"红"的守卫**：`shutil.rmtree(None, ignore_errors=True)`
+      在 **Python 3.14** 上**照样抛 TypeError**（`ignore_errors` 不吞 TypeError）
+      ⇒ 若临时目录建不出来（根存在但不可写 / 空间耗尽），未捕获异常 ⇒
+      Python 以 **rc=1** 退出 ⇒ **伪装成"门禁判红"（假红）**
+      ⇒ 而"建不出来"是**环境未就绪**，必须落到 **77**。
+
+    ⚠ **自证会咬**：把守卫拆掉（`if workdir:` ⇒ `if True:` / `if workdir is None:`
+      ⇒ `if False:`）⇒ 同一套检查必须报出「守卫没了」。
+    """
+    problems: list[str] = []
+    scratch = os.path.join(root, "build", "selftest_san_l2")
+    with _selftest_san_tmpdir(scratch):
+        for script in SAN_GATE_SCRIPTS:
+            mod = _load_gate_mod(root, script, "l2_" + script[:-3])
+            ok, detail, reached = _l2_guard_probe(mod, script)
+            if not ok:
+                problems.append("%s：%s" % (script, detail))
+            if not reached:
+                problems.append("%s：L2 探针层**没跑到** ⇒ 前置不成立（判据无效）"
+                                % script)
+            src_path = os.path.join(root, "tools", script)
+            with open(src_path, encoding="utf-8") as f:
+                base_text = f.read()
+            mutated = _mutate_guard_away(base_text, script)
+            if mutated is None:
+                problems.append("%s：找不到可拆的守卫（判据已漂移 ⇒ 钉子失明）"
+                                % script)
+                continue
+            vtree = _make_gate_mini_tree(root, script, mutated, scratch)
+            vmod = _load_gate_mod(vtree, script, "mutl2_" + script[:-3])
+            vok, vdetail, vreached = _l2_guard_probe(vmod, script)
+            if vok:
+                problems.append("%s：拆掉守卫后仍判「守住」⇒ 断言没有牙"
+                                % script)
+            if not vreached:
+                problems.append("%s：突变后 L2 探针层**没跑到** ⇒ 突变无效"
+                                "（自证会咬形同虚设）" % script)
+    ok = not problems
+    return ok, ("三档门禁的 L2 rmtree 空指针守卫：守住且自证会咬通过%s"
+                % ("" if ok else "；问题：" + "；".join(problems)))
+
+
+def _make_failing_cxx(scratch: str) -> str:
+    """造一个**必定让探针编译失败**的假编译器包装器（返回其路径）。
+
+    ⚠ 门禁的 `find_cxx()` 先看环境变量 `CXX` ⇒ 把 `CXX` 指到这里，
+      探针的**真实**编译就会失败 ⇒ 走的是"探针编译失败 ⇒ skip"的那条真路径。
+    """
+    if os.name == "nt":
+        path = os.path.join(scratch, "xgui_selftest_fake_cxx.cmd")
+        body = "@echo SELFTEST 故意让探针编译失败 1>&2\r\n@exit /b 1\r\n"
+    else:
+        path = os.path.join(scratch, "xgui_selftest_fake_cxx.sh")
+        body = ("#!/bin/sh\n"
+                "echo 'SELFTEST 故意让探针编译失败' >&2\n"
+                "exit 1\n")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(body)
+    try:
+        os.chmod(path, 0o755)
+    except OSError:
+        pass
+    return path
+
+
+def _run_gate_with_fake_cxx(tree: str, script: str, cxx: str,
+                            scratch: str) -> tuple[int, str]:
+    """起一个**真子进程**跑门禁脚本，`CXX` 指向必定失败的假编译器。"""
+    env = dict(os.environ)
+    env["CXX"] = cxx
+    env["XGUI_SAN_TMPDIR"] = scratch
+    env.pop("CFLAGS", None)
+    env.pop("CXXFLAGS", None)
+    proc = subprocess.run(
+        [sys.executable, os.path.join(tree, "tools", script), "--no-probe"],
+        cwd=tree, env=env, capture_output=True, text=True,
+        errors="replace", timeout=600)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def reg_san_gate_failing_cxx_is_77(root: str) -> tuple[bool, str]:
+    """G7 三档门禁：**探针编译失败 ⇒ 整条门禁必须退到 77（SKIPPED），不得退到 1（红）**。
+
+    ⚠ **端到端**：这里不是调用模块里的函数，而是**真起一个子进程**跑门禁脚本，
+      并把 `CXX` 指到一个**必定编译失败**的假编译器包装器 ⇒ 走的是
+      「find_cxx → _compile_probe → subprocess 真的编译失败 → self_check → main」
+      的**整条链** ⇒ 证明"环境未就绪"在**最外层**真的落成 **77**。
+
+    ⚠ **自证会咬**：把"探针编译失败"那一支改成 fail ⇒ 必须退成 **1**
+      ⇒ 用例能**分辨** 77 与 1（这正是"健康态是 77"这条契约的关键）。
+    """
+    problems: list[str] = []
+    scratch = os.path.join(root, "build", "selftest_san_e2e")
+    with _selftest_san_tmpdir(scratch):
+        cxx = _make_failing_cxx(scratch)
+        for script in SAN_GATE_SCRIPTS:
+            # ① 健康态：rc=77，且输出里出现"探针编译失败"（证明走到了目标分支）
+            rc, out = _run_gate_with_fake_cxx(root, script, cxx, scratch)
+            if rc != 77:
+                problems.append("%s：假编译器下 rc=%d（期望 77 = SKIPPED）"
+                                % (script, rc))
+            if "探针编译失败" not in out:
+                problems.append("%s：输出里没有「探针编译失败」⇒ 没走到目标分支"
+                                % script)
+            # ② 自证会咬：该支改成 fail ⇒ 必须退成 1
+            src_path = os.path.join(root, "tools", script)
+            with open(src_path, encoding="utf-8") as f:
+                base_text = f.read()
+            marker = SAN_GATE_BRANCHES[script]["probe_compile"]
+            mutated = _mutate_skip_to_fail(base_text, marker)
+            if mutated is None:
+                problems.append("%s：找不到可突变的 skip 行（判据已漂移 ⇒ 钉子失明）"
+                                % script)
+                continue
+            tree = _make_gate_mini_tree(root, script, mutated, scratch)
+            vrc, vout = _run_gate_with_fake_cxx(tree, script, cxx, scratch)
+            if vrc == 77:
+                problems.append("%s：突变后仍退成 77 ⇒ 断言没有牙" % script)
+            elif "探针编译失败" not in vout:
+                problems.append("%s：突变后输出里没有「探针编译失败」⇒ 突变没生效"
+                                % script)
+    ok = not problems
+    return ok, ("三档门禁 × 假编译器：健康态退到 77 且自证会咬通过%s"
+                % ("" if ok else "；问题：" + "；".join(problems)))
+
+
 def _load_plancheck(root: str):
     """从指定副本目录加载 plancheck 模块（避免与宿主仓库的模块缓存串味）。"""
     import importlib.util
@@ -1374,6 +1831,9 @@ REGRESSIONS = [
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
+    ("回归/G7三档门禁/探针跑不起来⇒skip不得判红", reg_san_gate_probe_failure_is_skip),
+    ("回归/G7三档门禁/L2的rmtree空指针守卫", reg_san_gate_l2_rmtree_null_guard),
+    ("回归/G7三档门禁/假编译器⇒整条门禁退到77", reg_san_gate_failing_cxx_is_77),
     ("回归/盒头超长不得被误判缺结束", reg_box_long_header),
     ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
 ]
