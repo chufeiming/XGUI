@@ -4,8 +4,10 @@
 > 安全口径：`txt/XGUI/12_安全模型与可信边界.md` §2.2/§2.3（限额必须在分配前检查）、
 > §3（拒绝而非截断、失败可定位）。
 
-本层是 **XGUI 的第六层测试**，只依赖**公共头**（`include/XGUI/**`），
-**不引用任何 `src/**/Internal/**` 私有头**。
+本层是 **XGUI 的第六层测试**。**五个老靶子只依赖公共头**（`include/XGUI/**`）；
+**两个解析器靶子（字体 / PNG）是白盒**——它们直引**层内私有头**
+（`src/Text/Internal/FontEngine.h`、`src/Draw/Internal/PngCodec.h`），
+因为这两个解析器**在公共面上没有字节级装载入口**（详见 §6）。
 
 ---
 
@@ -16,19 +18,24 @@ tests/Fuzz/
 ├── CMakeLists.txt          # 自包含目标定义（负责人只需折进一行）
 ├── Common/
 │   ├── FuzzCommon.h/.cpp   # 确定性 PRNG · 语料装载 · 变异器 · "已应用"自检
-│   └── FuzzContext.cpp     # 共享引擎夹具（控件 / 字体库 / 排版器 / 事件靶子）
+│   ├── FuzzContext.cpp     # 共享引擎夹具（控件 / 字体库 / 排版器 / 事件靶子）
+│   └── FuzzCorpus.h/.cpp   # 对抗语料现造器（TTF / PNG 逐字节拼装 + hex 编解码）
 ├── Targets/
 │   ├── FuzzTarget.h        # 靶子统一入口（观测 → 判定 两段式）
 │   ├── FuzzStyle.cpp       # 样式表解析器
-│   ├── FuzzImage.cpp       # 图像解码器
+│   ├── FuzzImage.cpp       # 图像解码器（公共面 BMP 路径）
 │   ├── FuzzText.cpp        # 文本整形器
 │   ├── FuzzLayout.cpp      # 布局求解器
-│   └── FuzzEvent.cpp       # 事件序列
+│   ├── FuzzEvent.cpp       # 事件序列
+│   ├── FuzzFont.cpp        # TrueType 解析器（白盒：层内 FontEngine.h）
+│   └── FuzzPng.cpp         # PNG 解码器（白盒：层内 PngCodec.h）
 ├── Driver/
-│   └── FuzzMain.cpp        # 确定性驱动器（两种模式）
+│   └── FuzzMain.cpp        # 确定性驱动器（两种模式 + --target= 过滤 + 语料落盘）
 └── Seeds/
     ├── style/*.qss         # 文本种子
     ├── image/*.hex         # 二进制种子（**hex 文本**：本机无 git-lfs）
+    ├── font/*.hex          # 字体对抗语料（**由代码现造**落盘）
+    ├── png/*.hex           # PNG 对抗语料（**由代码现造**落盘）
     ├── text/*.txt
     ├── layout/*.txt
     └── event/*.txt
@@ -40,7 +47,7 @@ tests/Fuzz/
 
 | 路径 | 构型 | 产物 | 状态 |
 |---|---|---|---|
-| **主路径（确定性驱动）** | `cmake -DCMAKE_BUILD_TYPE=Debug`（可加 `-DXGUI_SANITIZE=address`） | `xgui_fuzz`，注册 ctest 条目 `xgui_fuzz` / `xgui_fuzz_selfcheck` | ✅ 已实跑 |
+| **主路径（确定性驱动）** | `cmake -DCMAKE_BUILD_TYPE=Debug`（可加 `-DXGUI_SANITIZE=address`） | `xgui_fuzz`，注册 ctest 条目 `xgui_fuzz` / `xgui_fuzz_selfcheck` / `xgui_fuzz_font` / `xgui_fuzz_font_selfcheck` / `xgui_fuzz_png` / `xgui_fuzz_png_selfcheck` | ✅ 已实跑 |
 | **兼容路径（libFuzzer）** | `-DXGUI_SANITIZE=fuzz`（或 `-DXGUI_FUZZ_LIBFUZZER=ON`） | 每靶子一个 `xgui_fuzz_<target>`，入口 `LLVMFuzzerTestOneInput` | ⚠ **只交付代码：本机无 clang，未经实跑验证** |
 
 兼容路径的实现方式：每个靶子文件里用 `#if defined(XGUI_FUZZ_LIBFUZZER)` 包住
@@ -77,7 +84,7 @@ tests/Fuzz/
 
 ---
 
-## 4. 五个靶子：种子 · 变异 · 不变量
+## 4. 七个靶子：种子 · 变异 · 不变量
 
 ### 4.1 样式表解析器（`Targets/FuzzStyle.cpp`）
 
@@ -177,6 +184,63 @@ tests/Fuzz/
 
 ---
 
+## 4bis. 两个解析器靶子（白盒）：2026-10-23 新增
+
+这两个靶子针对本轮新增的**直接解析不可信字节流**的实现：
+**L3 TrueType 字体解析器**（`src/Text/FontEngine.cpp`）与
+**L2 PNG 解码器**（`src/Draw/Image/PngCodec.cpp`）。
+
+⚠ **为什么是白盒**：两者在**公共面上都没有字节级装载入口**
+（`include/XGUI/Text/` 只有只读查询；`include/XGUI/Draw/Image.h` 只有插件式
+解码器表）⇒ 唯一可 fuzz 的注入点是**层内入口**。这与 `tests/CMakeLists.txt`
+的 `xgui_add_test_executable` 同口径（**单元测试允许白盒，集成测试不允许**）。
+
+### 4.6 字体解析器（`Targets/FuzzFont.cpp`）
+
+- **入口**：`xgui::text::TrueTypeFace::open()`（层内 `Text/Internal/FontEngine.h`）。
+- **语料**：`Seeds/font/*.hex` —— **由 `Common/FuzzCorpus.cpp` 逐字节现造**
+  （sfnt 头 + 表目录 + head/hhea/maxp/cmap/hmtx/loca/glyf），**不依赖任何外部字体文件**。
+  落盘用十六进制文本（本机无 git-lfs）；`xgui_fuzz --dump-corpus=<dir>` 可重新生成。
+  样本清单：合法最小 TTF / 截断表目录 / 越界表区间 / 非法 cmap 子表 /
+  cmap 格式未知 / loca 与 numGlyphs 不一致 / 复合字形自引用 / 复合深度超限 /
+  轮廓点数超限 / sfnt 版本号非法 / 缺必需表 / head 魔数非法 / unitsPerEm 超限。
+- **变异**：字节级 + **靶子专属的"表目录之后比特翻转"**（表目录与 sfnt 头保持合法
+  ⇒ 字体通常仍能打开 ⇒ 解析的深水区被真正走到）。
+- **不变量**：F1 状态码已登记；F2 成功 ⇒ 错误类别为 NONE（不许"伪成功"）；
+  F3 成功 ⇒ 字形数与 unitsPerEm 合法；F4 成功 ⇒ **轮廓表与度量表都还没解析**
+  （惰性边界：打开不付重活）；F5 失败 ⇒ 错误类别已登记且**与状态码一一对应**
+  （NO_FONT / TOO_LONG / ENCODING / UNSUPPORTED 各归各类）；F6 失败 ⇒
+  **必须能定位到字节偏移**（仅"表缺失"允许 -1）；F7 轮廓成功 ⇒ 点数 ≤ 上限、
+  轮廓索引落在点数组内；F8 **失败不写出参**；F9 越界字形号 ⇒ 必须 `XG_RANGE`。
+- **限额真的生效**（不是"没崩就算过"）：`selfCheck` 里有三对**必须被拒**的样本 ——
+  复合字形自引用、9 层复合链、累计 65538 点的复合字形 ⇒ 三者都必须返回
+  `XG_TEXT_TOO_LONG` 且错误类别为 `LIMIT_EXCEEDED`（深度闸门 + 点数闸门各一）。
+- **语料可复现**：自证模式会逐字节比对「代码里现造的样本」与「落盘的 `.hex`」
+  ⇒ 语料与代码漂移会**当场报红**。
+
+### 4.7 PNG 解码器（`Targets/FuzzPng.cpp`）
+
+- **入口**：`XgI_DrawPng_Decode()`（层内 `Draw/Internal/PngCodec.h`）。
+- **语料**：`Seeds/png/*.hex` —— **由 `Common/FuzzCorpus.cpp` 逐字节现造**，
+  **自带 CRC32 与 zlib stored 块**（**不借被测引擎的编码器** ⇒ 语料是独立判据）。
+  样本清单：合法最小 PNG / 声明 1e9×1e9 / 单边 1e9 / CRC 错 / 行滤波索引越界 /
+  隔行参数非法 / 缺 IEND / 签名非法 / IDAT 截断 / 只有签名 / zlib 流损坏 /
+  调色板索引越界。
+- **变异**：字节级 + **靶子专属的"IDAT 数据区比特翻转"**（chunk 结构与 CRC 仍自洽
+  ⇒ 压缩流损坏这条路径被真正走到）。
+- **限额必须前置**：靶子**显式传一组自己的限额**（像素 65536 / 单边 1024 / 字节 4 MiB），
+  于是"声明尺寸超限"可被**观测**成"引擎返回限额码"。**声明超限时靶子一个字节都不分配**
+  （只用 1×1 探针缓冲调解码器）⇒ 引擎若先按声明尺寸去分配，就会撞上自己的闸门。
+- **不变量**：P1 状态码已登记；P2 成功 ⇒ 诊断为 OK 且尺寸与文件声明一致；
+  P3 成功 ⇒ 行跨度 ≥ 一行像素且分配量与尺寸一致；P4 失败 ⇒ 诊断偏移落在文件内；
+  P5 **声明尺寸超限 ⇒ 必须限额拒绝**（返回别的码即报红）；P6 **限额拒绝 ⇒
+  输出缓冲一个字节都不能被改写**；P7 头部解析失败 ⇒ 解码也必须失败。
+- **限额可观测的正面读数**：`selfCheck` 直接断言"声明 1e9×1e9 的 PNG 在**默认限额**下
+  返回 `XG_DRAW_IMAGE_LIMIT` 且诊断为 `XG_I_DRAW_PNG_LIMIT`"⇒ 若引擎改成先分配，
+  这条会先变成 `XG_OOM` ⇒ 立刻报红。
+
+---
+
 ## 5. 确定性的口径
 
 | 维度 | 取值 | 保障方式 |
@@ -198,9 +262,9 @@ tests/Fuzz/
 
 ---
 
-## 6. **无法覆盖的靶子：字体解析器**
+## 6. 覆盖口径：公共面 vs 层内（白盒）
 
-16 篇 §4 的六个靶子里，**「字体解析器」本层无法覆盖**，原因是**公共面没有入口**：
+16 篇 §4 的六个靶子里，**「字体解析器」与「PNG 解码器」在公共面上没有入口**：
 
 - `include/XGUI/Text/Font.h` 只有**只读查询**（`AskDesc` / `AskMetrics` / `AskGlyphId` /
   `AskCoverage` / `AskColorSource` / `AskVariations` / `AskEmbeddingRights` /
@@ -208,12 +272,18 @@ tests/Fuzz/
 - `include/XGUI/Text/FontDb.h` 的 `XgFontDb_Open` **只扫宿主已登记的字体源**；
   字节级注入点 `fontRegistry().addSource` 是**层内私有**（`src/Text/FontDb.cpp` 的
   文件头自己写明：「冻结的 FontDb.h 没有公共注入点，待负责人裁定」）；
-- `XgFont_AskErrorInfo` 能报"最近一次解析失败的字节偏移"，但**只有真的解析过一次
-  坏字体**才有内容 ⇒ 没有注入点就没有可观测的解析失败。
+- `include/XGUI/Draw/Image.h` 只有**插件式解码器表**（`XgImage_RegisterDecoder`），
+  **没有**"把一段字节解成 PNG"的入口。
 
-⇒ **本层不假装覆盖字体解析器**，只覆盖**文本整形与 UTF-8 校验**这条公共链路。
-若要让该靶子可测，需要负责人在公共头追加一个**字节级字体装载入口**
-（按本仓纪律：公共头**只追加**，未实现的 API 返回 `XG_NOT_IMPLEMENTED`）。
+⇒ 本波（L3 字体引擎 / L2 PNG 编解码落地）这两个解析器有了**层内入口**
+（`Text/Internal/FontEngine.h` 的 `TrueTypeFace::open()`、
+`Draw/Internal/PngCodec.h` 的 `XgI_DrawPng_Decode()`）⇒ **两个解析器靶子改为
+白盒调用层内入口**（`Targets/FuzzFont.cpp` / `Targets/FuzzPng.cpp`）。
+
+⚠ 这**不等于**公共面有了入口：若要让宿主侧也能 fuzz 这两个解析器，仍需负责人在
+公共头**纯追加**一个字节级装载入口（按本仓纪律：未实现的 API 返回 `XG_NOT_IMPLEMENTED`）。
+⚠ `FuzzImage.cpp`（公共面 BMP 路径）**保持只走公共面** ⇒ 它与两个新靶子是
+**互补**而非重复：BMP 走公共解码器表，PNG 走层内实现。
 
 ---
 
@@ -226,4 +296,13 @@ add_subdirectory(Fuzz)
 ```
 
 本目录的 `CMakeLists.txt` 是**自包含**的：自己定义目标、自己注册 ctest 条目
-（`xgui_fuzz` / `xgui_fuzz_selfcheck`），不依赖 `tests/CMakeLists.txt` 的任何辅助函数。
+（`xgui_fuzz` / `xgui_fuzz_selfcheck` / `xgui_fuzz_font` / `xgui_fuzz_font_selfcheck` /
+`xgui_fuzz_png` / `xgui_fuzz_png_selfcheck`），不依赖 `tests/CMakeLists.txt` 的任何辅助函数。
+
+⚠ **单靶子条目不是"多跑一遍"**：全量条目已把新靶子跑在里面；单靶子条目是为了让
+复核者能**只看某一个解析器**的读数。`--target=` 的名字若拼错 ⇒ 驱动层**退出码 2**
+（不会"跑 0 个靶子却报 PASS"）。
+
+⚠ **语料落盘是代码生成的**：`xgui_fuzz --dump-corpus=<dir>` 会把
+`Common/FuzzCorpus.cpp` 里现造的样本写成 `.hex` 文本 ⇒ 语料与代码**不可能漂移**
+（漂移会被自证模式的逐字节比对当场抓住）。

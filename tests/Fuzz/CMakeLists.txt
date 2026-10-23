@@ -32,14 +32,17 @@ endif()
 
 set(xgui_fuzz_common_srcs
     Common/FuzzCommon.cpp
-    Common/FuzzContext.cpp)
+    Common/FuzzContext.cpp
+    Common/FuzzCorpus.cpp)
 
 set(xgui_fuzz_target_srcs
     Targets/FuzzStyle.cpp
     Targets/FuzzImage.cpp
     Targets/FuzzText.cpp
     Targets/FuzzLayout.cpp
-    Targets/FuzzEvent.cpp)
+    Targets/FuzzEvent.cpp
+    Targets/FuzzFont.cpp
+    Targets/FuzzPng.cpp)
 
 # 语料根目录（**必须用正斜杠**：反斜杠会落进 C 字符串字面量变成转义序列）。
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/Seeds" _xgui_fuzz_seed_root)
@@ -53,6 +56,13 @@ if(NOT _xgui_fuzz_libfuzzer)
         ${xgui_fuzz_common_srcs}
         ${xgui_fuzz_target_srcs})
     target_include_directories(xgui_fuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # ⚠ **层内私有头的 include 根**（`src/`）：字体与 PNG 两个解析器靶子是
+    #   **白盒**——它们直引层内入口（`Text/Internal/FontEngine.h`、
+    #   `Draw/Internal/PngCodec.h`）⇒ 公共面**没有**这两个解析器的字节级
+    #   装载入口（详见 targets/FuzzTarget.h 的说明）。
+    #   ⚠ 这与 `tests/CMakeLists.txt` 的 `xgui_add_test_executable` 同口径
+    #   （单元测试允许白盒，集成测试不允许）。
+    target_include_directories(xgui_fuzz PRIVATE "${XGUI_SRC_DIR}")
     target_link_libraries(xgui_fuzz PRIVATE xgui_flags)
     if(TARGET xgui_core)
         target_link_libraries(xgui_fuzz PRIVATE xgui_core)
@@ -68,6 +78,23 @@ if(NOT _xgui_fuzz_libfuzzer)
     # ⚠ **它与语料模式是两条独立证据**：前者证明"判据会红"，后者证明"没红"。
     add_test(NAME xgui_fuzz_selfcheck COMMAND xgui_fuzz --selfcheck)
     set_tests_properties(xgui_fuzz_selfcheck PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+
+    # ── 两个解析器靶子的**单靶子条目**（2026-10-23 新增）────────────────────
+    #
+    # ⚠ **为什么要单靶子条目**：全量条目（xgui_fuzz / xgui_fuzz_selfcheck）
+    #   已经把新靶子跑在里面了 ⇒ 单靶子条目**不是**为了"多跑一遍"，而是为了
+    #   让复核者能**只看某一个解析器**的读数（cases= / 违规数 / 自证结论），
+    #   而不必从全量输出里挑行。
+    # ⚠ **过滤器必须命中至少一个靶子**（驱动层校验 ⇒ 拼错名字直接退出码 2）
+    #   ⇒ 不会出现"跑 0 个靶子却报 PASS"的静默缺口。
+    add_test(NAME xgui_fuzz_font COMMAND xgui_fuzz --target=font)
+    set_tests_properties(xgui_fuzz_font PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    add_test(NAME xgui_fuzz_font_selfcheck COMMAND xgui_fuzz --selfcheck --target=font)
+    set_tests_properties(xgui_fuzz_font_selfcheck PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    add_test(NAME xgui_fuzz_png COMMAND xgui_fuzz --target=png)
+    set_tests_properties(xgui_fuzz_png PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    add_test(NAME xgui_fuzz_png_selfcheck COMMAND xgui_fuzz --selfcheck --target=png)
+    set_tests_properties(xgui_fuzz_png_selfcheck PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
 endif()
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,8 +105,8 @@ endif()
 #     本机无 clang ⇒ 该路径**未经实跑验证**（只交付代码）。
 # ─────────────────────────────────────────────────────────────────────────────
 if(_xgui_fuzz_libfuzzer)
-    set(_xgui_fuzz_names style image text layout event)
-    set(_xgui_fuzz_files FuzzStyle FuzzImage FuzzText FuzzLayout FuzzEvent)
+    set(_xgui_fuzz_names style image text layout event font png)
+    set(_xgui_fuzz_files FuzzStyle FuzzImage FuzzText FuzzLayout FuzzEvent FuzzFont FuzzPng)
     list(LENGTH _xgui_fuzz_names _xgui_fuzz_count)
     set(_xgui_fuzz_index 0)
     while(_xgui_fuzz_index LESS _xgui_fuzz_count)
@@ -89,6 +116,8 @@ if(_xgui_fuzz_libfuzzer)
             ${xgui_fuzz_common_srcs}
             Targets/${_file}.cpp)
         target_include_directories(xgui_fuzz_${_tgt} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        # 层内私有头（白盒靶子；与确定性路径同口径）。
+        target_include_directories(xgui_fuzz_${_tgt} PRIVATE "${XGUI_SRC_DIR}")
         target_link_libraries(xgui_fuzz_${_tgt} PRIVATE xgui_flags)
         if(TARGET xgui_core)
             target_link_libraries(xgui_fuzz_${_tgt} PRIVATE xgui_core)

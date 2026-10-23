@@ -17,19 +17,23 @@
  *      **共享夹具由驱动层持有**（`FuzzContext`）⇒ 靶子层不持有任何静态可变
  *      状态（禁静态全局可变状态，见 17 篇）。
  *
- *      **字体解析靶子缺席**：`include/XGUI/Text/` 下**没有**字体的装载/解析
- *      公共入口（`XgFontDb_Open` 只扫宿主已登记的字体源；字节级注入点
- *      `fontRegistry().addSource` 是**层内私有**）⇒ 字体**解析器**无公共入口，
- *      本层不假装覆盖它（详见 README「无法覆盖的靶子」）。
+ *      **两个解析器靶子已补齐（2026-10-23）**：本波 L3 落地了 TrueType 解析器
+ *      （`src/Text/Internal/FontEngine.h`），入口 `xgui::text::TrueTypeFace::open()`；
+ *      L2 落地了自研 PNG 编解码器（`src/Draw/Internal/PngCodec.h`），入口
+ *      `XgI_DrawPng_Decode()`。两者的**字节级装载入口都在层内**
+ *      （`include/XGUI/Text/` 只有只读查询；`include/XGUI/Draw/Image.h` 只有
+ *      插件式解码器表）⇒ 这两个靶子**白盒调用层内入口**。
  *------------------------------------------------------------------------------
  *  依赖:   xgui（公共头）、Common/FuzzCommon.h
  *  导出:   namespace fuzz { FuzzContext, TargetApi, StyleTarget, ImageTarget,
- *                          TextTarget, LayoutTarget, EventTarget }
+ *                          TextTarget, LayoutTarget, EventTarget, FontTarget,
+ *                          PngTarget }
  *  不变量: 每个靶子的判定函数对"合法观测"恒不报红，对"伪造违规观测"恒报红
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（五个靶子的统一入口与共享夹具）
+ *      2026-10-23  rev2  补两个解析器靶子（字体 / PNG）：白盒调用层内入口
  *============================================================================*/
 #ifndef XGUI_TESTS_FUZZ_TARGETS_FUZZTARGET_H
 #define XGUI_TESTS_FUZZ_TARGETS_FUZZTARGET_H
@@ -124,6 +128,10 @@ const TargetApi* TextTarget();
 const TargetApi* LayoutTarget();
 /// 事件序列靶子。
 const TargetApi* EventTarget();
+/// **TrueType 字体解析器靶子**（白盒调用层内 `TrueTypeFace::open()`）。
+const TargetApi* FontTarget();
+/// **PNG 解码器靶子**（白盒调用层内 `XgI_DrawPng_Decode()`）。
+const TargetApi* PngTarget();
 
 #if defined(XGUI_FUZZ_LIBFUZZER)
 /// libFuzzer 入口的进程级上下文（**登记例外**：入口签名无用户数据参数）。

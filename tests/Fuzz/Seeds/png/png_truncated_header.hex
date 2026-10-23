@@ -1,0 +1,3 @@
+# XGUI 模糊测试对抗语料（由 tests/Fuzz/Common/FuzzCorpus.cpp 现造）
+# 十六进制文本：本机无 git-lfs ⇒ 二进制种子不入库
+89 50 4e 47 0d 0a 1a 0a 

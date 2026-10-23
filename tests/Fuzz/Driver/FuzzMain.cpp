@@ -58,7 +58,10 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include "Common/FuzzCorpus.h"
 
 namespace {
 
@@ -82,9 +85,23 @@ constexpr const char* kTag = "[XGUI-FUZZ]";
 /// 五个靶子（顺序固定 ⇒ 报告顺序固定）。
 const fuzz::TargetApi* const kTargets[] = {
     fuzz::StyleTarget(), fuzz::ImageTarget(), fuzz::TextTarget(),
-    fuzz::LayoutTarget(), fuzz::EventTarget(),
+    fuzz::LayoutTarget(), fuzz::EventTarget(), fuzz::FontTarget(), fuzz::PngTarget(),
 };
 constexpr int32_t kTargetCount = static_cast<int32_t>(sizeof(kTargets) / sizeof(kTargets[0]));
+
+/// 靶子过滤器（`--target=<name>` ⇒ 只跑该靶子；为空 = 全跑）。
+///
+/// 说明：**过滤只影响"跑哪些靶子"**，不改变任何判据 ⇒ 单靶子条目与全量条目
+/// 的证据强度相同（全量条目额外提供"一次跑完所有靶子"的覆盖证明）。
+const char* g_targetFilter = nullptr;
+
+/// 某个靶子是否被选中。
+bool TargetSelected(const fuzz::TargetApi* target) {
+    if (g_targetFilter == nullptr) {
+        return true;
+    }
+    return std::strcmp(g_targetFilter, target->name) == 0;
+}
 
 /// 派生某个用例的随机种子（与遍历顺序无关 ⇒ 增删语料不影响其它用例）。
 uint64_t deriveSeed(const char* targetName, const std::string& seedName, int32_t iteration,
@@ -264,9 +281,14 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
     int64_t totalViolations = 0;
     int64_t totalDecodeFail = 0;
     int64_t totalUnexpected = 0;
+    int32_t selectedTargets = 0;
 
     for (int32_t t = 0; t < kTargetCount; ++t) {
         const fuzz::TargetApi* target = kTargets[t];
+        if (!TargetSelected(target)) {
+            continue;
+        }
+        selectedTargets += 1;
         const std::string dir = seedRoot + "/" + target->seedDir;
         std::vector<fuzz::Seed> seeds;
         std::string err;
@@ -404,18 +426,65 @@ int runCorpus(fuzz::FuzzContext* ctx, const std::string& seedRoot, int32_t itera
     (void)std::printf(
         "%s TOTAL targets=%d seeds=%lld cases=%lld mutations=%lld applied=%lld input=%lld "
         "semantic=%lld violations=%lld decodeFail=%lld unexpected=%lld failures=%lld\n",
-        kTag, static_cast<int>(kTargetCount), (long long)totalSeeds, (long long)totalCases,
+        kTag, static_cast<int>(selectedTargets), (long long)totalSeeds, (long long)totalCases,
         (long long)totalMutations, (long long)totalApplied, (long long)totalInput,
         (long long)totalSemantic, (long long)totalViolations, (long long)totalDecodeFail,
         (long long)totalUnexpected, (long long)failures);
     return (failures == 0) ? 0 : 1;
 }
 
+/// 语料落盘：把**代码里现造**的对抗样本写成十六进制文本。
+///
+/// @param[in] root     目标根目录（将建出 `font/` 与 `png/` 两个子目录）。
+/// @return true 表示全部写成功。
+/// @note 语料**由代码生成**（`Common/FuzzCorpus.cpp`）⇒ 可复现、可复核；
+///       落盘用十六进制文本是因为本机无 git-lfs（二进制入库会变指针）。
+int dumpCorpus(const char* root) {
+    struct Group {
+        const char* dir;
+        std::vector<fuzz::corpus::Sample> samples;
+    };
+    std::vector<Group> groups;
+    groups.push_back(Group{"font", fuzz::corpus::FontSamples()});
+    groups.push_back(Group{"png", fuzz::corpus::PngSamples()});
+
+    for (size_t g = 0; g < groups.size(); ++g) {
+        std::error_code ec;
+        const std::string dir = std::string(root) + "/" + groups[g].dir;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            (void)std::printf("%s ERROR corpusMkdirFailed dir=%s\n", kTag, groups[g].dir);
+            return 1;
+        }
+        for (size_t i = 0; i < groups[g].samples.size(); ++i) {
+            const fuzz::corpus::Sample& s = groups[g].samples[i];
+            const std::string path = dir + "/" + s.name + ".hex";
+            std::FILE* fp = std::fopen(path.c_str(), "wb");
+            if (fp == nullptr) {
+                (void)std::printf("%s ERROR corpusWriteFailed name=%s\n", kTag, s.name.c_str());
+                return 1;
+            }
+            const std::string header =
+                "# XGUI 模糊测试对抗语料（由 tests/Fuzz/Common/FuzzCorpus.cpp 现造）\n"
+                "# 十六进制文本：本机无 git-lfs ⇒ 二进制种子不入库\n";
+            (void)std::fwrite(header.data(), 1u, header.size(), fp);
+            const std::string body = fuzz::corpus::EncodeHexText(s.bytes);
+            (void)std::fwrite(body.data(), 1u, body.size(), fp);
+            (void)std::fclose(fp);
+            (void)std::printf("%s corpus target=%s name=%s bytes=%zu\n", kTag, groups[g].dir,
+                              s.name.c_str(), s.bytes.size());
+        }
+    }
+    return 0;
+}
+
 /// 判据自证模式：合成对照 + 引擎级正负例 + 变异自证。
-int runSelfCheck(fuzz::FuzzContext* ctx) {
-    int64_t failures = 0;
+int runSelfCheck(fuzz::FuzzContext* ctx) {    int64_t failures = 0;
     for (int32_t t = 0; t < kTargetCount; ++t) {
         const fuzz::TargetApi* target = kTargets[t];
+        if (!TargetSelected(target)) {
+            continue;
+        }
         bool negativeOk = false;
         bool engineOk = false;
         fuzz::Violation violation;
@@ -465,14 +534,36 @@ int main(int argc, char** argv) {
             }
         } else if (std::strncmp(arg, "--seed=", 7) == 0) {
             baseSeed = static_cast<uint64_t>(std::strtoull(arg + 7, nullptr, 0));
+        } else if (std::strncmp(arg, "--target=", 9) == 0) {
+            g_targetFilter = arg + 9;
+        } else if (std::strncmp(arg, "--dump-corpus=", 14) == 0) {
+            return dumpCorpus(arg + 14);
         } else if (std::strcmp(arg, "--selfcheck") == 0) {
             selfCheck = true;
         } else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
-            std::printf("用法: %s [--selfcheck] [--seeds=<dir>] [--iterations=<n>] [--seed=<n>]\n",
+            std::printf("用法: %s [--selfcheck] [--target=<name>] [--seeds=<dir>] "
+                        "[--iterations=<n>] [--seed=<n>]\n",
                         argv[0]);
             return 0;
         } else {
             std::printf("未知参数：%s\n", arg);
+            return 2;
+        }
+    }
+
+    /* ⚠ **过滤器必须命中至少一个靶子**：否则"跑 0 个靶子"会被报成 PASS
+     *   ⇒ 那是一条**静默缺口**（拼错名字 ⇒ 门禁看起来在跑，实际什么都没跑）。 */
+    if (g_targetFilter != nullptr) {
+        bool matched = false;
+        for (int32_t t = 0; t < kTargetCount; ++t) {
+            if (std::strcmp(g_targetFilter, kTargets[t]->name) == 0) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            std::printf("未知靶子：%s（可用：style image text layout event font png）\n",
+                        g_targetFilter);
             return 2;
         }
     }
