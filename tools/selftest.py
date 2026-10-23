@@ -282,6 +282,29 @@ def mut_abi(root: str) -> str:
     return "改了一个已发布错误码的值（ABI 漂移）"
 
 
+def mut_abi_stale_baseline(root: str) -> str:
+    """G5-abi/旧基线残留：造一份**版本名不符**的旧基线 ⇒ 门禁必须判红。
+
+    这条负例打的是**基线目录这一层**（与 `mut_abi` 打的"导出漂移"是正交的两层）：
+    ABI 基线按**版本名**命名 ⇒ 升 minor 后拍新基线，**旧基线若留在仓里**，
+    就会出现两套基线并存 ⇒ ① 读基线的人可能读到**旧的那套** ⇒ 对账结果取决于
+    "读了谁"；② 旧基线长期存在 ⇒ "已升版本"看起来像没做完。
+    AGENTS.md §3.1 写的是「旧基线文件**不留**」——这条负例保证它**不再只是
+    文档里的要求**。
+    """
+    abi_dir = os.path.join(root, "docs", "ABI")
+    if not os.path.isdir(abi_dir):
+        return ""
+    files = sorted(f for f in os.listdir(abi_dir) if f.endswith("-abi.txt"))
+    if not files:
+        return ""
+    dst = os.path.join(abi_dir, "XGUI_0.0.0-abi.txt")
+    if os.path.exists(dst):
+        return ""
+    shutil.copyfile(os.path.join(abi_dir, files[0]), dst)
+    return "在 docs/ABI/ 造了一份版本名不符的旧基线 XGUI_0.0.0-abi.txt"
+
+
 def mut_golden(root: str) -> str:
     # 造一对不同的 PNG（1x1 红 vs 1x1 蓝）⇒ 比对器必须判红
     import struct
@@ -784,6 +807,7 @@ CASES = [
     ("G-未定义行为/判据被改坏必须被抓住", "ubsan_gate.py", (),
      mut_ubsan_ruler_broken, "红灯"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
+    ("G5-abi/旧基线残留", "abi.py", ("--check",), mut_abi_stale_baseline, "旧基线必须删除"),
     ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
     ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
     ("G-重复定义", "dupcheck.py", (), mut_dupcheck, "XG_SELFTEST_DUP_MACRO"),

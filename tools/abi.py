@@ -181,6 +181,29 @@ def write_snapshot(lines: list[str]) -> None:
     print(f"[abi] snapshot written: {path} ({len(lines)} entries)")
 
 
+def check_baseline_uniqueness() -> list[str]:
+    """docs/ABI/ 下**必须只有一套基线**（口径：同版本名只对应一套 ABI）。
+
+    为什么要这条门禁：ABI 基线是**按版本名**命名的 ⇒ 升 minor 后拍新基线，
+    旧基线若**留在仓里**，就会出现两套基线并存 ⇒
+    ① 读基线的人（人 or 工具）可能读到**旧的那套** ⇒ 对账结果取决于读了谁；
+    ② 旧基线会**长期存在**，让"已升版本"这件事看起来像是没做完。
+    ⇒ AGENTS.md §3.1 要求「旧基线文件**不留**」，本函数把它变成**机器可判**的。
+    """
+    problems: list[str] = []
+    if not os.path.isdir(ABI_DIR):
+        return problems
+    files = sorted(f for f in os.listdir(ABI_DIR) if f.endswith("-abi.txt"))
+    want = os.path.basename(baseline_path())
+    for f in files:
+        if f != want:
+            problems.append(f"docs/ABI/{f}：与当前版本推导出的基线名「{want}」不符"
+                            f"（同版本名只对应一套 ABI ⇒ 旧基线必须删除）")
+    if len(files) > 1:
+        problems.append(f"docs/ABI/ 下有 {len(files)} 套基线（{', '.join(files)}）⇒ 只允许一套")
+    return problems
+
+
 def check_snapshot(lines: list[str]) -> int:
     path = baseline_path()
     if not os.path.exists(path):
@@ -206,6 +229,12 @@ def check_snapshot(lines: list[str]) -> int:
             print(f"  + {ln}", file=sys.stderr)
         print("[abi] 破坏性 ABI 变更须走 api-review 标签并同步提升 minor 版本。",
               file=sys.stderr)
+        return 1
+
+    uniq = check_baseline_uniqueness()
+    if uniq:
+        for msg in uniq:
+            print(f"[abi] FAIL: {msg}", file=sys.stderr)
         return 1
 
     print(f"[abi] OK: no ABI drift ({len(new)} entries)")
