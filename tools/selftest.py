@@ -1168,6 +1168,69 @@ def reg_asan_judgments(root: str) -> tuple[bool, str]:
                 % (d1, d2, d3, d4))
 
 
+def _load_plancheck(root: str):
+    """从指定副本目录加载 plancheck 模块（避免与宿主仓库的模块缓存串味）。"""
+    import importlib.util
+    tools_dir = os.path.join(root, "tools")
+    spec = importlib.util.spec_from_file_location(
+        "plancheck_under_test", os.path.join(tools_dir, "plancheck.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+def reg_box_long_header(root: str) -> tuple[bool, str]:
+    """回归断言：盒头**超过 4000 字符**时 plancheck 仍须判绿（窗口缺陷的守护）。
+
+    ⚠ **2026-10-23 实测踩中（责任在量具）**：plancheck 原先把「起始 / 结束 /
+      六个字段」**全**放在 `text[:4000]` 这个固定窗口里找 ⇒ 本仓的盒头本来就长，
+      一旦超过 4000 字符 ⇒ **结束符与字段明明在文件里，却被判成「缺盒式头结束」/
+      「盒式头缺字段」** ⇒ 实测：结束符落在偏移 **4004**（只超窗 4 个字符）
+      ⇒ **量具测错了对象**（工具报"缺"，实际"在"）⇒ 组员会被逼去改**正确的**文件。
+
+    ⇒ 本断言构造一个**超长盒头**（十字段齐全、说明段撑到远超 4000 字符）：
+      ① 完整 ⇒ 必须**不报**「缺结束 / 缺字段」（旧实现在这里会误报）；
+      ② **删掉结束符** ⇒ 必须**报**「缺盒式头结束」（证明判据没被改没）。
+    ★ 不落任何临时文件（只把文本喂给 `check_box`）⇒ 不污染自检副本。
+    """
+    pc = _load_plancheck(root)
+    # ⚠ 填充必须**确实越过旧窗口（4000 字符）**，否则断言没有牙：
+    #   合成盒头总长 > 4000 ⇒ 旧实现（固定窗口）会误报「缺盒式头结束」
+    #   ⇒ 本断言才能**区分新旧两版规则**。
+    filler = " *      " + ("说明" * 3000) + "\n"
+    head = (
+        "/*=================\n"
+        " *  文件:   __Selftest_boxprobe.cpp\n"
+        " *  模块:   自检探针\n"
+        " *  职责:   盒头窗口判据自证\n"
+        " *  版权:   本仓自有\n"
+        " *  说明:\n" + filler +
+        " *  依赖:   无\n"
+        " *  导出:   无\n"
+        " *  不变量: 无\n"
+        " *  线程:   单线程\n"
+        " *  变更:\n"
+        " *      2026-10-23  rev1  初版（自检用）\n"
+        " *============================================================================*/\n"
+        "int xgui_selftest_box_probe(void) { return 0; }\n")
+    end_line = " *============================================================================*/\n"
+    no_end = head.replace(end_line, "")
+
+    fake = os.path.join(root, "src", "Core", "__Selftest_boxprobe.cpp")
+    probs_ok = pc.check_box(fake, head)
+    probs_bad = pc.check_box(fake, no_end)
+    false_pos = [x for x in probs_ok
+                 if "缺盒式头结束" in x or "缺字段" in x]
+    has_teeth = any("缺盒式头结束" in x for x in probs_bad)
+    ok = (not false_pos) and has_teeth
+    return ok, ("超长盒头→%s；删掉结束符→%s"
+                % (false_pos or "无问题", probs_bad or "无问题"))
+
+
 def reg_input_export_count(root: str) -> tuple[bool, str]:
     """回归断言①：L5（Input）层导出数 == 47（函数指针 typedef 不再被计入）。"""
     abi = _load_abi(root)
@@ -1311,6 +1374,7 @@ REGRESSIONS = [
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
+    ("回归/盒头超长不得被误判缺结束", reg_box_long_header),
     ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
 ]
 

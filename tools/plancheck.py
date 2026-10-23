@@ -72,13 +72,29 @@ def check_box(path: str, text: str) -> list[str]:
     rel = os.path.relpath(path, REPO).replace("\\", "/")
     problems = []
     head = text[:4000]
-    if not BOX_START.search(head):
+    m_start = BOX_START.search(head)
+    if not m_start:
         problems.append(f"{rel}: 缺盒式头起始（/*=====）")
         return problems
-    if not BOX_END.search(head):
+    # ⚠ **盒头区域必须按「起始符 → 结束符」定位，不能用固定字符窗口**
+    #   （2026-10-23 实测教训，责任在量具本身）：
+    #   原实现把「起始 / 结束 / 六个字段」**全**放在 `text[:4000]` 里找
+    #   ⇒ 本仓的盒头本来就长，一旦超过 4000 字符 ⇒ **结束符与字段明明在文件里，
+    #   却被判成「缺盒式头结束」/「盒式头缺字段」**。
+    #   ⇒ 实测踩中：`tests/Unit/TestHeaders.cpp` 的盒头结束符落在偏移 **4004**
+    #     （只超出窗口 **4** 个字符）⇒ plancheck 判红 ⇒ **量具测错了对象**
+    #     （工具报"缺"，实际"在"）⇒ 组员会被逼去改**正确的**文件。
+    # ⇒ 修法：起始符仍在**头部窗口**里找（盒头必须从文件头开始），
+    #   结束符在**整个文件**里找，六个字段在**起始→结束这一段**里找
+    #   ⇒ 盒头多长都不影响判定。
+    m_end = BOX_END.search(text)
+    if not m_end:
         problems.append(f"{rel}: 缺盒式头结束（*====*/）")
+        region = head          # 找不到结束符时退回头部窗口（与旧行为一致）
+    else:
+        region = text[m_start.start():m_end.end()]
     for field in BOX_FIELDS:
-        if field not in head:
+        if field not in region:
             problems.append(f"{rel}: 盒式头缺字段「{field}」")
     return problems
 
