@@ -140,17 +140,17 @@ def param_type_name(p: str) -> str:
     return parts[-1] if parts else ""
 
 
-def scan_typedefs(inc: str | None = None) -> tuple[set[str], set[str], set[str]]:
-    """扫描公共头，返回 (完整结构体名, 完整枚举名, 不透明类型名)。
+def scan_typedefs(inc: str | None = None) -> tuple[set[str], set[str]]:
+    """扫描公共头，返回 (完整结构体名, 完整枚举名)。
 
     ⚠ **必须用花括号配平**，不能用正则的 `\\{.*?\\}`：形如
     `typedef struct XgEvent { ... union { ... } u; } XgEvent;` 里，
     非贪婪匹配会在**内层 union 的 `}`** 处停下，捕获到 "u" 而不是 "XgEvent"——
-    于是该结构体没被登记为"结构体出参"，生成的桩会写出 `*out = 0`（对结构体非法）。
+    于是该结构体没被登记 ⇒ 按结构体返回值生成的桩会写出 `return XgEvent{};`
+    （字段缺失 ⇒ 编译错），或退化成 `return (XgEvent)0;`（对结构体非法）。
     """
     structs: set[str] = set()
     enums: set[str] = set()
-    opaque: set[str] = set()
     inc = inc or INC
 
     for root, _dirs, files in os.walk(inc):
@@ -159,12 +159,6 @@ def scan_typedefs(inc: str | None = None) -> tuple[set[str], set[str], set[str]]
                 continue
             with open(os.path.join(root, fn), encoding="utf-8") as f:
                 text = f.read()
-            # 不透明类型：`typedef struct XgLoop XgLoop;` / `typedef struct XgLoop;`
-            for m in re.finditer(r"typedef\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*"
-                                 r"(?:([A-Za-z_][A-Za-z0-9_]*)\s*)?;", text):
-                opaque.add(m.group(1))
-                if m.group(2):
-                    opaque.add(m.group(2))
             # 完整结构体 / 枚举：花括号配平
             for kw, bucket in (("struct", structs), ("enum", enums)):
                 for m in re.finditer(r"typedef\s+%s\s+[A-Za-z0-9_]*\s*\{" % kw, text):
@@ -182,7 +176,7 @@ def scan_typedefs(inc: str | None = None) -> tuple[set[str], set[str], set[str]]
                     tm = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*;", tail)
                     if tm:
                         bucket.add(tm.group(1))
-    return structs, enums, opaque
+    return structs, enums
 
 
 def return_default(ret: str) -> tuple[str, bool]:
@@ -300,20 +294,21 @@ HEADER_TMPL = """/*=============================================================
  *  说明:
  *      **本文件由 `tools/gen_stubs.py` 自动生成，请勿手工编辑。**
  *
- *      存在的理由：接口先行冻结了公共头，而实现按工作流批次推进。在实现
- *      落地之前，每个导出函数都必须**有符号**——否则它就是"幽灵 API"
- *      （公共头有声明、src 无实现，链接期才暴露）。本仓的纪律是：
- *      **骨架期的未实现 API 返回 `XG_NOT_IMPLEMENTED`（MILD 级），绝不返回
- *      伪成功**——否则并行开发期会出现"编译过、行为错"的假绿灯。
+ *      存在的理由：接口先行冻结了公共头，而实现按工作流批次推进。在实现落地之前，
+ *      每个导出函数都必须**有符号**——否则它就是"幽灵 API"（公共头有声明、src 无
+ *      实现，链接期才暴露）。本仓的纪律是：**骨架期的未实现 API 返回
+ *      `XG_NOT_IMPLEMENTED`（MILD 级），绝不返回伪成功**——否则并行开发期会出现
+ *      "编译过、行为错"的假绿灯。
  *
- *      **出参写零值**：失败路径也必须把出参写成确定值，避免调用方在错误
- *      处理里打印到未初始化内存（01 篇 §6 的两段式失败契约精神）。
- *
- *      真实实现落地后**重新运行生成器**即可自动摘掉对应桩。
+ *      **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：桩恒失败 ⇒ 出参**保持调用方原值**
+ *      （不置零、不置 NULL、不 memset）——"写 0"与"结果为空"不可区分；调用方**判码
+ *      在前、读出参在后**（否则就是"失败路径读未初始化内存"）。真实实现落地后
+ *      **重新运行生成器**即自动摘掉对应桩。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
  *  导出:   本文件实现的全部 {layer_name} 层公共头导出函数
- *  不变量: 所有桩恒返回 XG_NOT_IMPLEMENTED（MILD）或等价的零值
+ *  不变量: 状态码型桩恒返回 XG_NOT_IMPLEMENTED（MILD）；其它返回型返回零值/NULL；
+ *          桩**不写任何出参**（失败不写出参）
  *  线程:   immutable
  *------------------------------------------------------------------------------
  *  变更:
@@ -328,10 +323,9 @@ LAYER_NAMES = {
     "App": "L9 应用与扩展",
 }
 
-# 结构体 / 枚举 / 不透明类型名集合（用于判定出参该 memset、置零还是转枚举）
+# 结构体 / 枚举名集合（用于判定返回值该怎么给：聚合零值 vs 枚举零值）
 STRUCT_TYPES: set[str] = set()
 ENUM_TYPES: set[str] = set()
-OPAQUE_TYPES: set[str] = set()
 
 
 def generate(*, check: bool = False, inc: str | None = None,
@@ -352,11 +346,11 @@ def generate(*, check: bool = False, inc: str | None = None,
     inc = inc or INC
     src = src or SRC
     stubs = stubs or STUBS
-    global STRUCT_TYPES, ENUM_TYPES, OPAQUE_TYPES
+    global STRUCT_TYPES, ENUM_TYPES
 
     decls = collect_decls(inc)
     impl = existing_symbols(src)
-    STRUCT_TYPES, ENUM_TYPES, OPAQUE_TYPES = scan_typedefs(inc)
+    STRUCT_TYPES, ENUM_TYPES = scan_typedefs(inc)
 
     # 按层分组
     by_layer: dict[str, list[tuple[str, str, str, str]]] = {}
@@ -382,7 +376,6 @@ def generate(*, check: bool = False, inc: str | None = None,
         includes = sorted({f'#include "{r}"' for *_x, r in items})
         body.append("\n".join(includes) + "\n")
         body.append('#include "XGUI/Core/Status.h"\n')
-        body.append("\n#include <string.h>\n")
         body.append('\n#ifdef __cplusplus\nextern "C" {\n#endif\n')
         for ret, name, params, r in items:
             body.append(f"/* {r} */")
@@ -398,40 +391,24 @@ def generate(*, check: bool = False, inc: str | None = None,
                         body.append(f"    {p}) {{")
                     else:
                         body.append(f"    {p},")
-            used = set()
+            # ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：桩恒失败 ⇒ 出参**保持调用方
+            #   原值**。⚠ 旧策略（在失败路径把出参置零 / 置 NULL / memset）**两重有害**：
+            #   ① 直接违反 §3.2（"写 0"与"结果为空"不可区分）；
+            #   ② **正好掩盖**调用方"失败后读未初始化出参"的缺陷（把未初始化内存洗成 0
+            #      ⇒ 缺陷不可见）⇒ 也让"失败后出参未变"这类判据对桩根本无法生效。
+            # 出参只在**注释**里点名留痕（便于审计），**不写码**。
             for p in ps:
-                pn = param_name(p)
-                if not pn:
+                if not param_is_out_ptr(p):
                     continue
-                used.add(pn)
-                if param_is_out_ptr(p):
+                pn = param_name(p)
+                if pn:
                     tname = param_type_name(p)
-                    double_ptr = p.count("*") >= 2
-                    if tname in OPAQUE_TYPES:
-                        # 不透明类型：只有二级指针可置 NULL；一级指针不可解引用
-                        if double_ptr:
-                            body.append(f"    if ({pn} != NULL) {{ *{pn} = NULL; }}")
-                    elif tname == "void":
-                        if double_ptr:
-                            body.append(f"    if ({pn} != NULL) {{ *{pn} = NULL; }}")
-                        # void* 一级指针不可解引用赋值 ⇒ 跳过
-                    elif tname in STRUCT_TYPES:
-                        # 结构体出参：整体清零（`*out = 0` 对结构体非法）
-                        body.append(f"    if ({pn} != NULL) {{ memset({pn}, 0, sizeof(*{pn})); }}")
-                    elif tname in ENUM_TYPES:
-                        # 枚举出参：C++ 不允许 int 隐式转枚举
-                        body.append(f"    if ({pn} != NULL) {{ *{pn} = static_cast<{tname}>(0); }}")
-                    elif "char" in p and double_ptr:
-                        body.append(f"    if ({pn} != NULL) {{ *{pn} = NULL; }}")
-                    elif "char" in p:
-                        body.append(f"    if ({pn} != NULL) {{ {pn}[0] = '\\0'; }}")
-                    else:
-                        body.append(f"    if ({pn} != NULL) {{ *{pn} = 0; }}")
+                    type_txt = (tname + "*") if tname else "void*"
+                    body.append(
+                        f"    /* 出参 {type_txt} {pn}：失败时不写（保持调用方原值） */")
             # 消警：未使用的参数显式丢弃（-Werror=unused-parameter）
             for p in ps:
                 pn = param_name(p)
-                if pn and pn not in used:
-                    continue
                 if pn:
                     body.append(f"    (void){pn};")
             stmt, _ = return_default(ret)
