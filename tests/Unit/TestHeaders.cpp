@@ -76,6 +76,7 @@
  *============================================================================*/
 #include <stddef.h>
 #include <string.h>
+#include <thread>
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -89,10 +90,12 @@
 #include "XGUI/App/Plugin.h"
 #include "XGUI/App/PluginAbi.h"
 #include "XGUI/App/Resource.h"
+#include "XGUI/Core/Scope.h"
 #include "XGUI/Layout/Anchor.h"
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
 #include "XGUI/Render/PaintSink.h"
+#include "XGUI/Shell/Backend.h"
 #include "XGUI/Shell/Menu.h"
 #include "XGUI/Shell/Notify.h"
 #include "XGUI/Shell/Shell.h"
@@ -595,4 +598,91 @@ XG_CONTRACT_TEST(Headers, Batch6FontSourceInjectionPublicSurfaceIsFrozen) {
      *   内部点数组——格式的唯一性由"公共面只有 `XgPath` 一种轮廓载体"保证。） */
     XgStatus (*askOutlineByPath)(XgFont, uint32_t, XgArena*, XgPath**) = &XgFont_AskOutline;
     CHECK(!XG_SUCCEEDED(askOutlineByPath(XG_HANDLE_NULL, 0u, nullptr, nullptr)));
+}
+
+
+/* ── 批次 7 议题一：跨层作用域代号（epoch）的公共面契约 ───────────────────── */
+
+XG_CONTRACT_TEST(Headers, Batch7ScopeEpochPublicSurfaceIsFrozen) {
+    /* ① 新增导出的**签名**被钉住（赋值即编译期类型检查：签名一变就编不过）。 */
+    XgStatus (*push)(XgScopeEpoch*) = &XgScope_Push;
+    XgStatus (*pop)(void) = &XgScope_Pop;
+    XgStatus (*reg)(XgHandle, XgScopeDestroyFn, void*) = &XgScope_Register;
+
+    /* ② 常量即契约（宏体进 ABI 快照 ⇒ 值不可改）。 */
+    CHECK_EQ(XG_SCOPE_NO_EPOCH, 0);
+    CHECK_EQ(XG_SCOPE_MAX_DEPTH, 8u);
+
+    /* ③ ⚠ **不能**断言"函数地址非空"（**恒真** ⇒ 恒真断言是假绿灯）⇒ 改为
+     *    **真的调用它**，断言公开面在参数非法时**明确失败**。
+     *  ⭐ 这两条在"骨架期桩"与"真实实现"两种状态下**都成立**：
+     *    桩期返回 `XG_NOT_IMPLEMENTED`（MILD，绝不伪成功）；
+     *    实现期对空出参 / 空销毁回调返回 `XG_BAD_PARAM` ⇒ 两者都是**失败**。 */
+    CHECK(!XG_SUCCEEDED(push(nullptr)));
+    CHECK(!XG_SUCCEEDED(reg(XG_HANDLE_NULL, nullptr, nullptr)));
+
+    /* ④ `Pop` 的必失败形态：**空栈时**必须失败。
+     *  ⚠ 作用域栈是**线程私有** ⇒ 空栈前置必须**构造出来**而不是假设：
+     *    在**新建线程**上调用 ⇒ 该线程的作用域栈必为空（栈深 0）。
+     *    桩态：恒 `XG_NOT_IMPLEMENTED`；实现态：空栈 ⇒ `XG_BAD_PARAM` ⇒ 两态都是失败。 */
+    XgStatus popStatus = XG_OK;
+    std::thread probe([&popStatus, pop]() { popStatus = pop(); });
+    probe.join();
+    CHECK(!XG_SUCCEEDED(popStatus));
+
+    /* ⑤ **既有导出未变**：既有 Core 导出签名一条未动（epoch 是**新增面**，不是
+     *    塞进旧签名）——**赋值即编译期类型检查**（签名一变就编不过）。
+     *    ⚠ **不要**在此断言 `XgStatus_Segment(...)` 的返回值：`XgStatus` 是
+     *    `int32_t` 的别名 ⇒ `XG_SUCCEEDED(段号)` **恒真**（段号 0 == XG_OK）⇒
+     *    那是一条**恒真断言 = 假绿灯**。既有错误码的段内序号由 **ABI 快照**钉
+     *    （`tools/abi.py --check` 比对 MACRO 条目）⇒ 不在运行时重复断言。 */
+    int32_t (*askSegment)(XgStatus) = &XgStatus_Segment;
+    (void)askSegment;
+
+    /* ⑥ **失败不写出参**（AGENTS §3.2）——**状态无关**写法：桩态与实现态都成立。
+     *    骨架期桩恒 `XG_NOT_IMPLEMENTED` ⇒ 走"失败"分支；真实实现落地后走"成功"
+     *    分支 ⇒ 两条断言恒有内容、不恒真。
+     *    ⚠ 这条钉子对"桩在失败路径写出参"（旧生成器策略：置零/置 NULL/memset）
+     *    **有牙**：旧策略下失败分支必红（出参被洗成 0 ≠ 哨兵值）⇒ 政策被改坏
+     *    立刻判红，而不是悄悄通过。 */
+    XgScopeEpoch epochBefore = static_cast<XgScopeEpoch>(0x5A5A5A5A5A5A5A5Aull);
+    XgScopeEpoch epochOut = epochBefore;
+    const XgStatus pushStatus = push(&epochOut);
+    if (XG_SUCCEEDED(pushStatus)) {
+        CHECK_NE(epochOut, epochBefore);   /* 成功 ⇒ 出参必被写（真实实现） */
+    } else {
+        CHECK_EQ(epochOut, epochBefore);   /* 失败 ⇒ 出参逐位未变（桩 / 参数非法） */
+    }
+}
+
+/* ── 批次 7 议题二：弹出流程的宿主注入面（呈现者 ＋ 嵌套循环驱动者） ────────── */
+
+XG_CONTRACT_TEST(Headers, Batch7PopupInjectionPublicSurfaceIsFrozen) {
+    /* ① 新增导出的**签名**被钉住（赋值即编译期类型检查）。 */
+    XgStatus (*setPresenter)(const XgMenuPresenterDesc*) = &XgMenu_SetPresenter;
+    XgStatus (*setDriver)(const XgMenuNestedLoopDesc*) = &XgMenu_SetNestedLoopProvider;
+
+    /* ② 注册项的**字段偏移**被钉住（`structSize` **打头** ⇒ 范围判定的载体）。 */
+    static_assert(offsetof(XgMenuPresenterDesc, structSize) == 0,
+                  "XgMenuPresenterDesc::structSize 必须打头");
+    static_assert(offsetof(XgMenuNestedLoopDesc, structSize) == 0,
+                  "XgMenuNestedLoopDesc::structSize 必须打头");
+    static_assert(offsetof(XgMenuPopupRequest, structSize) == 0,
+                  "XgMenuPopupRequest::structSize 必须打头");
+
+    /* ③ ⚠ "**调用必失败**"写法：桩期恒 `XG_NOT_IMPLEMENTED`；实现期对空注册项 /
+     *    `structSize` 偏小返回 `XG_BAD_PARAM` ⇒ 两态都是**失败**。
+     *    ⭐ 这两条**不依赖任何前置状态**（纯参数触发）⇒ 最稳的必失败形态。 */
+    CHECK(!XG_SUCCEEDED(setPresenter(nullptr)));
+    CHECK(!XG_SUCCEEDED(setDriver(nullptr)));
+    XgMenuPresenterDesc bad;
+    bad.structSize = 0u;      /* 偏小 ⇒ 范围判定拒收 */
+    bad.fn = nullptr;
+    bad.user = nullptr;
+    CHECK(!XG_SUCCEEDED(setPresenter(&bad)));
+
+    /* ④ **既有导出未变**：`XgMenu_ShowContext` 仍是四参（注入面是**新增**的对偶，
+     *    没有把呈现者/驱动者塞进旧签名）；其 `XG_UNSUPPORTED` 档未变。 */
+    XgStatus (*showContext)(XgMenu, XgWindow, int32_t, int32_t) = &XgMenu_ShowContext;
+    CHECK(!XG_SUCCEEDED(showContext(XG_HANDLE_NULL, XG_HANDLE_NULL, 0, 0)));
 }

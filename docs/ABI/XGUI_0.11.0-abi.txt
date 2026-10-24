@@ -200,6 +200,11 @@ XGUI/Core/Mem.h	STRUCT	XgMemStats	freeCount	int64_t
 XGUI/Core/Mem.h	STRUCT	XgMemStats	liveBytes	int64_t
 XGUI/Core/Mem.h	STRUCT	XgMemStats	overLimitCount	int64_t
 XGUI/Core/Mem.h	STRUCT	XgMemStats	peakBytes	int64_t
+XGUI/Core/Scope.h	FUNC	XgScope_Pop	void
+XGUI/Core/Scope.h	FUNC	XgScope_Push	XgScopeEpoch* out
+XGUI/Core/Scope.h	FUNC	XgScope_Register	XgHandle h, XgScopeDestroyFn destroy, void* user
+XGUI/Core/Scope.h	MACRO	XG_SCOPE_MAX_DEPTH	8u
+XGUI/Core/Scope.h	MACRO	XG_SCOPE_NO_EPOCH	((XgScopeEpoch)0)
 XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_FATAL	3
 XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_MILD	1
 XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_NONE	0
@@ -1719,6 +1724,20 @@ XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	padding	uint32_t
 XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	w	uint32_t
 XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	x	uint32_t
 XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	y	uint32_t
+XGUI/Shell/Backend.h	FUNC	XgMenu_SetNestedLoopProvider	const XgMenuNestedLoopDesc* desc
+XGUI/Shell/Backend.h	FUNC	XgMenu_SetPresenter	const XgMenuPresenterDesc* desc
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	fn	XgMenuNestedLoopFn
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	user	void*
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	depth	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	menu	XgMenu
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	parent	XgWindow
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	x	int32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	y	int32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	fn	XgMenuPresenterFn
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	user	void*
 XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_CHECKED	0x0002
 XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_DISABLED	0x0010
 XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_ENABLED	0x0001
