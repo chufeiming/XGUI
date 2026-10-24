@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
@@ -433,6 +434,29 @@ def mut_commitmsg_ruler_broken(root: str) -> str:
             anchor,
             "    if False:  # 自检用：故意让 V1 的「多声明」方向失效\n", 1))
     return "把 V1 的「多声明」判定分支改成 `if False`（尺子坏了 ⇒ 工具自检必须报红）"
+
+
+def mut_commitmsg_v3_tree_check_broken(root: str) -> str:
+    """G-提交信息：把 V3 的「**树口径**」核对**改坏**（一律当作存在）⇒ 工具自检必须报红。
+
+    ★ 这条负例守的是「**删除路径的核对口径**」这一段新判据（rev3）：
+      若它失效（任何路径都被当作存在），工具**自己**的 `--self` 必须先发现
+      （B7「两棵树里都没有 ⇒ 必须判红」会失败）⇒ 否则一个坏掉的门禁会一路"判绿"，
+      而"路径打错"从此再也抓不住。
+    """
+    p = os.path.join(root, "tools", "commitmsg.py")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = ("            if p.returncode == 0:\n"
+              "                verdict = True          # 该树里有这个路径\n")
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(
+            anchor,
+            "            if True:  # 自检用：故意让 V3 的树口径失效\n"
+            "                verdict = True\n", 1))
+    return "把 V3 的「树口径」核对改成 `if True`（一律当作存在 ⇒ 尺子坏了 ⇒ 自检必须报红）"
 
 
 def mut_tsan_flag_typo(root: str) -> str:
@@ -1225,6 +1249,9 @@ CASES = [
     # G-提交信息：**把判据改坏** ⇒ 工具自检必须报红（"尺子坏了必须被抓住"）。
     ("G-提交信息/判据被改坏必须被抓住", "commitmsg.py", ("--self",),
      mut_commitmsg_ruler_broken, "量具没牙"),
+    # G-提交信息：**删除路径的核对口径（V3 树口径）**被改坏 ⇒ 工具自检必须报红。
+    ("G-提交信息/删除路径的核对口径被改坏必须被抓住", "commitmsg.py", ("--self",),
+     mut_commitmsg_v3_tree_check_broken, "量具没牙"),
     # G-清单：清单被**截断**（删一行）⇒ 逐条求和 ≠ 汇总 ⇒ 必须判红。
     ("G-清单/清单被截断必须判红", "manifest.py",
      ("verify", "--manifest", SELFTEST_MANIFEST_NAME),
@@ -2829,6 +2856,420 @@ def reg_e0_gate_init_out_needs_literal(root: str) -> tuple[bool, str]:
                    "" if ok else "；问题：" + "；".join(problems)))
 
 
+# ── G-像素门禁：产出者新鲜度（2026-10-24，W-GATEFIX）──────────────────────
+# 缺陷形态：**门禁把「产出者陈旧」（= 判不了）判成了红（= 产品缺陷）**。
+# ⇒ 三条钉子（缺一不可）：
+#   ① 陈旧产出者 ⇒ 报 **77（SKIP）**，不是红（rc=1）；
+#   ② **新鲜**产出者 + 像素真的不符 ⇒ **仍然报红**（证明新判据没把门禁废掉）；
+#      且新鲜 + 像素相同 ⇒ 判绿（rc=0，证明门禁没被焊死）；
+#   ③ gatefresh 自身的判别力（受控 mtime 下结论必须正确；「永远说 fresh」的
+#      坏实现**必须被抓住** —— 自证会咬）。
+#
+# ⚠ **先断言夹具/锚点确实生效**（产出者确实存在、确实被改旧、确实比源码旧），
+#   不要把「脚本跑完了」当成「扰动生效了」（那是最常见的假绿）。
+
+def _fslash(path: str) -> str:
+    """把路径转成**正斜杠**形态。
+
+    ⚠ 为什么：`shlex.split` 在 POSIX 模式下把 `\\` 当**转义符** ⇒ Windows 路径里
+      的反斜杠会被吃掉（`C:\\a\\b` ⇒ `C:ab`）⇒ 产出命令就指错了文件。
+      ⇒ 夹具里所有**进命令**的路径都用正斜杠；末尾还补一个 `/`
+      ⇒ `os.path.join` 也就不会再插入反斜杠。
+    """
+    return path.replace("\\", "/")
+
+
+def _selftest_png(rgb: tuple) -> bytes:
+    """造一张 1×1 的 RGBA PNG（8 位、非隔行、色彩类型 6 —— 与引擎 ImageIO 同口径）。"""
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    raw = bytes([0]) + bytes(rgb) + bytes([255])
+    return (bytes([137, 80, 78, 71, 13, 10, 26, 10])
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9))
+            + chunk(b"IEND", b""))
+
+
+#: 自检用"假产出者"的源码（由本文件生成，**不要**手工维护）。
+#: 用法：`<python> 本脚本 <输出 PNG 路径>` ⇒ 写出 1×1 的**红色** PNG。
+_SELFTEST_PRODUCER_SRC = '''# 自检用"假产出者" —— 由 tools/selftest.py 生成，**不要**手工维护。
+# 用法：<python> 本脚本 <输出 PNG 路径> ⇒ 写出 1×1 的**红色** PNG。
+import struct
+import sys
+import zlib
+
+
+def chunk(tag, data):
+    return (struct.pack(">I", len(data)) + tag + data +
+            struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+
+rgb = (255, 0, 0)
+raw = bytes([0]) + bytes(rgb) + bytes([255])
+png = (bytes([137, 80, 78, 71, 13, 10, 26, 10])
+       + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(raw, 9))
+       + chunk(b"IEND", b""))
+with open(sys.argv[1], "wb") as f:
+    f.write(png)
+'''
+
+
+def _run_gate_with_env(script: str, cwd: str, args: list,
+                       env_extra: dict) -> tuple[int, str]:
+    """跑一个门禁脚本（可带环境变量）⇒ 返回 (退出码, 输出)。"""
+    env = dict(os.environ)
+    env.update(env_extra)
+    proc = subprocess.run([PY, os.path.join(cwd, "tools", script), *args],
+                          cwd=cwd, capture_output=True, text=True,
+                          errors="replace", env=env)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _golden_pixel_fixture(root: str, tag: str, stale: bool) -> dict:
+    """在副本里造一套"黄金快照门禁"的可跑夹具 ⇒ 返回夹具信息。
+
+    · 假产出者 `<root>/build/<tag>/bin/xgui_bench_draw`：一个 Python 脚本，
+      被 `<python> <脚本> <输出路径>` 调用 ⇒ 写出 1×1 的**红色** PNG；
+    · 假基线 `<root>/build/<tag>/base.png`：1×1 的**蓝色** PNG ⇒ 与产出者不同；
+    · 假清单：一张 TSV（name/tier/baseline/current/command 五列，制表符分隔）；
+    · 产出者的 mtime **可控** ⇒ 「新鲜 / 陈旧」两条路径都能确定性造出来。
+    """
+    base = os.path.join(root, "build", tag)
+    bin_dir = os.path.join(base, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    producer = os.path.join(bin_dir, "xgui_bench_draw")
+    with open(producer, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_SELFTEST_PRODUCER_SRC)
+    baseline = os.path.join(base, "base.png")
+    with open(baseline, "wb") as f:
+        f.write(_selftest_png((0, 0, 255)))
+    current = os.path.join(base, "cur.png")
+    manifest = os.path.join(base, "manifest.txt")
+    cmd = '"%s" {bin:xgui_bench_draw} %s' % (_fslash(sys.executable), _fslash(current))
+    with open(manifest, "w", encoding="utf-8", newline="\n") as f:
+        f.write("selftest_case\tnone\t%s\t%s\t%s\n"
+                % (_fslash(baseline), _fslash(current), cmd))
+    mod = _load_gate_mod(root, "gatefresh.py", "fixture_" + tag)
+    newest, _hit = mod.newest_source_mtime(root, ["src", "include", "tools/drawbench"])
+    # ★ mtime **可控**：陈旧 = 2001 年（必比任何源码旧）；新鲜 = 最新源码 + 60 秒。
+    mtime = 1000000000.0 if stale else newest + 60.0
+    os.utime(producer, (mtime, mtime))
+    return {"producer": producer, "mtime": mtime, "newest": newest,
+            "manifest": manifest, "baseline": baseline, "current": current,
+            "bin_dir": _fslash(bin_dir) + "/"}
+
+
+def reg_gatefresh_stale_producer_is_skip(root: str) -> tuple[bool, str]:
+    """陈旧产出者 ⇒ 两条像素门禁都必须报 **77（SKIP）**，**不得**报红（rc=1）。
+
+    ⚠ 这条钉的是 AGENTS.md §3.5 第 9 条：**"判不了"必须报 77**。
+      真实事故（2026-10-24）：主树的产出者比修复源码旧 ⇒ 门禁报像素不符（红）
+      ⇒ 而两棵独立新鲜构建树逐字节互证**没有回归** ⇒ 那条红是**假红**。
+    """
+    problems: list[str] = []
+    # ── ① 黄金快照门禁 ────────────────────────────────────────────────────
+    fx = _golden_pixel_fixture(root, "selftest_gf_stale", stale=True)
+    if not os.path.isfile(fx["producer"]):
+        problems.append("锚点失败：黄金产出者不存在 ⇒ 夹具没生效")
+    elif not os.path.getmtime(fx["producer"]) < fx["newest"]:
+        problems.append("锚点失败：黄金产出者不比像素源码旧 ⇒ 夹具没生效")
+    if os.path.exists(fx["current"]):
+        os.remove(fx["current"])
+    rc, out = _run_gate_with_env("golden.py", root,
+                                 ["--check", "--manifest", fx["manifest"]],
+                                 {"XGUI_GOLDEN_BIN_DIR": fx["bin_dir"]})
+    if rc == 1:
+        problems.append("黄金门禁：陈旧产出者被判成了**红**（rc=1）"
+                        "⇒ 把「判不了」说成了产品缺陷")
+    if rc != 77:
+        problems.append("黄金门禁：陈旧产出者的退出码是 %d（期望 77=SKIPPED）" % rc)
+    if "陈旧" not in out:
+        problems.append("黄金门禁：输出里没有点名「陈旧」")
+    if "产出者比源码旧" not in out:
+        problems.append("黄金门禁：输出里没有点明「产出者比源码旧」")
+    if os.path.exists(fx["current"]):
+        problems.append("黄金门禁：陈旧产出者竟然跑出了当前渲染 ⇒ 新鲜度闸门没生效")
+
+    # ── ② 示例层像素门禁 ──────────────────────────────────────────────────
+    xsnap_build = os.path.join(root, "build", "selftest_gf_xsnap")
+    xsnap_dir = os.path.join(xsnap_build, "xsnapshot")
+    os.makedirs(xsnap_dir, exist_ok=True)
+    xsnap_bin = os.path.join(xsnap_dir, "xgui_examplesnap")
+    with open(xsnap_bin, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# 自检用假产出者（只验「陈旧 ⇒ 77」，不真跑）\n")
+    mod = _load_gate_mod(root, "gatefresh.py", "fixture_xsnap")
+    xsnap_newest, _hit = mod.newest_source_mtime(root, ["src", "include", "tools/xsnapshot"])
+    os.utime(xsnap_bin, (1000000000.0, 1000000000.0))
+    if not os.path.isfile(xsnap_bin):
+        problems.append("锚点失败：示例产出者不存在 ⇒ 夹具没生效")
+    elif not os.path.getmtime(xsnap_bin) < xsnap_newest:
+        problems.append("锚点失败：示例产出者不比像素源码旧 ⇒ 夹具没生效")
+    rc2, out2 = _run_gate_with_env("examplesnap_gate.py", root,
+                                   ["--check", "--build-dir", xsnap_build], {})
+    if rc2 == 1:
+        problems.append("示例门禁：陈旧产出者被判成了**红**（rc=1）")
+    if rc2 != 77:
+        problems.append("示例门禁：陈旧产出者的退出码是 %d（期望 77=SKIPPED）" % rc2)
+    if "陈旧" not in out2:
+        problems.append("示例门禁：输出里没有点名「陈旧」")
+    ok = not problems
+    return ok, ("陈旧产出者 ⇒ 黄金门禁 rc=%d / 示例门禁 rc=%d（期望都是 77）%s"
+                % (rc, rc2, "" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_gatefresh_fresh_producer_still_red(root: str) -> tuple[bool, str]:
+    """产出者**新鲜** ⇒ 像素不符必须**仍然报红**（rc=1）；像素相同必须判绿（rc=0）。
+
+    ⚠ 这是新判据的**反向对照**：没有它，一条「永远报 77」的坏实现也能让
+      「陈旧 ⇒ 77」那条全绿 ⇒ 那就把门禁**废掉**了（门禁不红 = 没在查）。
+    ⚠ 同一夹具还要证明「新鲜 + 像素相同 ⇒ 判绿」⇒ 门禁没被**焊死**。
+    """
+    problems: list[str] = []
+    fx = _golden_pixel_fixture(root, "selftest_gf_fresh", stale=False)
+    if not os.path.isfile(fx["producer"]):
+        problems.append("锚点失败：黄金产出者不存在 ⇒ 夹具没生效")
+    elif not os.path.getmtime(fx["producer"]) >= fx["newest"]:
+        problems.append("锚点失败：黄金产出者不比像素源码新 ⇒ 夹具没生效")
+    if os.path.exists(fx["current"]):
+        os.remove(fx["current"])
+    rc, out = _run_gate_with_env("golden.py", root,
+                                 ["--check", "--manifest", fx["manifest"]],
+                                 {"XGUI_GOLDEN_BIN_DIR": fx["bin_dir"]})
+    if rc != 1:
+        problems.append("新鲜产出者 + 像素不符 ⇒ 退出码 %d（期望 1=判红）" % rc)
+    if "判红" not in out:
+        problems.append("新鲜产出者 + 像素不符 ⇒ 输出里没有「判红」")
+    if "陈旧" in out:
+        problems.append("新鲜产出者 + 像素不符 ⇒ 输出里却出现「陈旧」⇒ 新鲜度判据误伤")
+    if not os.path.exists(fx["current"]):
+        problems.append("锚点失败：产出者没跑出当前渲染 ⇒ 比对根本没发生")
+
+    # ── 反向：像素**相同** ⇒ 必须判绿（rc=0）⇒ 门禁没被焊死 ────────────
+    fx2 = _golden_pixel_fixture(root, "selftest_gf_match", stale=False)
+    with open(fx2["baseline"], "wb") as f:
+        f.write(_selftest_png((255, 0, 0)))          # 与产出者同色 ⇒ 逐像素相同
+    if os.path.exists(fx2["current"]):
+        os.remove(fx2["current"])
+    rc2, _out2 = _run_gate_with_env("golden.py", root,
+                                    ["--check", "--manifest", fx2["manifest"]],
+                                    {"XGUI_GOLDEN_BIN_DIR": fx2["bin_dir"]})
+    if rc2 != 0:
+        problems.append("新鲜产出者 + 像素相同 ⇒ 退出码 %d（期望 0=判绿）" % rc2)
+    ok = not problems
+    return ok, ("新鲜产出者 ⇒ 像素不符 rc=%d（期望 1）/ 像素相同 rc=%d（期望 0）%s"
+                % (rc, rc2, "" if ok else "；问题：" + "；".join(problems)))
+
+
+def _gatefresh_battery(mod, scratch: str) -> list[str]:
+    """跑一遍**受控 mtime** 的新鲜度判据，返回**问题清单**（空 = 全部正确）。"""
+    problems: list[str] = []
+    repo = os.path.join(scratch, "repo")
+    src = os.path.join(repo, "src")
+    inc = os.path.join(repo, "include")
+    prod = os.path.join(repo, "tools", "drawbench")
+    for d in (src, inc, prod):
+        os.makedirs(d, exist_ok=True)
+    files = [os.path.join(src, "a.cpp"), os.path.join(inc, "b.h"),
+             os.path.join(prod, "Main.cpp")]
+    for p in files:
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write("/* selftest */\n")
+    t0 = 1000000000.0
+    for p in files:
+        os.utime(p, (t0, t0))
+    roots = ["src", "include", "tools/drawbench"]
+    bld = os.path.join(scratch, "bld")
+    os.makedirs(bld, exist_ok=True)
+    binary = os.path.join(bld, "xgui_bench_draw")
+    with open(binary, "w", encoding="utf-8", newline="\n") as f:
+        f.write("x")
+    t1 = t0 + 100.0
+
+    # ① 产出者比源码新 ⇒ 必须 fresh
+    os.utime(binary, (t1, t1))
+    fresh, detail = mod.producer_freshness(binary, repo, roots, bld)
+    if not fresh:
+        problems.append("① 产出者比源码新却判了陈旧：%s" % detail)
+    # ② 产出者比源码旧 ⇒ 必须陈旧，且必须点名「产出者比源码旧」
+    os.utime(binary, (t0 - 100.0, t0 - 100.0))
+    fresh, detail = mod.producer_freshness(binary, repo, roots, bld)
+    if fresh:
+        problems.append("② 产出者比源码旧却判了当前（坏实现：永远说 fresh？）")
+    elif "陈旧" not in detail or "产出者比源码旧" not in detail:
+        problems.append("② 陈旧的说明里没有点名「产出者比源码旧」：%s" % detail)
+    # ③ 产出者不存在 ⇒ (False, "产出者不存在：<path>")
+    fresh, detail = mod.producer_freshness(os.path.join(bld, "nope"), repo, roots, bld)
+    if fresh:
+        problems.append("③ 产出者不存在却判了当前")
+    elif not detail.startswith("产出者不存在："):
+        problems.append("③ 产出者不存在的说明不是「产出者不存在：<path>」：%s" % detail)
+    # ④ 构建树陈旧（库比引擎源码旧）⇒ 即便产出者本身是新的，也必须陈旧
+    #    ★ **夹具必须与真实布局一致**：本仓的引擎静态库落在**构建根**
+    #      （负责人实测：`build/libxgui_*.a`）⇒ 放在**根**下才真正走到
+    #      (b) 条判定；放在子目录里是**另一种布局**（归 ⑥ 断言）。
+    os.utime(binary, (t1, t1))
+    lib = os.path.join(bld, "libxgui_Core.a")
+    with open(lib, "wb") as f:
+        f.write(b"!<arch>\n")
+    os.utime(lib, (t0 - 100.0, t0 - 100.0))
+    fresh, detail = mod.producer_freshness(binary, repo, roots, bld)
+    if fresh:
+        problems.append("④ 构建树陈旧（库比引擎源码旧）却判了当前")
+    elif "陈旧" not in detail:
+        problems.append("④ 陈旧的说明里没有点名「陈旧」：%s" % detail)
+    # ⑤ 库比引擎源码新 ⇒ 必须 fresh
+    os.utime(lib, (t1 + 100.0, t1 + 100.0))
+    fresh, detail = mod.producer_freshness(binary, repo, roots, bld)
+    if not fresh:
+        problems.append("⑤ 构建树是新的却判了陈旧：%s" % detail)
+    # ⑥ 库落在**构建根之外**（非本仓布局）⇒ (b) 条**不适用**
+    #    ⇒ **不得判红**（"判不了"不是产品缺陷 ⇒ 不阻断），但说明里必须
+    #    **明说「不适用」** ⇒ 不许静默当作"已核验"。
+    bld2 = os.path.join(scratch, "bld_deep")
+    os.makedirs(os.path.join(bld2, "sub"), exist_ok=True)
+    deeplib = os.path.join(bld2, "sub", "libxgui_Core.a")
+    with open(deeplib, "wb") as f:
+        f.write(b"!<arch>\n")
+    os.utime(deeplib, (t0 - 100.0, t0 - 100.0))
+    binary2 = os.path.join(bld2, "xgui_bench_draw")
+    with open(binary2, "w", encoding="utf-8", newline="\n") as f:
+        f.write("x")
+    os.utime(binary2, (t1, t1))
+    fresh, detail = mod.producer_freshness(binary2, repo, roots, bld2)
+    if not fresh:
+        problems.append("⑥ 库在构建根之外 ⇒ (b) 条应「不适用」（不阻断），却判了陈旧：%s"
+                        % detail)
+    elif "不适用" not in detail:
+        problems.append("⑥ (b) 条不适用时，说明里没有明说「不适用」：%s" % detail)
+    return problems
+
+
+def _mutate_gatefresh_always_fresh(text: str) -> str | None:
+    """把 producer_freshness 换成"永远说 fresh"的坏实现。返回 None = 没找到。
+
+    ⚠ **必须确认替换只命中一个函数**：没找到 ⇒ 突变没生效 ⇒ 断言会"因错误的
+      理由而绿"（本仓反复出现过的形态）。
+    """
+    start = text.find("def producer_freshness(")
+    if start < 0:
+        return None
+    rest = text[start:]
+    m = re.search(r"\n(?=(?:def |@))", rest)
+    end = start + m.start() + 1 if m else len(text)
+    stub = ('def producer_freshness(binary, repo, source_roots, build_dir=None):\n'
+            '    """SELFTEST 坏实现：永远说 fresh。"""\n'
+            '    return (True, "SELFTEST 坏实现：永远说 fresh")\n\n\n')
+    return text[:start] + stub + text[end:]
+
+
+def reg_gatefresh_judges_correctly(root: str) -> tuple[bool, str]:
+    """gatefresh 自身的判别力：受控 mtime 下 fresh/stale 结论必须正确。
+
+    ⚠ **自证会咬**：把 `producer_freshness` 换成「永远说 fresh」的坏实现
+      ⇒ 同一套检查**必须**报出问题 ⇒ 否则这套检查恒真（= 没有判别力）。
+    """
+    problems: list[str] = []
+    scratch = os.path.join(root, "build", "selftest_gatefresh")
+    os.makedirs(scratch, exist_ok=True)
+    real = _load_gate_mod(root, "gatefresh.py", "gf_real")
+    problems += _gatefresh_battery(real, os.path.join(scratch, "real"))
+    with open(os.path.join(root, "tools", "gatefresh.py"), encoding="utf-8") as f:
+        base_text = f.read()
+    mutated = _mutate_gatefresh_always_fresh(base_text)
+    if mutated is None:
+        problems.append("找不到可突变的 producer_freshness（判据已漂移 ⇒ 钉子失明）")
+    else:
+        vtree = _make_gate_mini_tree(root, "gatefresh.py", mutated,
+                                      os.path.join(scratch, "mut"))
+        vmod = _load_gate_mod(vtree, "gatefresh.py", "gf_mut")
+        vproblems = _gatefresh_battery(vmod, os.path.join(scratch, "mut_run"))
+        if not vproblems:
+            problems.append("「永远说 fresh」的坏实现未被抓住 ⇒ 这套检查没有牙")
+    ok = not problems
+    return ok, ("gatefresh 判别力：受控 mtime 的 5 项结论全部正确"
+                "且「永远说 fresh」的坏实现被抓住%s"
+                % ("" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_gatefresh_scan_bounded(root: str) -> tuple[bool, str]:
+    """产出者新鲜度判据的**扫描必须有界**（2026-10-25 负责人）。
+
+    ⚠ **为什么钉这条**：组员交付的 `tools/gatefresh.py` 初版用 `os.walk`
+      **无界递归**扫构建树找引擎静态库 ⇒ 主树 `build/` 底下躺着 **73 棵完整的
+      隔离构建树** ⇒ 实测列了 **4361 个目录 / 29664 个文件** ⇒ 判据耗时 **62s**
+      ⇒ `xgui_gate_golden` 跑了 **7 分钟**还没出结果 ⇒ **判据自己成了阻塞点**
+      （门禁被拖死 ⇒ 红的/绿的信息量都没了）。
+      ⇒ 判据必须**按名字先筛、只列必要的目录**（实测修后 **1.45s**）。
+
+    ⇒ 夹具：造一棵"很多子目录 × 很多文件"的假构建树 ⇒
+      ① 判据必须**秒级**返回（有界）；
+      ② 结论仍必须正确（产出者与源码都新 ⇒ **fresh**）。
+
+    ⇒ **反向**：一个"无界递归"的实现必然超时 ⇒ 这条守卫**有牙**。
+    """
+    problems = []
+    try:
+        gf = _load_gate_mod(root, "gatefresh.py", "gf_bounded")
+    except Exception as exc:  # noqa: BLE001
+        return False, "加载 tools/gatefresh.py 失败：%s" % exc
+    if gf is None:
+        return False, "取不到 tools/gatefresh.py 模块"
+
+    scratch = os.path.join(root, "build", "_gatefresh_bounded_fixture")
+    shutil.rmtree(scratch, ignore_errors=True)
+    os.makedirs(scratch, exist_ok=True)
+    try:
+        # ① 造"多子目录 × 多文件"的假构建树（无界递归会把它整棵走一遍）
+        subdirs = 60
+        per_dir = 80
+        for i in range(subdirs):
+            d = os.path.join(scratch, "tree%02d" % i)
+            os.makedirs(d, exist_ok=True)
+            for j in range(per_dir):
+                with open(os.path.join(d, "f%03d.txt" % j), "w",
+                          encoding="utf-8") as fh:
+                    fh.write("x")
+        # ② 构建根放一个"引擎库"（名字必须匹配 ⇒ 判据 (b) 条要能看到它）
+        lib = os.path.join(scratch, "libxgui_Fake.a")
+        with open(lib, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        # ③ 造一个"新鲜的产出者"与一棵"新鲜的源码树"
+        binary = os.path.join(scratch, "fake_producer")
+        with open(binary, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        src = os.path.join(scratch, "src")
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, "a.cpp"), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        now = time.time()
+        for p in (lib, binary, os.path.join(src, "a.cpp")):
+            os.utime(p, (now, now))
+
+        t0 = time.time()
+        fresh, detail = gf.producer_freshness(binary, scratch, ["src"],
+                                               build_dir=scratch)
+        elapsed = time.time() - t0
+        if elapsed > 5.0:
+            problems.append("判据耗时 %.1fs（>5s）⇒ 扫描无界 ⇒ 判据自己会成阻塞点"
+                            % elapsed)
+        if not fresh:
+            problems.append("结论错误：产出者与源码都新 ⇒ 应判 fresh，实际 %s（%s）"
+                            % (fresh, detail))
+    except Exception as exc:  # noqa: BLE001
+        problems.append("异常：%s" % exc)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    ok = not problems
+    return ok, ("判据扫描有界（%d 子目录 × %d 文件的假构建树上秒级返回）且结论正确%s"
+                % (subdirs, per_dir, "" if ok else "；问题：" + "；".join(problems)))
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -2853,6 +3294,13 @@ REGRESSIONS = [
     ("回归/ABI结构体字段抽取的判别力(形态全覆盖+修前必错)", reg_abi_fields_neg),
     ("回归/ABI条件字段负例(注入⇒必须点名+判红；干净副本不误报)",
      reg_abi_conditional_fields),
+    # G-像素门禁：产出者新鲜度（2026-10-24，W-GATEFIX）。
+    # ★ 三条**互为对照**：只钉「陈旧 ⇒ 77」会让「永远报 77」的坏实现蒙混过关
+    #   ⇒ 必须同时钉「新鲜 + 像素不符 ⇒ 仍报红」与「gatefresh 自身的判别力」。
+    ("回归/像素门禁/产出者陈旧⇒报77不报红", reg_gatefresh_stale_producer_is_skip),
+    ("回归/像素门禁/产出者新鲜⇒像素不符仍报红", reg_gatefresh_fresh_producer_still_red),
+    ("回归/像素门禁/gatefresh判别力(永远说fresh必被抓住)", reg_gatefresh_judges_correctly),
+    ("回归/像素门禁/新鲜度判据扫描有界(无界递归⇒门禁被拖死)", reg_gatefresh_scan_bounded),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
