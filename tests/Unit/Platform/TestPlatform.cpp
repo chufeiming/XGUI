@@ -799,11 +799,18 @@ XG_TEST(Platform, ClipboardOwnsItsCopyAndLimitsBytes) {
              static_cast<long long>(XG_OK));
     CHECK_EQ(need, textLen);
     char buffer[64];
+    /* ★ 公共契约是"**按字节计数、不承诺 NUL 终止**"（见 Clipboard.h 的
+     *   `XgClipboard_GetData`）⇒ 判据必须**按字节比较**：
+     *   ① 缓冲先填毒值 ⇒ 未被写入的字节是确定的（不是栈上的偶然内容）；
+     *   ② 比较范围 = 实际字节数 `textLen`（`got` 已单独断言）。
+     *   ⚠ 旧写法 `strcmp(buffer, text)` 会越过第 textLen 字节继续找 NUL ⇒
+     *   读未初始化的栈 ⇒ **判据随编译器/栈布局而变**（gcc 绿 / clang 红）。 */
+    memset(buffer, 0xAA, sizeof(buffer));
     int32_t got = 0;
     CHECK_EQ(XgClipboard_GetData(XG_CLIPBOARD_TEXT, buffer, static_cast<int32_t>(sizeof(buffer)), &got),
              static_cast<long long>(XG_OK));
     CHECK_EQ(got, textLen);
-    CHECK(strcmp(buffer, text) == 0);
+    CHECK(memcmp(buffer, text, static_cast<size_t>(textLen)) == 0);
 
     uint32_t mask = 0u;
     CHECK_EQ(XgClipboard_AskFormats(&mask), static_cast<long long>(XG_OK));
