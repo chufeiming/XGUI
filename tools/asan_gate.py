@@ -14,10 +14,25 @@
 #  四层判据（逐层收紧；**跑不了就报 77 = SKIPPED，绝不静默通过**）：
 #
 #   **L1 源码层**（不需要 cmake）：根 `CMakeLists.txt` 的 `XGUI_SANITIZE` 分支
-#     里，每种消毒器都必须有 `add_compile_options(-fsanitize=…)` **与**
-#     `add_link_options(-fsanitize=…)`；且这两句**不得被包在条件里**
-#     （`if(TARGET …)` 恒假 ⇒ 旗串永远不生效）。**编译旗与链接旗缺一不可**：
-#     只有编译旗 ⇒ 链接期没有消毒器运行时。
+#     里，`address` / `undefined` / `thread` **三档**都必须有
+#     `add_compile_options(-fsanitize=…)` **与** `add_link_options(-fsanitize=…)`；
+#     且这两句**不得被包在条件里**（`if(TARGET …)` 恒假 ⇒ 旗串永远不生效）。
+#     **编译旗与链接旗缺一不可**：只有编译旗 ⇒ 链接期没有消毒器运行时。
+#     ★ **`fuzz` 档不同构**（负责人裁定 2026-10-24，入口② 收窄之后）：
+#     libFuzzer 运行时**自带 `main`** ⇒ `-fsanitize=fuzzer` **不得全局挂**
+#     ⇒ 该档的旗串**故意拆成两段**：**ASan 全局挂**（ASan 不提供 `main` ⇒ 不与
+#     任何自带 `main` 的目标冲突；且**库代码也被插桩** ⇒ 靶子里调库的那段不是
+#     干净的）＋ **fuzzer 只挂 fuzz 靶子**（`tests/Fuzz/CMakeLists.txt` 用
+#     `target_compile_options` / `target_link_options` 精确落位 ⇒ 不污染其它目标）。
+#     ⇒ 对 `fuzz` 判的是**反向 + 落位**三条（见 `check_fuzz_scope`）：
+#     **全局不得有 fuzzer 旗** ＋ **全局必须有 ASan 旗** ＋ **靶子上必须有
+#     fuzzer 旗**。
+#     ⚠ **本档判据曾按"分支里必须有全局编译旗＋链接旗"写** ⇒ 入口② 收窄后
+#       **判红** ⇒ 那是**量具与设计漂移**（门禁问的问题不再是设计要保证的东西）
+#       ⇒ 现按新设计改判据。★ **判据不是被放宽，是换了正确的问题**：
+#       旧问题「分支里有全局旗吗」在收窄后**必然答否** ⇒ 恒红 ⇒ 量具失效；
+#       新问题「全局误挂 fuzzer 了吗 / 全局有 ASan 吗 / 靶子上有 fuzzer 吗」
+#       三条都**可证伪**且**都有牙**。
 #
 #   **L2 探针层**（默认；需要 cmake，**一个字节都不编译**）：用 cmake 以
 #     `-DXGUI_SANITIZE=address` **只配置**一个临时探针树，读它生成的
@@ -252,6 +267,14 @@ def check_source_branches(text: str) -> list[str]:
                 f"第 {chain_depth} 层块里 ⇒ 该分支可能恒不生效"
                 f"（旗串写在条件里 = 消毒器静默失效）")
         end, body = _branch_body(lines, i)
+        if san == "fuzz":
+            # ★ `fuzz` 档**不同构**（判据见 `check_fuzz_scope` 与文件头）：
+            #   该分支**故意**不挂全局 fuzzer 旗 ⇒ 别的三档那条
+            #   「分支里必须有编译旗＋链接旗」判据在此**不适用** ⇒ 直接跳过。
+            #   ⚠ "全局误挂 fuzzer 旗"由 `check_fuzz_scope` 的 **F-A** 统一判
+            #     （它扫**全文件**，覆盖面 ⊇ 本分支 ⇒ 在此**不重复报**，
+            #     免得同一个缺陷报两遍 ⇒ 报告噪声掩盖真问题）。
+            continue
         tokens = required_tokens(san)
         compile_line = None
         link_line = None
@@ -304,6 +327,90 @@ def check_source_branches(text: str) -> list[str]:
             problems.append(
                 f"{san}|根 CMakeLists.txt 里没有 `XGUI_SANITIZE STREQUAL \"{san}\"` "
                 f"分支 ⇒ 该消毒器无法被启用")
+    return problems
+
+
+def check_fuzz_scope(root_text: str, fuzz_text: str) -> list[str]:
+    """L1 扩展：**`fuzz` 档**的旗串作用域判据。返回问题列表（空 = 通过）。
+
+    ★ **`fuzz` 档与其它三档不同构**（负责人裁定 2026-10-24）：libFuzzer 运行时
+      **自带 `main`** ⇒ `-fsanitize=fuzzer` **不得全局挂** ⇒ 旗串**故意拆两段**：
+      ASan 全局挂（不提供 `main` ⇒ 不冲突；且库代码也被插桩）＋ fuzzer 只挂靶子。
+      ⇒ 本函数判**三条**（每条都**可证伪**、都有牙）：
+
+      **F-A 全局不得挂 fuzzer 旗** —— 根 `CMakeLists.txt` 里任何一处
+          `add_compile_options(…fuzzer…)` / `add_link_options(…fuzzer…)` ⇒ 判红
+          （⇒ 自带 `main` 的目标链接期撞 `main` ⇒ **整个构型构建失败**
+          ⇒ 这条入口此前一直是**构造性坏**的）。
+      **F-B 全局必须有 ASan 旗** —— 打开 fuzz 档的那个块（条件里带 `fuzz` 的
+          `if(…)`）必须有 `add_compile_options(-fsanitize=address…)` **与**
+          `add_link_options(-fsanitize=address…)`
+          ⇒ 否则**库代码不被插桩** ⇒ 靶子里调库的那段漏检。
+      **F-C 靶子上必须有 fuzzer 旗** —— `tests/Fuzz/CMakeLists.txt` 必须有
+          `target_compile_options(…fuzzer…)` **与** `target_link_options(…fuzzer…)`
+          ⇒ 否则靶子**没有 libFuzzer 运行时、也没有 `main`**
+          ⇒ 链接期只报 "undefined reference to main"（使用者看不懂真正的原因）。
+    """
+    problems: list[str] = []
+
+    # ── F-A：全局不得挂 fuzzer 旗 ──
+    for m in re.finditer(
+            r"^[ \t]*(add_compile_options|add_link_options)[ \t]*\((.*?)\)",
+            root_text, re.M | re.S):
+        if "fuzzer" in m.group(2):
+            problems.append(
+                "fuzz|根 CMakeLists.txt 里出现全局 `%s(%s)`"
+                " ⇒ fuzzer 旗**不得全局挂**（libFuzzer 自带 `main` ⇒ 自带 `main` "
+                "的目标链接期撞 `main` ⇒ 整个构型构建失败）"
+                % (m.group(1), " ".join(m.group(2).split())))
+
+    # ── F-B：打开 fuzz 档的块里必须有全局 ASan 旗 ──
+    root_lines = root_text.split("\n")
+    fuzz_blocks = 0
+    for i, ln in enumerate(root_lines):
+        s = ln.strip()
+        if not s.startswith("if(") or "fuzz" not in s.lower():
+            continue
+        fuzz_blocks += 1
+        _end, body = _branch_body(root_lines, i)
+        cm = None
+        lm = None
+        for b in body:
+            c = COMPILE_OPTS_RE.match(b)
+            if c and cm is None and "-fsanitize=address" in c.group(1):
+                cm = c.group(1)
+            l = LINK_OPTS_RE.match(b)
+            if l and lm is None and "-fsanitize=address" in l.group(1):
+                lm = l.group(1)
+        if cm is None:
+            problems.append(
+                "fuzz|打开 fuzz 档的块 `%s` 里没有全局 "
+                "`add_compile_options(-fsanitize=address…)`"
+                " ⇒ **库代码不被插桩** ⇒ 靶子里调库的那段漏检" % s)
+        if lm is None:
+            problems.append(
+                "fuzz|打开 fuzz 档的块 `%s` 里没有全局 "
+                "`add_link_options(-fsanitize=address…)`"
+                " ⇒ 链接期没有 ASan 运行时" % s)
+    if fuzz_blocks == 0:
+        problems.append(
+            "fuzz|根 CMakeLists.txt 里找不到条件里带 `fuzz` 的 `if(…)` 块"
+            " ⇒ 无法核验 fuzz 档的旗串作用域（入口② 是否还在？）")
+
+    # ── F-C：靶子上必须有 fuzzer 旗 ──
+    for kw, what in (("target_compile_options", "编译旗"),
+                     ("target_link_options", "链接旗")):
+        found = False
+        for m in re.finditer(r"%s[ \t]*\((.*?)\)" % kw, fuzz_text, re.S):
+            if "fuzzer" in m.group(1):
+                found = True
+                break
+        if not found:
+            problems.append(
+                "fuzz|tests/Fuzz/CMakeLists.txt 里没有 `%s(…fuzzer…)`"
+                " ⇒ 靶子**没有 libFuzzer 运行时、也没有 `main`**"
+                " ⇒ 链接期只报 \"undefined reference to main\""
+                "（使用者看不懂真正的原因）" % what)
     return problems
 
 
@@ -817,13 +924,27 @@ def main() -> int:
         print("[asan] SKIPPED: 读不到根 CMakeLists.txt：%s" % exc, file=sys.stderr)
         return 77
     problems = check_source_branches(text)
+    # ★ `fuzz` 档的旗串作用域判据（与其它三档**不同构** ⇒ 单独一层）：
+    #   全局不得挂 fuzzer 旗 ＋ 全局必须有 ASan 旗 ＋ 靶子上必须有 fuzzer 旗。
+    fuzz_path = os.path.join(REPO, "tests", "Fuzz", "CMakeLists.txt")
+    try:
+        with open(fuzz_path, encoding="utf-8") as f:
+            fuzz_text = f.read()
+    except OSError as exc:
+        problems.append(
+            "fuzz|读不到 %s：%s ⇒ 无法核验 fuzzer 旗是否精确落位在靶子上"
+            % (fuzz_path, exc))
+    else:
+        problems.extend(check_fuzz_scope(text, fuzz_text))
     if problems:
         print("[asan] FAIL: L1 源码层 %d 处问题：" % len(problems), file=sys.stderr)
         for p in problems:
             print("  · %s" % p, file=sys.stderr)
         print("[asan] → 判红：消毒器旗串没有可靠地落到编译命令上。", file=sys.stderr)
         return 1
-    print("[asan] L1 源码层：四种消毒器的编译旗与链接旗齐备，且未被条件包住")
+    print("[asan] L1 源码层：address/undefined/thread 三档的编译旗与链接旗齐备、"
+          "且未被条件包住；fuzz 档按「全局不挂 fuzzer 旗 ＋ 全局挂 ASan 旗 ＋ "
+          "靶子上挂 fuzzer 旗」核验通过")
 
     # ── L2 探针层 ──
     l2_state = "skipped"

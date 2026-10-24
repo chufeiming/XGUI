@@ -54,6 +54,13 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(REPO, "tools")
 
+#: G-提交信息门禁的**扫描起点**（约定生效点）。
+#:   ★ 用**一个 tag** 而不是某个 commit hash：约定生效点会随历史推进而固定，
+#:     tag 的名字自带含义（`git show commitmsg-baseline` 直接看得到它指向哪）。
+#:   ★ **约定之前**的提交没有 `Changed-Paths:` trailer ⇒ 不该被扫 ⇒ 起点必须显式。
+#:   ★ 扫描面为空（起点就是 HEAD）⇒ 工具返回 **77（判不了）**，**不得当绿**。
+COMMITMSG_BASELINE = "commitmsg-baseline"
+
 
 def _default_build_dir() -> str:
     """默认构建目录 —— **必须与 `examplesnap_gate.py` 的默认值一致**。
@@ -123,6 +130,21 @@ GATES = [
     ("G-未定义行为", "ubsan_gate.py", "UBSan 转硬 + 旗串落位 + 运行层扫描；跑不了报 77=SKIPPED，不是绿"),
     ("G-线程", "tsan_gate.py", "TSan 旗串落位 + 判别力自检（故意数据竞争必须被抓住且退出码非 0）+ 运行层扫描；跑不了报 77=SKIPPED，不是绿"),
     ("G-自检", "selftest.py", "门禁自检（负例验证：每个门禁都必须**能判红**；故意制造红灯，自身不调用本编排 ⇒ 不递归）"),
+    # G-提交信息：**提交信息的 `Changed-Paths:` trailer ⇄ 该笔 diff 的文件集**。
+    #   这是纪律 12（「提交信息必须与该笔实际内容逐项对应」）的**机械化**：
+    #   trailer 声明的集合必须**等于**该笔 diff 的文件集（双向）。
+    #   ★ 扫描起点 = **约定生效点**（一个 tag）⇒ 约定之前的提交没有 trailer，
+    #     不该被扫；生效点之后的**每一笔**都必须带 trailer（缺 ⇒ 判红）。
+    #   ★ 扫描面为空 ⇒ 工具返回 **77（判不了）** ⇒ **不得当绿**（本编排按 77
+    #     分档成"本次环境未就绪"⇒ 如实登记，不冒充通过）。
+    ("G-提交信息", "commitmsg.py",
+     "提交信息 `Changed-Paths:` trailer ⇄ 该笔 diff 文件集 对账（纪律 12 机械化；扫描面为空 ⇒ 77，不是绿）",
+     ("--check", "--since", COMMITMSG_BASELINE)),
+    # G-清单工具自检：**工具自己的判据必须能判红**（正例绿 ＋ 每条判据各一个负例）。
+    #   ★ 它**不**替代"对活清单的校验"——那是验证流水线里的事（`capture`/`diff`）。
+    ("G-清单自检", "manifest.py",
+     "清单工具的判别力自检（正例绿 ＋ 每条判据各一个负例必须报红）",
+     ("--self",)),
 ]
 
 # ── 环境前置条件探针 ─────────────────────────────────────────────────────

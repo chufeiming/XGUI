@@ -650,6 +650,28 @@ if(Python3_FOUND)
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/gen_stubs.py" --check
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+    # G-提交信息门禁：提交信息的 `Changed-Paths:` trailer ⇄ 该笔 diff 的文件集
+    #   （纪律 12「提交信息必须与该笔实际内容逐项对应」的**机械化**）。
+    #   ⚠ **必须显式传 --since <tag>**：约定生效点（`commitmsg-baseline`）之前的
+    #     提交没有 trailer ⇒ 不该被扫；生效点之后的每一笔都必须带 trailer。
+    #   ⚠ **不得**把它加进 `XGUI_GATE_SCRIPTS` 通用循环：那个循环**无参数**运行
+    #     ⇒ 本门禁缺 `--since` ⇒ 退成用法错（rc=2）⇒ 恒红。
+    #   ⚠ 扫描面为空 ⇒ 工具返回 **77（SKIPPED）** ⇒ ctest 显示 "Skipped"
+    #     ⇒ **不得当绿**（由下面的 SKIP_RETURN_CODE 统一声明）。
+    if(EXISTS "${XGUI_TOOLS_DIR}/commitmsg.py")
+        add_test(NAME xgui_gate_commitmsg
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/commitmsg.py"
+                         --check --since commitmsg-baseline
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # G-清单工具的判别力自检：正例绿 ＋ 每条判据各一个负例必须报红
+    #   ⇒ 守住"这个工具不是空壳"。
+    #   ⚠ **不得**进通用循环：那个循环无参数运行 ⇒ 本工具要求显式 `--self`。
+    if(EXISTS "${XGUI_TOOLS_DIR}/manifest.py")
+        add_test(NAME xgui_gate_manifest_selftest
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/manifest.py" --self
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # ⚠ **SKIP_RETURN_CODE 77**：ctest 默认把 77 当**失败**，必须显式声明才显示
     #   "Skipped"。门禁"跑不了"（如快照基线尚未生成）时返回 77 是**如实登记**，
     #   但若不声明这个属性，ctest 就会显示 Failed —— 于是"未建基线"变成了

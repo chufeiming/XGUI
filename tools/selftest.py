@@ -301,6 +301,140 @@ def mut_asan_flag_disabled(root: str) -> str:
     return "给 xgui_Core 追加 `-fno-sanitize=address`（消毒器被显式关闭）"
 
 
+def mut_fuzz_flag_global(root: str) -> str:
+    """G7/`fuzz` 档：**全局误挂 fuzzer 旗**（⇒ 整个构型链接期撞 `main` ⇒ 构建失败）。
+
+    这条负例守的是**入口② 收窄**那道裁定不被改回去：libFuzzer 运行时**自带
+    `main`** ⇒ 全局挂 `-fsanitize=…,fuzzer` ⇒ 凡自带 `main` 的目标在**链接期**
+    报 `multiple definition of 'main'` ⇒ **整个构型构建失败** ⇒ 那条入口
+    此前一直是**构造性坏**的。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = 'elseif(XGUI_SANITIZE STREQUAL "fuzz")\n'
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(
+            anchor,
+            anchor + "    add_compile_options(-fsanitize=address,fuzzer)\n", 1))
+    return "在 fuzz 分支里全局挂 `-fsanitize=address,fuzzer`（fuzzer 旗不得全局挂）"
+
+
+def mut_fuzz_missing_asan(root: str) -> str:
+    """G7/`fuzz` 档：**全局缺 ASan 旗**（⇒ 库代码不被插桩 ⇒ 靶子里调库的那段漏检）。
+
+    ★ 锚点**必须唯一**：根 `CMakeLists.txt` 里 address 分支与 fuzz 配置块
+      的 ASan 两行**逐字相同** ⇒ 只锚那两行会命中 2 次 ⇒ 扰动会改错地方
+      ⇒ 故把**块头**一并写进锚点。
+    """
+    p = os.path.join(root, "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = ('if(XGUI_SANITIZE STREQUAL "fuzz" OR XGUI_FUZZ_LIBFUZZER)\n'
+              '    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)\n'
+              '    add_link_options(-fsanitize=address)\n')
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(
+            anchor,
+            'if(XGUI_SANITIZE STREQUAL "fuzz" OR XGUI_FUZZ_LIBFUZZER)\n', 1))
+    return "删掉 fuzz 配置块的全局 ASan 旗（库代码不被插桩 ⇒ 靶子里调库的那段漏检）"
+
+
+def mut_fuzz_missing_target_flags(root: str) -> str:
+    """G7/`fuzz` 档：**靶子上缺 fuzzer 旗**（⇒ 靶子没有 libFuzzer 运行时、也没有 `main`）。
+
+    ⇒ 链接期只报一句 "undefined reference to main" ⇒ 使用者看不懂真正的原因
+    ⇒ 这条负例守「fuzzer 旗**精确落位在靶子上**」这道裁定。
+    """
+    p = os.path.join(root, "tests", "Fuzz", "CMakeLists.txt")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = ("        target_compile_options(xgui_fuzz_${_tgt} PRIVATE\n"
+              "            -fsanitize=address,fuzzer -fno-omit-frame-pointer)\n"
+              "        target_link_options(xgui_fuzz_${_tgt} PRIVATE "
+              "-fsanitize=address,fuzzer)\n")
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(anchor, "", 1))
+    return "删掉靶子上的 fuzzer 编译旗与链接旗（靶子没有 libFuzzer 运行时）"
+
+
+#: G-清单 门禁的自检夹具名（放在副本根 ⇒ `verify --manifest` 用**相对路径**取）。
+SELFTEST_MANIFEST_NAME = "selftest_manifest.txt"
+
+#: 一份**合规**的清单（格式逐字抄自 `tests/Framework/Runner.cpp` 的 printf 格式串
+#: ＋ 汇总段四行）⇒ 干净副本用它做"不得误报"的反向检查。
+_SELFTEST_MANIFEST_GOOD = (
+    "[suite] Alpha\n"
+    "MANIFEST unit Alpha.One 3\n"
+    "MANIFEST unit Alpha.Two 5\n"
+    "MANIFEST contract Beta.Three 2\n"
+    "\n"
+    "==== xgui tests ====\n"
+    "suites passed : 3\n"
+    "suites failed : 0\n"
+    "assertions    : 10\n"
+)
+
+
+def setup_manifest_good(root: str) -> None:
+    """在副本里放一份**合规**的清单 ＋ 空的 stderr 伴生文件。
+
+    ⚠ 为什么要有 `setup`：自检框架的「反向检查」要求**干净副本**跑同一命令
+      必须 **rc=0** ⇒ 清单必须**先存在**且合规 ⇒ 否则干净副本会因"读不了清单"
+      退成 77（判不了）⇒ 反向检查**什么都没验**（"因错误的理由而绿"）。
+    """
+    p = os.path.join(root, SELFTEST_MANIFEST_NAME)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_SELFTEST_MANIFEST_GOOD)
+    with open(p + ".stderr", "w", encoding="utf-8", newline="\n") as f:
+        f.write("")
+
+
+def mut_manifest_broken(root: str) -> str:
+    """G-清单：把清单**删掉一行** ⇒ 逐条求和 ≠ 汇总 `assertions` ⇒ 必须判红。
+
+    ★ 这是「清单被截断」那一族**静默损坏**的最小形状：**格式仍合规、条数仍像样**，
+      但逐条求和对不上汇总 ⇒ **只有 V4（求和交叉校验）**能抓住它
+      ⇒ 少了 V4 ⇒ 这种截断会一路骗过"逐条对账"⇒ 读出**假"新增/删除"**。
+    """
+    p = os.path.join(root, SELFTEST_MANIFEST_NAME)
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = "MANIFEST unit Alpha.Two 5\n"
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(anchor, "", 1))
+    return "删掉清单里的一行（逐条求和 != 汇总 assertions ⇒ V4 必须报红）"
+
+
+def mut_commitmsg_ruler_broken(root: str) -> str:
+    """G-提交信息：把 V1 的「**多声明**」判定分支**改坏** ⇒ 工具自检必须报红。
+
+    ★ 这条负例守的是「**尺子坏了必须被抓住**」：若 V1 的某一方向失效，工具
+      **自己**的 `--self` 必须先发现 ⇒ 否则一个坏掉的门禁会一路"判绿"。
+    """
+    p = os.path.join(root, "tools", "commitmsg.py")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    anchor = "    if extra:\n"
+    if text.count(anchor) != 1:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(
+            anchor,
+            "    if False:  # 自检用：故意让 V1 的「多声明」方向失效\n", 1))
+    return "把 V1 的「多声明」判定分支改成 `if False`（尺子坏了 ⇒ 工具自检必须报红）"
+
+
 def mut_tsan_flag_typo(root: str) -> str:
     """G-线程：把 TSan 旗名**拼错**（`-fsanitize=thrad`）。
 
@@ -1080,6 +1214,21 @@ CASES = [
     ("G7/旗串被条件包住", "asan_gate.py", (), mut_asan_flag_nested, "被包在第"),
     ("G7/消毒器被显式关掉", "asan_gate.py", (), mut_asan_flag_disabled,
      "显式关闭"),
+    # G7/`fuzz` 档的**三条作用域判据**各配一个**专一**负例（红的原因只有一个）：
+    # ★ 这三条守的是「入口② 收窄旗串作用域」那道裁定**不被改回去**。
+    ("G7/fuzz全局误挂fuzzer旗", "asan_gate.py", (), mut_fuzz_flag_global,
+     "不得全局挂"),
+    ("G7/fuzz全局缺ASan旗", "asan_gate.py", (), mut_fuzz_missing_asan,
+     "库代码不被插桩"),
+    ("G7/fuzz靶子缺fuzzer旗", "asan_gate.py", (), mut_fuzz_missing_target_flags,
+     "没有 libFuzzer 运行时"),
+    # G-提交信息：**把判据改坏** ⇒ 工具自检必须报红（"尺子坏了必须被抓住"）。
+    ("G-提交信息/判据被改坏必须被抓住", "commitmsg.py", ("--self",),
+     mut_commitmsg_ruler_broken, "量具没牙"),
+    # G-清单：清单被**截断**（删一行）⇒ 逐条求和 ≠ 汇总 ⇒ 必须判红。
+    ("G-清单/清单被截断必须判红", "manifest.py",
+     ("verify", "--manifest", SELFTEST_MANIFEST_NAME),
+     mut_manifest_broken, "判红判据", setup_manifest_good),
     ("G-未定义行为/转硬记号被删掉", "ubsan_gate.py", (),
      mut_ubsan_hard_token_removed, "缺记号"),
     ("G-线程/旗名拼错", "tsan_gate.py", (), mut_tsan_flag_typo, "缺记号"),
@@ -1509,6 +1658,16 @@ def _make_gate_mini_tree(root: str, script: str, text: str, scratch: str) -> str
       **L2 根本没跑到** ⇒ 突变等于没测（断言会"因错误的理由而绿"）。
       ⇒ 迷你树必须带上它（**内容与真仓逐字节相同**）。
 
+    ⚠ **为什么还必须带上 `tests/Fuzz/CMakeLists.txt`**（2026-10-24 负责人补）：
+      G7 的 L1 源码层对 **`fuzz` 档多了一条依赖** —— 它要核「fuzzer 旗**精确落位
+      在靶子上**」（`F-C`）⇒ 读 `REPO/tests/Fuzz/CMakeLists.txt`。
+      ⇒ 读不到 ⇒ L1 **判红**（仓内该文件是必需件）⇒ **L2 根本没跑到**
+      ⇒ 突变等于没测（同样是"因错误的理由而绿"）⇒ 与根 CMakeLists.txt **同理**，
+      必须带上（**内容与真仓逐字节相同**）。
+      ⚠ 这条依赖是**我加的**（`fuzz` 档的作用域判据）⇒ 加依赖的同一笔里
+      **必须同步补夹具**，否则自检会以"突变没生效"的形式报红 ⇒
+      ⇒ **纪律**：**门禁新增一条输入依赖 ⇒ 必须同笔核对它的所有夹具**。
+
     ⚠ **必须清掉旧字节码缓存**：`.pyc` 头里记的源 mtime 只有**秒级**精度 ⇒
       "长度不变的突变"（skip→fail 长度相同）在同一秒内重写 ⇒ 缓存被判定为
       **命中** ⇒ 加载到的是**上一个突变体** ⇒ 突变根本没生效 ⇒ 逐次清干净。
@@ -1518,6 +1677,11 @@ def _make_gate_mini_tree(root: str, script: str, text: str, scratch: str) -> str
     os.makedirs(tools_dir, exist_ok=True)
     shutil.copyfile(os.path.join(root, "CMakeLists.txt"),
                     os.path.join(tree, "CMakeLists.txt"))
+    # G7 的 L1 对 `fuzz` 档的第二条依赖（理由见文件头说明）。
+    fuzz_dir = os.path.join(tree, "tests", "Fuzz")
+    os.makedirs(fuzz_dir, exist_ok=True)
+    shutil.copyfile(os.path.join(root, "tests", "Fuzz", "CMakeLists.txt"),
+                    os.path.join(fuzz_dir, "CMakeLists.txt"))
     with open(os.path.join(tree, "tools", script), "w",
               encoding="utf-8", newline="\n") as f:
         f.write(text)

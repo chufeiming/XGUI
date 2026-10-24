@@ -10,13 +10,18 @@
 #   ① **主路径（确定性驱动）**：gcc 即可构建，**进 ctest**。
 #      固定种子 + 固定迭代数 + 有界时间 ⇒ 同一份语料每次跑结果完全一致
 #      （可逐字节比对输出）。ASan 构型下跑同一套语料 ⇒ 消毒器不报。
-#   ② **兼容路径（clang + libFuzzer）**：`-DXGUI_SANITIZE=fuzz`（根脚本会给
-#      全局加上 `-fsanitize=address,fuzzer`）⇒ 每个靶子单独出一个可执行文件，
-#      入口是 `LLVMFuzzerTestOneInput`。
-#      ⚠ 该路径**未经实跑验证**（**原因不是缺 clang**）：本机构**有 clang
-#        21.1.8**，但 HEAD 侧 `src/Render` 残留两处 `-Werror=unused-variable`
-#        （全局互斥量在该构型下未被引用）⇒ **构建被挡住** ⇒ 该路径只交付代码。
-#        ⇒ 这两句挡箭牌在上述告警被清掉后即失效 ⇒ 别把它当长期结论。
+#   ② **兼容路径（clang + libFuzzer）**：`-DXGUI_SANITIZE=fuzz` ⇒ 每个靶子单独出
+#      一个可执行文件，入口是 `LLVMFuzzerTestOneInput`。
+#      ⚠ **旗串作用域（负责人裁定 2026-10-24，已订正）**：根脚本**只全局挂 ASan**
+#      （`-fsanitize=address`，ASan 不提供 `main` ⇒ 不与任何自带 `main` 的目标冲突；
+#      且**库代码也被插桩** ⇒ 靶子里调库的那段不是干净的 ⇒ 不漏检）；
+#      **fuzzer 旗只挂靶子**（本目录用 `target_compile_options` /
+#      `target_link_options` 精确落位 ⇒ 不污染其它目标）。
+#      ⚠ **为什么不能全局挂 fuzzer 旗**：libFuzzer 运行时**自带 `main`** ⇒ 全局挂 ⇒
+#      凡自带 `main` 的目标在**链接期**报 `multiple definition of 'main'`
+#      ⇒ **整个构型构建失败** ⇒ 那条入口此前一直是**构造性坏**的。
+#      ⇒ 该路径**已实跑**（8 个 libFuzzer 靶子全部产出并真跑通过）
+#      ⇒ 复算口径见 23 篇 A-069 段 ⑳。
 #
 #  ── 语料位置 ───────────────────────────────────────────────────────────────
 #  语料根目录在**编译期**烧进目标（`XGUI_FUZZ_SEED_ROOT`）⇒ ctest 不依赖
@@ -26,7 +31,8 @@
 option(XGUI_FUZZ_LIBFUZZER
        "构建 clang+libFuzzer 入口（需要 clang 与 -fsanitize=fuzzer）" OFF)
 
-# `-DXGUI_SANITIZE=fuzz` 时根脚本已挂上 libFuzzer 运行时 ⇒ 自动切到兼容路径。
+# `-DXGUI_SANITIZE=fuzz` ⇒ 自动切到兼容路径（★ 根脚本**只全局挂 ASan**；
+#   **fuzzer 旗由本目录精确挂到靶子上** ⇒ 不撞其它目标的 `main`）。
 if(XGUI_SANITIZE STREQUAL "fuzz")
     set(_xgui_fuzz_libfuzzer ON)
 else()
@@ -128,9 +134,10 @@ if(_xgui_fuzz_libfuzzer)
             "  两条入口任选其一：\n"
             "    ① cmake -DCMAKE_CXX_COMPILER=clang++ -DXGUI_FUZZ_LIBFUZZER=ON ...\n"
             "    ② cmake -DCMAKE_CXX_COMPILER=clang++ -DXGUI_SANITIZE=fuzz ...\n"
-            "  （② 会给**全局**挂上 -fsanitize=address,fuzzer ⇒ 那些自带 main 的"
-            "测试可执行文件会在链接期撞 main ⇒ 那是根 CMakeLists 的作用域问题，"
-            "本目录无权改；① 不经全局挂旗，是本目录自足的入口。）")
+            "  ② 与 ① 的差别只在**谁来挂 fuzzer 旗**：根脚本挂**全局 ASan**"
+            "（ASan 不提供 main ⇒ 不与任何自带 main 的目标冲突），"
+            "**fuzzer 旗由本目录精确挂到靶子上**（不撞其它目标的 main）"
+            "⇒ 两条入口现在都能构建。）")
     endif()
 
     # ⚠ **每个靶子的运行次数**（-runs=）：可复算的机器读数由它决定 ⇒ 做成缓存
