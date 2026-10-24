@@ -94,12 +94,11 @@ txt/研究/         研究资料（Qt / GTK4 / 图形渲染 / 文本输入 四�
 - **骨架期桩**（`src/Stubs/`，自动生成；个数以 `tools/gen_stubs.py` 实测为准）：恒返回
   `XG_NOT_IMPLEMENTED`（MILD），**绝不伪成功**；真实实现落地后重跑
   `tools/gen_stubs.py` 即自动摘除
-- **ABI 版本 0.10.0**（批次 6 公共面冻结：纯追加，minor 随之升；批次 6 新增
-  `XGUI/App/PluginAbi.h`（插件 ABI）＋ 字体源注入面 ＋ `XgWidget_SetBounds`
-  ⇒ **纯追加、零删除**）
+- **ABI 版本**：以公共头 `include/XGUI/XGUI.h` 的版本宏为准（⚠ **本文档不写死**——
+  每批公共面冻结 minor 随之升 ⇒ 写死即自造缺陷）
   ⇒ **ABI 快照的条目数以实测为准**（⚠ **本文档不写死**——每批公共面冻结都会漂）
-  ⇒ 复算：`python3 tools/abi.py --check`（自报条目数 ＋ 漂移判定）；当前基线文件
-  `docs/ABI/XGUI_0.10.0-abi.txt`（**旧基线文件不留** ⇒ 同一版本名只对应一套 ABI）
+  ⇒ 复算：`python3 tools/abi.py --check`（自报条目数 ＋ 漂移判定 ＋ 当前版本号）；
+  基线文件在 `docs/ABI/XGUI_<版本>-abi.txt`（**旧基线文件不留** ⇒ 同一版本名只对应一套 ABI）
 - **单元测试 / 契约测试的套件数与断言数**：**以实测为准**（⚠ **本文档不写死**——每次
   新增测试都会漂 ⇒ 写死即自造缺陷）⇒ 复算：跑 `<构建目录>/tests/xgui_unit_tests` 与
   `<构建目录>/tests/xgui_contract_tests`，读其自报的 `suites passed` / `assertions`。
@@ -174,7 +173,7 @@ txt/研究/         研究资料（Qt / GTK4 / 图形渲染 / 文本输入 四�
 | G2 测试 | 全部断言通过（**断言总数只增不减**） |
 | G3 lint | 命名/行宽/裸分配/异常/递归/盒式头/Doxygen/公共头 C 纯净性/位打包移位自洽 |
 | G4 结构 | 依赖只向下 · 盒式头字段与形状 · include 守卫 · 目录扇出 |
-| G5 ABI | 公共头 MACRO/ENUM/STRUCT/FUNC 快照冻结（**2645 条**） |
+| G5 ABI | 公共头 MACRO/ENUM/STRUCT/FUNC 快照冻结（**条目数以实测为准** ⇒ `python3 tools/abi.py --check`） |
 | G6 性能 | Release 构型**同会话 A/B 紧邻配对 12 轮**逐套件比对；**中位比值 < 0.85 且过半轮次超阈**才判红（恰好各半 ⇒ 跳过并列出）；测量不可信（配对比值 MAD > 20%）**显式标注不参与判定**；未测成报 **77（SKIPPED）**，不是绿 |
 | G7 内存安全 | ASan/UBSan/TSan（TSan 仅 Linux）—— **旗串落位核验已进编排**（`tools/asan_gate.py`：断言 ASan 旗真落到**每一条**编译/链接命令，探针只配置不编译，跑不了报 77=SKIPPED，不是绿）；**全量消毒器复测**仍是本地专项：`tools/build_wsl.sh asan`（独立构建目录 + 全量重编，分钟级，不适合进每次提交的 ctest） |
 | 幽灵 API | 公共头有声明、src 无实现 |

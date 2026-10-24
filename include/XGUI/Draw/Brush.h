@@ -32,6 +32,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L2 绘制与几何）
  *      2026-10-20  rev2  追加 XgBrush_AskLinearGradient（渐变参数读取口；清偿 A-039）
+ *      2026-10-24  rev3  订正 XgBrush_AskLinearGradient 的 @note：删去「失败时 out 被置
+ *                    为中性值」的错述（与失败契约 E0 档冲突），改为失败不写出参
  *============================================================================*/
 #ifndef XGUI_DRAW_BRUSH_H
 #define XGUI_DRAW_BRUSH_H
@@ -231,8 +233,8 @@ XgStatus XgBrush_AskSolidColor(const XgBrush* brush, XgColor* color);
  *       作用域）失效，调用方**不得释放、不得修改**；要长期持有请自行拷贝。
  * @note 停靠点颜色按**存储原样**返回——`XgGradientStop.color` 是**预乘**色，
  *       本接口**不做任何色彩空间转换**；需要直通 alpha 请自行反预乘。
- * @note 非线性渐变画刷时 out 被置为中性值（零向量、恒等矩阵、空停靠点表），
- *       调用方不应使用它。
+ * @note 失败时**不写** out（E0 档，01 篇 §6）：调用方须先判返回码，
+ *       不得读取未被写过的 out。
  * @warning 返回的停靠点指针在画刷失效后即悬垂——不要跨帧缓存。
  * @see XgBrush_AskSolidColor()
  */

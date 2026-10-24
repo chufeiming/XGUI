@@ -54,9 +54,8 @@
  *                      等级与注册契约；`XGUI/Text/Font.h` ＋ `XGUI/Text/FontDb.h` 的字体
  *                      源注入面；`XGUI/Widget/Widget.h` 的 `XgWidget_SetBounds` ——
  *                      控件根矩形的唯一公共写入面），**不改任何既有签名** ⇒ 随之升
- *      2026-10-24  rev7  **升 minor 0.10.0 → 0.11.0**（批次 7 公共面落地）：公共面
- *                      **纯追加**（`XGUI/Core/Scope.h` 作用域代号 ＋ `XGUI/Shell/Backend.h`
- *                      弹出注入面），**不改既有签名** ⇒ 重拍快照（旧基线不留）。
+ *      2026-10-24  rev7  **升 minor 0.10.0 → 0.11.0**（批次 7 公共面落地）：**纯追加**
+ *                      `XGUI/Core/Scope.h` ＋ `XGUI/Shell/Backend.h`；**不改既有签名**。
  *                      minor 并重拍快照（旧基线不留）。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
