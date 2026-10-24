@@ -45,6 +45,12 @@
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev3  失败契约（E0 通则）：`XgITable_AskCellWidget` 的空句柄哨兵
  *                      写**下沉到成功路径** —— 解析失败与行列号越界不再写出参。
+ *      2026-10-24  rev4  删掉零使用点的 `kColumnFlagFixed`（位 0 ＝ 不可重排）：
+ *                      该位是**预留位** —— 当前版本**没有列重排导出**
+ *                      （公共头 `XgTableColumnOpts::flags` 已注明「暂无行为效果」）
+ *                      ⇒ 定义一个没人用的常量只会被 clang 的
+ *                      `-Werror=unused-const-variable` 判红（入口② 第一层根因）
+ *                      ⇒ 位布局的**唯一事实源**是公共头（冻结的 ABI 面）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/TableImpl.h"
 
@@ -104,9 +110,6 @@ constexpr float kHeaderHeight = 20.0f;
 
 /// 网格线宽度（逻辑像素）。
 constexpr float kGridLineWidth = 1.0f;
-
-/// 列标志位：不可重排。
-constexpr uint32_t kColumnFlagFixed = 0x0001u;
 
 /// 列标志位：不可排序。
 constexpr uint32_t kColumnFlagNoSort = 0x0002u;

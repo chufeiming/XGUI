@@ -89,7 +89,7 @@ typedef struct XgTableColumnOpts {
     const char* title;     ///< 列标题（UTF-8；NUL 结尾；调用方保证调用期间有效）
     float     width;       ///< 列宽（逻辑像素；<= 0 表示用默认宽）
     float     minWidth;    ///< 列最小宽（逻辑像素；<= 0 表示不设下限）
-    uint32_t  flags;       ///< 列标志位（位 0 = 不可重排；位 1 = 不可排序）
+    uint32_t  flags;       ///< 列标志位（位 1 = 不可排序【已实现】；位 0 = 不可重排【**预留位**：当前版本没有列重排导出 ⇒ 暂无行为效果，待该能力落地时生效】）
 } XgTableColumnOpts;
 
 /// 表格选中区（矩形；空区用 rowFirst > rowLast 表达）[STABLE]
