@@ -26,6 +26,8 @@
  *      **只读枚举接口**：`ListRegistered` 枚举注册表而**不执行任何用例**，
  *      `RunManifest` 逐用例打印断言数——这两条是"拆分前后逐条对账"的量具
  *      （框架本身不会告诉你"有没有用例被漏掉"，只能自己量）。
+ *      ⇒ 前提是**每条用例的身份唯一**（"套件.用例名"）⇒ 登记期就有唯一性校验
+ *        （同名重复注册 ⇒ 判红并点名），否则清单里会出现两条同名项、无法逐条对账。
  *------------------------------------------------------------------------------
  *  依赖:   无（测试框架自包含）
  *  导出:   namespace xgtest { Register, RunAll, RunManifest, ListRegistered, TestCase }
@@ -38,6 +40,10 @@
  *                       与"行为测试"拆成两个独立二进制（契约红了与行为红了
  *                       分开显示），并让"漏跑"从静默变成判红
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  **订正 XG_CONTRACT_TEST 处一处不成立的注释**（XG_TEST 展开
+ *                       出的符号是 static ⇒ 跨 TU 重名**链接期不报**；唯一兜底是
+ *                       **注册期唯一性校验**）＋ Register() 加注册位置（file/line）
+ *                       参数、TestCase 增列注册现场
  *============================================================================*/
 #ifndef XGUI_TESTS_FRAMEWORK_RUNNER_H
 #define XGUI_TESTS_FRAMEWORK_RUNNER_H
@@ -68,10 +74,17 @@ struct TestCase {
     const char* suite;  ///< 套件名
     const char* name;   ///< 用例名
     TestFn      fn;     ///< 用例函数
+    const char* file;   ///< 注册处（源文件）——重名点名用
+    int         line;   ///< 注册处（行号）——重名点名用
 };
 
 /// 注册一个测试用例（由 XG_TEST / XG_CONTRACT_TEST 宏在静态初始化期调用）。
-int Register(TestGroup group, const char* suite, const char* name, TestFn fn);
+///
+/// ⚠ **注册期唯一性校验**：同一"套件.用例名"**重复注册** ⇒ **判红并点名**
+///   （打印同名用例名 ＋ 两次注册的 file:line）⇒ 逐用例清单因此始终有分辨率。
+///   file/line 是**注册现场**（宏把 __FILE__/__LINE__ 传进来）⇒ 点名能落到具体那一行。
+int Register(TestGroup group, const char* suite, const char* name, TestFn fn,
+             const char* file, int line);
 
 /// 执行全部已注册用例（**不分组**），返回失败用例数（0 表示全绿）。
 /// ⚠ 这是历史语义（合并二进制与自带 main 的目标用它）。
@@ -109,18 +122,23 @@ const char* GroupName(TestGroup group);
     static void xgtest_##suite##_##name##_body();                                  \
     static const int xgtest_##suite##_##name##_reg =                                \
         xgtest::Register(xgtest::TestGroup::Unit, #suite, #name,                   \
-                         &xgtest_##suite##_##name##_body);                         \
+                         &xgtest_##suite##_##name##_body, __FILE__, __LINE__);      \
     static void xgtest_##suite##_##name##_body()
 
 /// 定义并注册一个**契约**测试用例（L2：公共头 ABI 断言）。
 ///
-/// ⚠ **符号名与 XG_TEST 完全一致**（同一前缀）⇒ 跨分组重名会在**链接期**报错，
-///   不会静默变成"两个同名用例"。
+/// ⚠ **符号名与 XG_TEST 完全一致**（同一前缀）——但这**不会**在链接期抓到重名：
+///   两个宏展开出的 `xgtest_<套件>_<用例>_body` / `_reg` 都是 **static**（内部链接）
+///   ⇒ **跨翻译单元（跨 TU）的同名用例互不相干**⇒ 既不报重复定义、也不报重复符号
+///   ⇒ 重名会**静默**变成"两个同名用例"（逐用例清单随之失去分辨率）。
+///   ⚠ 同一 TU 内的重名是**编译期**错误（同名 static 符号重复定义）⇒ 能活到运行期
+///   的重名一定是**跨 TU**的。
+///   ⇒ 唯一的兜底是**注册期唯一性校验**（见 Register()：同名重复注册 ⇒ 判红并点名）。
 #define XG_CONTRACT_TEST(suite, name)                                               \
     static void xgtest_##suite##_##name##_body();                                  \
     static const int xgtest_##suite##_##name##_reg =                                \
         xgtest::Register(xgtest::TestGroup::Contract, #suite, #name,               \
-                         &xgtest_##suite##_##name##_body);                         \
+                         &xgtest_##suite##_##name##_body, __FILE__, __LINE__);      \
     static void xgtest_##suite##_##name##_body()
 
 #endif /* XGUI_TESTS_FRAMEWORK_RUNNER_H */

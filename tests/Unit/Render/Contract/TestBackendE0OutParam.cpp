@@ -32,6 +32,11 @@
  *  变更:
  *      2026-10-24  rev1  初版（W-P0：E0 族 4 处 P0 遗漏中的渲染侧 1 处钉子
  *                       ＋ 逐字节量具自检）
+ *      2026-10-24  rev2  **用例改名**（去重名）：`ByteCompareDetectsChange` ⇒
+ *                       `BackendCapsByteCompareDetectsChange`——本例的自证对象是
+ *                       **`XgBackendCaps`（8 字节结构体）**的出参快照，与 Widget 侧
+ *                       uint32 快照那条**不是同一条用例**（断言对象与取值都不同）
+ *                       ⇒ 改名，不删断言、不改语义
  *============================================================================*/
 #include <stddef.h>
 #include <stdint.h>
@@ -117,7 +122,7 @@ XG_TEST(FailContractE0, BackendQueryCapsWritesOutParamOnSuccess) {
 
 /* ── 量具自检：逐字节比对本身必须能分辨"写了 / 没写" ────────────────────── */
 
-XG_TEST(FailContractE0, ByteCompareDetectsChange) {
+XG_TEST(FailContractE0, BackendCapsByteCompareDetectsChange) {
     /* ★ 没有这一条，"出参未变"可能只是**量具恒真**（比对器坏了也判绿）⇒
      *   这里对**已改**的缓冲区做一次比对，必须报告"变了" ⇒ 量具有鉴别力。 */
     XgBackendCaps buf = kCapsSentinel;

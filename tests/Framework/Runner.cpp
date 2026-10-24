@@ -14,6 +14,12 @@
  *      **分组误置判红**：执行指定分组时，注册表里出现别的分组的用例 ⇒ 报错
  *      并计入失败，**不静默跳过**。这是"漏跑"唯一的自动防线——
  *      本框架"断言失败不中断用例"⇒ 用例没被跑到时**没有任何现象**。
+ *
+ *      **注册期重名判红**：XG_TEST 展开出的符号是 static ⇒ **跨 TU 的同名用例
+ *      链接期不报错**、运行期**静默并存**（逐用例清单出现两条同名项、失去分辨率）
+ *      ⇒ 在 Register()（唯一入口）里做唯一性校验：同名重复注册 ⇒ 点名（用例名 ＋
+ *      两次注册的 file:line）并计入失败。⚠ 失败走**既有通道**（打印 ＋ 计入失败数
+ *      ⇒ 退出码非 0），**不抛异常、不 abort**——框架自身失败不得让整轮测试崩掉。
  *------------------------------------------------------------------------------
  *  依赖:   tests/framework/assert、tests/framework/runner
  *  导出:   namespace xgtest 的实现
@@ -23,6 +29,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（W1-O100）
  *      2026-10-22  rev2  加分组执行/只读枚举/逐用例断言数清单（拆分对账用）
+ *      2026-10-24  rev3  **注册期用例名唯一性校验**（唯一入口 Register）：同名重复
+ *                       注册 ⇒ 打印「用例重名」并计入失败数 ⇒ 退出码非 0（判红）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -38,6 +46,21 @@ namespace {
 std::vector<TestCase>& registry() {
     static std::vector<TestCase> r;
     return r;
+}
+
+/// 一条"重名"记录：同一"套件.用例名"被注册了两次（**两次的现场都留着** ⇒ 点名可定位）。
+struct Duplicate {
+    const char* suite;
+    const char* name;
+    const char* firstFile;
+    int         firstLine;
+    const char* secondFile;
+    int         secondLine;
+};
+
+std::vector<Duplicate>& duplicates() {
+    static std::vector<Duplicate> d;
+    return d;
 }
 
 int& currentFailures() {
@@ -114,7 +137,13 @@ int runCases(TestGroup want, bool manifest) {
     if (misfiled > 0) {
         std::printf("misfiled      : %d  (分组误置 ⇒ 判红)\n", misfiled);
     }
-    return failedCases + misfiled;
+    /* ⚠ **重名计数是全局的**（不随本次要跑的分组过滤）⇒ 注册表本身就是坏的
+     *   ⇒ 无论跑哪个分组都必须判红（口径统一：不允许"只在某个分组生效"）。 */
+    const int duplicated = static_cast<int>(duplicates().size());
+    if (duplicated > 0) {
+        std::printf("duplicated    : %d  (用例重名 ⇒ 判红)\n", duplicated);
+    }
+    return failedCases + misfiled + duplicated;
 }
 
 } // namespace
@@ -172,13 +201,30 @@ long long TotalAssertions() {
     return totalAssertions();
 }
 
-int Register(TestGroup group, const char* suite, const char* name, TestFn fn) {
+int Register(TestGroup group, const char* suite, const char* name, TestFn fn,
+             const char* file, int line) {
     /* ⚠ 注册成 All 的用例会**不属于任何分组** ⇒ 两个分组二进制都会漏掉它。
      *   ⇒ 兜底归入行为分组（不静默丢用例），真要契约请用 XG_CONTRACT_TEST。 */
     if (group == TestGroup::All) {
         group = TestGroup::Unit;
     }
-    registry().push_back(TestCase{group, suite, name, fn});
+    /* ⚠ **唯一入口的重名校验**（在 push_back 之前）：XG_TEST 展开出的符号是 static
+     *   （内部链接）⇒ **跨 TU 的同名用例链接期不报错**、运行期**静默并存**
+     *   ⇒ 逐用例清单里会出现两条同名项（失去分辨率）⇒ 这里点名并判红。
+     *   ⚠ **失败走框架既有的通道**（与"分组误置"同款：打印 ＋ 计入失败数 ⇒ 退出码
+     *     非 0）——**不抛异常、不 abort**：框架自身失败不得让整轮测试崩掉。
+     *   ⚠ 重名用例**仍然登记**（不丢弃）⇒ 断言总数不因本校验而减少（进度事实源）。 */
+    for (const TestCase& tc : registry()) {
+        if (std::strcmp(tc.suite, suite) == 0 && std::strcmp(tc.name, name) == 0) {
+            duplicates().push_back(
+                Duplicate{suite, name, tc.file, tc.line, file, line});
+            std::printf("[XGUI][ERROR] 用例重名：%s.%s 重复注册"
+                        "（先注册：%s:%d；后注册：%s:%d）⇒ 判红\n",
+                        suite, name, tc.file, tc.line, file, line);
+            break;
+        }
+    }
+    registry().push_back(TestCase{group, suite, name, fn, file, line});
     return 0;
 }
 
