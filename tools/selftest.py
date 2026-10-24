@@ -225,6 +225,44 @@ def mut_indexcheck_emptytitle(root: str) -> str:
     return "新增一篇含空标题编号章节的设计篇（`### 3.1 ` 标题被吞）"
 
 
+def mut_docstruct_phantom(root: str) -> str:
+    """G-文档结构：**幻影代码块吞表格**（多余围栏 ⇒ 表格被吞进代码块）。
+
+    形态取自**真实案例**（09 篇 L530 曾多一个 ``` ⇒ 4 张表 ＋ 3 个标题被吞，
+    读者看到的是竖线文本而不是表格）。
+    ★ **围栏成对闭合** ⇒ 唯一的判红理由只能是 R-3a：若留一个**孤立**的围栏，
+      R-2「未闭合围栏」也会红 ⇒ 负例就**不专一**（红的原因不止一个 ⇒ 判据坏了也
+      看不出来）⇒ 负例必须**只**命中它要验的那一条。
+    """
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n"
+                "## 1. 自检负例：幻影代码块吞表格\n\n"
+                "```text\n"
+                "下面这张表被多余围栏吞进代码块。\n\n"
+                "| 列 A | 列 B |\n"
+                "|---|---|\n"
+                "| 1 | 2 |\n"
+                "```\n\n"
+                "正文继续。\n")
+    return "新增一篇含「幻影代码块吞表格」的设计篇（围栏成对 ⇒ 负例专一）"
+
+
+def mut_docstruct_quote_orphan(root: str) -> str:
+    """G-文档结构：**块引用内的孤儿表格行**（单行、无表头、无分隔行）。
+
+    形态取自**真实案例**（05/07 篇曾各有一处"引用别篇对照表中的某一行"的写法：
+    语义是行引用，渲染上却是一行悬空的竖线文本）。
+    ⇒ 反向对照：块引用内**完整**表格（表头 ＋ 分隔行）仍**不判**（L1 豁免）。
+    """
+    p = os.path.join(root, "txt", "XGUI", "99_自检临时篇.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("# 99 —— 自检临时篇\n\n"
+                "## 1. 自检负例：块引用孤儿行\n\n"
+                "> | 绘制状态 | 过大 | 状态栈开销 |\n")
+    return "新增一篇含「块引用内孤儿表格行」的设计篇"
+
+
 def mut_asan_flag_nested(root: str) -> str:
     """G7：把消毒器旗串**包进一个恒假的条件**里（= 消毒器静默失效）。
 
@@ -1034,6 +1072,11 @@ CASES = [
      "编号前缀"),
     ("G-文档/编号标题为空", "doc/indexcheck.py", (), mut_indexcheck_emptytitle,
      "标题为空"),
+    # G-文档结构：两条新判据各自**专一**的负例（红的原因只有一个）。
+    ("G-文档结构/幻影代码块吞表格", "doc/docstruct.py", (), mut_docstruct_phantom,
+     "幻影代码块吞表格"),
+    ("G-文档结构/块引用孤儿行", "doc/docstruct.py", (), mut_docstruct_quote_orphan,
+     "块引用内孤儿表格行"),
     ("G7/旗串被条件包住", "asan_gate.py", (), mut_asan_flag_nested, "被包在第"),
     ("G7/消毒器被显式关掉", "asan_gate.py", (), mut_asan_flag_disabled,
      "显式关闭"),

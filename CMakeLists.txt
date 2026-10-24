@@ -501,6 +501,15 @@ if(Python3_FOUND)
     # ⚠ tools/e0scan.py 的**默认行为就是只读扫描**（无参运行 = 扫全仓，不写
     #   仓库任何文件）⇒ 通用循环不传参数也成立 ⇒ 可进 ctest 通用列表。
     list(APPEND XGUI_GATE_SCRIPTS e0scan.py)
+    # G-文档结构：**必须进 ctest 列表**——设计篇是本仓的**唯一事实源**，而
+    # "表格被多余围栏吞进代码块"这类**渲染层静默损坏**此前**没有任何机器检查**
+    # 盯着 ⇒ 实测 09 篇曾因此把 4 张表 ＋ 3 个标题吞进代码块（读者看到的是竖线
+    # 文本，不是表格），而全仓无人发现。
+    # ⚠ tools/doc/docstruct.py 的**默认行为就是判红**（同 lint/coverage 的约定）
+    #   ⇒ 通用循环不传参数也成立 ⇒ 可进 ctest 通用列表。
+    # ⚠ 它用 **CommonMark 口径**的围栏状态机（带 info 串的围栏行是块内普通文本，
+    #   不改状态）⇒ 不会把代码块里的 EBNF `|` 行误判成表格（朴素开关会）。
+    list(APPEND XGUI_GATE_SCRIPTS doc/docstruct.py)
     # G-覆盖：**必须进 ctest 列表**——14 篇是覆盖进度的**唯一事实源**，它的统计
     # 数字若与表内状态列漂移，排兵/里程碑/对外汇报都建在错事实上。
     # ⚠ coverage.py 的**默认行为就是判红**（同 lint/ghostapi/abi 的约定）⇒ 通用
