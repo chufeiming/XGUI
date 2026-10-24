@@ -1394,6 +1394,221 @@ def reg_benchgate_zero_verdict_rc(root: str) -> tuple[bool, str]:
                 % (const, rc, loud, not_red))
 
 
+# ── G6 rev7：判定覆盖率下限 / 产出者核验 / 指纹双向 ───────────────────────────
+#  这几条是 **rev7（W-BENCHFIX）** 的回归锁：把"能假绿"的门禁修成
+#  「要么真判定、要么如实 77（判不了）」⇒ 这些判据**必须被钉死**，否则哪天
+#  被改回去 ⇒ "只判了少数套件"又被读成"性能达标" ⇒ **假绿**复发。
+#  ⚠ 每条都带**双向对照**（正向 + 反向）：只测正方向 ⇒ 断言可能**恒真**
+#    ⇒ 负例失牙（AGENTS.md §3.3）。
+
+
+def _g6_case_copy(root: str, name: str) -> str:
+    """从 `root` 复制一份干净副本（供 G6 新判据的夹具独立折腾）。
+
+    副本放在 `root` 的**同级**（自检的临时目录里）⇒ **不污染**仓库副本。
+    """
+    case_dir = os.path.join(os.path.dirname(root), "reg_" + name)
+    if os.path.isdir(case_dir):
+        shutil.rmtree(case_dir, ignore_errors=True)
+    shutil.copytree(root, case_dir)
+    return case_dir
+
+
+def _g6_write_cmake_cache(build_dir: str, home: str, build_type: str = "Release") -> str:
+    """在 `build_dir` 写一份 **CMakeCache.txt**（只放门禁真的读的那两项）。
+
+    ⚠ **为什么需要它**：门禁的**产出者核验**（同源 / 构型 / 新鲜度）读的就是
+      `<build_dir>/CMakeCache.txt` ⇒ 夹具不带它 ⇒ 那三项**不可核验** ⇒
+      门禁按契约**不阻断**（"不可核验 ≠ 阻断"）⇒ **测不到**"不同源 / 构型不对"
+      ⇒ 这里**造**一份 ⇒ 让它们**真被走到**。
+    """
+    os.makedirs(build_dir, exist_ok=True)
+    path = os.path.join(build_dir, "CMakeCache.txt")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# 本文件由 tools/selftest.py 生成（自检夹具），**不要**手工维护。\n")
+        f.write("CMAKE_HOME_DIRECTORY:INTERNAL=%s\n" % home)
+        f.write("CMAKE_BUILD_TYPE:STRING=%s\n" % build_type)
+    return path
+
+
+def _g6_mixed_baseline_text(keep: int) -> str:
+    """造一份**离散度不均匀**的基线：前 `keep` 个套件干净（可判定），
+    其余的 `spread_pct=30%`（⇒ 被"库内基线自身离散度 > 5%"拒掉 ⇒ 不可判定）。
+
+    ⇒ 用来把**判定覆盖率**按**指定比例**压到下限以下（"部分判定 ⇒ 旧规则
+    会报 0 假绿"）⇒ 覆盖率这条判据**真被走到**。
+    """
+    lines = ["# XGUI benchmark（自检用：离散度不均匀的基线）",
+             "# suite\tsamples\top_per_sec\tmin_ns\tmedian_ns\tmax_ns"
+             "\tspread_pct\ttrusted"]
+    for i, (name, iters, ops) in enumerate(FAKE_SUITES):
+        spread = 1.00 if i < keep else 30.00
+        trusted = "yes" if spread <= 5.0 else "NO"
+        min_ns = int(iters * 1e9 / ops)
+        lines.append("%s\t%d\t%.0f\t%d\t%d\t%d\t%.2f\t%s"
+                     % (name, iters, ops, min_ns, int(min_ns * 1.01),
+                        int(min_ns * (1.0 + spread / 100.0)), spread, trusted))
+    return "\n".join(lines) + "\n"
+
+
+def _g6_run_inproc(mod, argv: list[str]) -> tuple[int, str]:
+    """在**进程内**跑一次门禁（可**就地改写模块常量/函数**）。
+
+    ⚠ 为什么必须进程内：判据的"**承重性**"证明需要**改写被测模块里的常量**
+      ⇒ 子进程改不到 ⇒ 只能进程内（与 `tools/benchgate_neg.py` 的注入手法
+      同源：都是"注入被测对象"，不改动被测逻辑）。
+    """
+    out, err = io.StringIO(), io.StringIO()
+    old = sys.argv
+    sys.argv = ["benchgate.py"] + argv
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = mod.main()
+    finally:
+        sys.argv = old
+    return rc, out.getvalue() + err.getvalue()
+
+
+def reg_benchgate_coverage_constant(root: str) -> tuple[bool, str]:
+    """G6「**判定覆盖率下限**」必须被钉死，且**必须是承重的**（不是装饰常量）。
+
+    三条同时成立才算通过：
+      ① **契约常量** `MIN_JUDGMENT_COVERAGE` == 0.5（**从副本里 import 出来**
+         ⇒ 常量被删/被改回 ⇒ 立刻报红，而不是"跑的是旧产物"假绿）；
+      ② 把副本里那份常量**改成 1.01**（高于任何可达的覆盖率）⇒ 同一场景
+         （全部套件都作出判定 ⇒ 覆盖率 100%）必须**从 0 变成 77**
+         ⇒ 证明判据**读的是这个常量**；
+      ③ 把它改成 **0.0** ⇒ 必须**回到 0** ⇒ **两个方向都有对照** ⇒ 若判据
+         读的是别的数（或常量被写死），②③ 至少有一条会失败 ⇒ 断言**不恒真**。
+    """
+    case_dir = _g6_case_copy(root, "cov_const")
+    install_fake_bench(case_dir, "normal")
+    try:
+        bg = _load_benchgate(case_dir)
+    except Exception as exc:  # noqa: BLE001
+        return False, "加载副本里的 benchgate.py 失败：%s" % exc
+    const = getattr(bg, "MIN_JUDGMENT_COVERAGE", None)
+    if const != 0.5:
+        return False, "契约常量 MIN_JUDGMENT_COVERAGE=%r（期望 0.5）" % (const,)
+    argv = ["--check", "--no-ab", "--rounds", "3"]
+    bg.MIN_JUDGMENT_COVERAGE = 1.01
+    rc_hi, out_hi = _g6_run_inproc(bg, argv)
+    bg.MIN_JUDGMENT_COVERAGE = 0.0
+    rc_lo, out_lo = _g6_run_inproc(bg, argv)
+    ok = (rc_hi == 77 and "判定覆盖率不足" in out_hi
+          and rc_lo == 0 and "判定覆盖率不足" not in out_lo)
+    return ok, ("常量=%r（期望 0.5）/ 改成 1.01 ⇒ rc=%d（期望 77，覆盖率不足）"
+                "/ 改成 0.0 ⇒ rc=%d（期望 0）" % (const, rc_hi, rc_lo))
+
+
+def reg_benchgate_producer_stale(root: str) -> tuple[bool, str]:
+    """G6「**产出者陈旧 ⇒ 77**」必须被钉死（不得拿旧代码去比，更不得报 0）。
+
+    三条同时成立才算通过：
+      ① 夹具造一份 **CMakeCache.txt**（同源 + Release）⇒ 让"同源/构型"两项
+         **可核验**（否则它们**不可核验** ⇒ 门禁不阻断 ⇒ 测不到）；
+      ② 把基准程序的 mtime 拨到**远古** ⇒ `tools/gatefresh.py` 的新鲜度
+         判据判它"陈旧" ⇒ 门禁必须 **rc == 77**（**不是 0、不是 1**）；
+      ③ **双向对照**：mtime 拨回"现在" ⇒ 不陈旧 ⇒ 必须 rc=0 ⇒ 有判别力。
+    """
+    case_dir = _g6_case_copy(root, "prod_stale")
+    bench = install_fake_bench(case_dir, "normal")
+    _g6_write_cmake_cache(os.path.join(case_dir, "build-release"), case_dir, "Release")
+    os.utime(bench, (1.0, 1.0))               # 远古 ⇒ 必然比源码旧
+    rc, out = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    stale_ok = (rc == 77 and "陈旧" in out and "不是当前构建" in out
+                and "REGRESSION" not in out)
+    os.utime(bench, None)                     # 拨回现在 ⇒ 不陈旧
+    rc2, out2 = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    fresh_ok = (rc2 == 0 and "陈旧" not in out2)
+    return (stale_ok and fresh_ok,
+            "陈旧 ⇒ rc=%d（期望 77，点名「陈旧」=%s）/ 不陈旧 ⇒ rc=%d（期望 0）"
+            % (rc, "陈旧" in out, rc2))
+
+
+def reg_benchgate_producer_foreign(root: str) -> tuple[bool, str]:
+    """G6「**产出者不同源 ⇒ 77**」必须被钉死（它测的不是本仓的代码 ⇒ 判不了）。
+
+    两条同时成立才算通过：
+      ① `CMakeCache.txt` 的 `CMAKE_HOME_DIRECTORY` **不是本仓** ⇒ rc=77 且
+         输出**点名**「不同源」（不得静默、不得误红）；
+      ② **双向对照**：指回本仓 ⇒ 不算不同源 ⇒ 必须 rc=0 ⇒ 有判别力。
+    """
+    case_dir = _g6_case_copy(root, "prod_foreign")
+    install_fake_bench(case_dir, "normal")
+    cache = os.path.join(case_dir, "build-release")
+    _g6_write_cmake_cache(cache, os.path.join(case_dir, "someone-elses-repo"),
+                           "Release")
+    rc, out = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    foreign_ok = (rc == 77 and "不同源" in out and "REGRESSION" not in out)
+    _g6_write_cmake_cache(cache, case_dir, "Release")      # 双向对照：指回本仓
+    rc2, out2 = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    same_ok = (rc2 == 0 and "不同源" not in out2)
+    return (foreign_ok and same_ok,
+            "不同源 ⇒ rc=%d（期望 77，点名「不同源」=%s）/ 同源 ⇒ rc=%d（期望 0）"
+            % (rc, "不同源" in out, rc2))
+
+
+def reg_benchgate_coverage_floor(root: str) -> tuple[bool, str]:
+    """G6「**判定覆盖率不足 ⇒ 77**」必须被钉死（"只判了一个套件"≠ 通过）。
+
+    两条同时成立才算通过：
+      ① 夹具造出"**部分**套件可判定"（基线里 1 个干净、其余离散度 30% ⇒
+         被"库内基线自身离散度 > 5%"拒掉）⇒ 覆盖率低于下限 ⇒ 必须 rc=77
+         且输出**自报实测覆盖率**；
+      ② **双向对照**：基线全干净 ⇒ 覆盖率 100% ⇒ 必须 rc=0 ⇒ 有判别力。
+    """
+    case_dir = _g6_case_copy(root, "cov_floor")
+    install_fake_bench(case_dir, "normal")
+    base = os.path.join(case_dir, "docs", "BENCH", "current-bench.txt")
+    with open(base, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_g6_mixed_baseline_text(1))
+    rc, out = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    low_ok = (rc == 77 and "判定覆盖率不足" in out and "判定覆盖率" in out
+              and "REGRESSION" not in out)
+    with open(base, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_g6_mixed_baseline_text(len(FAKE_SUITES)))
+    rc2, out2 = run("benchgate.py", case_dir, "--check", "--no-ab", "--rounds", "3")
+    high_ok = (rc2 == 0 and "判定覆盖率不足" not in out2)
+    return (low_ok and high_ok,
+            "覆盖率不足 ⇒ rc=%d（期望 77，点名「判定覆盖率不足」=%s）"
+            "/ 全干净 ⇒ rc=%d（期望 0）"
+            % (rc, "判定覆盖率不足" in out, rc2))
+
+
+def reg_benchgate_fingerprint_bidirectional(root: str) -> tuple[bool, str]:
+    """G6「D1 **测量方法指纹双向可判**」必须被钉死。
+
+    ⚠ 旧实现里那句"两侧指纹 ⇒ **不同**"是**写死**的 ⇒ 两侧指纹**相同**时它
+      仍写"不同"（自相矛盾）⇒ **恒真断言** ⇒ 静默缺口。
+    ⇒ 这里**注入**两侧的指纹值（与 `tools/benchgate_neg.py` 注入 `ab_binary`
+      同一手法）⇒ **两个方向都真被走到**：
+      ① 相同 ⇒ 输出含「相同」且**不含**「不同」；
+      ② 不同 ⇒ 输出含「不同」。
+    """
+    case_dir = _g6_case_copy(root, "fp_bidir")
+    bench = install_fake_bench(case_dir, "normal")
+    try:
+        bg = _load_benchgate(case_dir)
+    except Exception as exc:  # noqa: BLE001
+        return False, "加载副本里的 benchgate.py 失败：%s" % exc
+    # A/B 口径：注入假基线版本二进制 + 守卫拒绝（**不测量** ⇒ 快）
+    bg.ab_binary = lambda build="auto": (bench, "自检：注入的假基线版本")
+    bg.ab_payload_guard = lambda sha, suites: (
+        {n: "基准载荷（%s）两侧不一致 ⇒ A/B 不可比" % n for n in suites}, "ok")
+    bg.producer_fingerprint_at = lambda sha: "FP_SAME"
+    bg.producer_fingerprint = lambda: "FP_SAME"
+    _rc1, out1 = _g6_run_inproc(bg, ["--check", "--rounds", "3"])
+    bg.producer_fingerprint_at = lambda sha: "FP_BASE"
+    bg.producer_fingerprint = lambda: "FP_CUR"
+    _rc2, out2 = _g6_run_inproc(bg, ["--check", "--rounds", "3"])
+    same_ok = ("相同" in out1 and "不同" not in out1)
+    diff_ok = ("不同" in out2)
+    return (same_ok and diff_ok,
+            "指纹相同 ⇒ 含「相同」=%s 且不含「不同」=%s / 指纹不同 ⇒ 含「不同」=%s"
+            % ("相同" in out1, "不同" not in out1, "不同" in out2))
+
+
 # ── 回归断言（正向：锁死"已经修好的事实"） ────────────────────────────────
 #  与上面的"造违规"是两回事：
 #    · 造违规  = 证明门禁**能报红**（门禁不是空壳）；
@@ -3276,6 +3491,11 @@ REGRESSIONS = [
     ("回归/抽取口径双实现一致", reg_extract_matches_cdecl),
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
     ("回归/G6零判定⇒77(判不了≠通过)", reg_benchgate_zero_verdict_rc),
+    ("回归/G6判定覆盖率下限被钉死(不足即⇒77)", reg_benchgate_coverage_constant),
+    ("回归/G6产出者陈旧⇒77(判不了≠通过)", reg_benchgate_producer_stale),
+    ("回归/G6产出者不同源⇒77(判不了≠通过)", reg_benchgate_producer_foreign),
+    ("回归/G6判定覆盖率不足⇒77(部分判定≠通过)", reg_benchgate_coverage_floor),
+    ("回归/G6测量方法指纹双向可判(相同不得说不同)", reg_benchgate_fingerprint_bidirectional),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
     ("回归/E0门禁判别力(注入真违规必红并点名/撤除必绿)", reg_e0_gate_discriminates),
     ("回归/E0门禁能分辨成功守卫形态(合规不报)",

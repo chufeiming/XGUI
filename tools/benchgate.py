@@ -495,9 +495,14 @@ def check_producer(binary: str) -> tuple[list[str], list[str]]:
     build_dir = bench_build_dir(binary)
     cache = read_cmake_cache(build_dir)
     if not cache:
-        evidence.append("产出者无构建目录信息（%s 下无 CMakeCache.txt）⇒ "
-                        "同源/构型/新鲜度**未核验**（自包含/手工放置的基准程序）"
-                        % build_dir)
+        # ⚠ **裁定（负责人，2026-10-25）**："不可核验 ⇒ 不阻断"**保留**（否则
+        #   `tools/benchgate_neg.py` 的自包含夹具会被打死 ⇒ 门禁自己的负例套件
+        #   就跑不了 ⇒ 更坏），但**必须显式可见** ⇒ 读者必须清楚"这次判定少了
+        #   这一项核验" ⇒ **不得**静默通过。
+        evidence.append("⚠ **新鲜度未核验（无 CMakeCache.txt）**：产出者 %s 所在目录"
+                        "（%s）没有 CMakeCache.txt ⇒ **同源 / 构型 / 新鲜度三项都"
+                        "没核验**（自包含或手工放置的基准程序）⇒ 本次判定**少了"
+                        "这一项核验**，读者须知" % (binary, build_dir))
         return problems, evidence
 
     home = cache.get("CMAKE_HOME_DIRECTORY", "")
