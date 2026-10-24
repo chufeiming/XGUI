@@ -17,7 +17,10 @@
 #  判据：
 #    V1  trailer 声明的文件集合 **==** 该笔 diff 的文件集合（多一个/少一个都判红）
 #    V2  扫描范围内**每一笔**都必须带 `Changed-Paths:` trailer（缺 ⇒ 判红）
-#    V3  trailer 里声明的每个路径都必须**真实存在于仓库**（打错 ⇒ 判红）
+#    V3  trailer 里声明的每个路径都必须**真实存在**
+#        —— 口径：存在于**该笔提交的树** **或** 其**首个父提交的树**
+#        ⇒ **删除操作合法**（本笔删掉的文件：不在该笔树里，却在父提交树里）
+#        ⇒ 真正"打错"的路径两棵树里都没有 ⇒ 判红
 #    V4  `--self` 必须**自证有牙**：负例（多/少/漏/路径错/格式错）必须判红，
 #        干净样本必须判绿 ⇒ 量具自身可被检验（不是"脚本跑过了"就算数）
 #
@@ -73,7 +76,10 @@
 #          collect（采集扫描面）；run_self（判别力自检）
 #  不变量: 不写仓库任何文件（`--self` 的夹具只落系统临时目录并用完即删）；
 #          trailer 声明集合与 diff 文件集必须**双向**比较（多与少都判红）；
-#          扫描面为空 ⇒ 77，不是 0；给出的目录不是仓库根 ⇒ 77，不是扫外层仓库
+#          扫描面为空 ⇒ 77，不是 0；给出的目录不是仓库根 ⇒ 77，不是扫外层仓库；
+#          V3 的存在性口径＝**该笔提交的树 ∪ 其首个父提交的树** ⇒ 声明本笔**删掉**
+#          的文件合法（V1 与 V3 不得互斥），而两棵树里都没有的路径判红；
+#          git 调用失败 ⇒ 判不了 ⇒ **不判红**（量具自身不得制造假红）
 #  线程:   单线程（只读 git ＋ 读文件）
 #  变更:
 #      2026-10-24  rev1  初版（组员 W-COMMITMSG·门禁与度量组）：V1/V2/V3 判据
@@ -83,6 +89,14 @@
 #                   里的隔离副本）时 git 会**向上**解析到外层仓库 ⇒ 扫的不是用户
 #                   以为的那棵树 ⇒ 改为 `rev-parse --show-toplevel` **并核对**
 #                   目录就是仓库根，不是 ⇒ 77（判不了，不是静默扫错）
+#      2026-10-25  rev3  修 **V1∩V3 互斥**的结构性缺陷（负责人实测定位）：
+#                   V1 要求声明 diff 里的每个文件（**含被删的**），V3 却按
+#                   **工作树**存在性核对 ⇒ **任何删除操作都无法通过门禁**
+#                   （假红，且与 AGENTS.md §3.5 第 7 条「清单必须带上已删除的
+#                   文件」直接冲突）⇒ 改为按**该笔提交的树 ∪ 其首个父提交的树**
+#                   核对（`git cat-file -e`）⇒ 删除合法、路径打错仍判红；
+#                   `--self` 增 B6/B7 两条端到端判别力用例
+#                   （声明被删文件 ⇒ 绿；两棵树里都没有 ⇒ 红）
 # =============================================================================
 """XGUI 工具：提交信息 `Changed-Paths:` trailer ⇄ 该笔 diff 文件集 对账。"""
 
@@ -205,7 +219,9 @@ def parse_trailer(message: str):
 def judge(message: str, diff_paths, exists) -> list[tuple[str, str]]:
     """判定一笔提交 ⇒ findings 列表 `[(code, detail)]`（空列表＝绿）。
 
-    `exists(rel_path)` —— 该路径是否真实存在于仓库（由调用方绑定仓库根）。
+    `exists(rel_path)` —— 该路径是否真实存在（由调用方绑定到**该笔提交**的口径：
+    存在于**该笔提交的树**或**其首个父提交的树** ⇒ 允许声明"本笔删掉的文件"；
+    见 `_tree_exists_factory`）。
     """
     findings: list[tuple[str, str]] = []
     declared, errors = parse_trailer(message)
@@ -213,10 +229,11 @@ def judge(message: str, diff_paths, exists) -> list[tuple[str, str]]:
         return errors                       # V2：缺 trailer / 声明歧义
     findings.extend(errors)
 
-    # V3：声明的每个路径都必须真实存在于仓库
+    # V3：声明的每个路径都必须真实存在（**该笔提交的树 ∪ 其首个父提交的树**）
     for p in declared:
         if not exists(p):
-            findings.append(("V3", "声明的路径不存在于仓库：%s" % p))
+            findings.append(("V3", "声明的路径不存在（在**该笔提交**与**其首个父提交**"
+                                   "的树里都没有）：%s" % p))
 
     # V1：声明集合 == diff 文件集合（**双向**）
     dset = set(declared)
@@ -328,6 +345,46 @@ def collect(repo: str, since: str):
     return commits, None, None
 
 
+def _tree_exists_factory(repo: str, commit: dict):
+    """构造「该路径在本笔（或其父提交）里是否存在」的判定函数。
+
+    ★ **为什么不能只看工作树**（2026-10-25，负责人实测）：
+      一笔提交若**删除**了某个文件，该路径在提交后的工作树里**不存在**
+      ⇒ 旧的"工作树存在性"口径会把**合法声明**判成 V3 红；
+      而 V1 又**要求**声明它（它在 diff 列表里）
+      ⇒ **两条判据互斥** ⇒ **任何删除操作都无法通过门禁**（结构性假红）。
+      ⇒ 口径改为：**该笔提交的树** ∪ **其首个父提交的树**。
+      （AGENTS.md §3.5 第 7 条：落地清单必须带上"已删除"的文件。）
+
+    ★ **判不了 ⇒ 不判红**：git 调用失败（非"路径不存在"的退出码）⇒ 宽松放行
+      ⇒ 宁可漏报，也**不得**因为量具自身出问题而制造假红。
+    """
+    cache: dict[str, bool] = {}
+    sha = commit.get("sha", "")
+    parents = commit.get("parents") or []
+    trees = [sha] + (parents[:1] if parents else [])
+
+    def exists(rel: str) -> bool:
+        if rel in cache:
+            return cache[rel]
+        verdict = False
+        for tree in trees:
+            p = _git_try(repo, ["cat-file", "-e", "%s:%s" % (tree, rel)])
+            if p is None:
+                verdict = True          # git 不可用 ⇒ 判不了 ⇒ 不判红
+                break
+            if p.returncode == 0:
+                verdict = True          # 该树里有这个路径
+                break
+            if p.returncode not in (1, 128):
+                verdict = True          # 不是"路径不存在"的结论 ⇒ 判不了 ⇒ 不判红
+                break
+        cache[rel] = verdict
+        return verdict
+
+    return exists
+
+
 # ── 检查模式 ───────────────────────────────────────────────────────────────
 
 def run_check(repo: str, since: str) -> int:
@@ -337,6 +394,8 @@ def run_check(repo: str, since: str) -> int:
     print("  仓库根：%s" % repo)
     print("  扫描范围：%s..HEAD" % since)
     print("  diff 口径：%s" % DIFF_CMD)
+    print("  V3 口径：路径须存在于**该笔提交的树**或其**首个父提交的树**"
+          "（⇒ 声明「本笔删掉的文件」合法 ⇒ V1 与 V3 不互斥）")
 
     commits, kind, msg = collect(repo, since)
     if kind == "USAGE":
@@ -351,9 +410,6 @@ def run_check(repo: str, since: str) -> int:
         print("     ⇒ **不得当绿**：换一个有后续提交的 ref 再跑。")
         return RC_SKIP
 
-    def exists(rel: str) -> bool:
-        return os.path.exists(os.path.join(repo, rel))
-
     red = green = skipped = 0
     per_code = {"V1": 0, "V2": 0, "V3": 0}
     for c in commits:
@@ -363,7 +419,7 @@ def run_check(repo: str, since: str) -> int:
             print("        合并提交（%d 个父）⇒ diff-tree 不产文件集 ⇒ 本笔判不了"
                   % len(c["parents"]))
             continue
-        findings = judge(c["message"], c["files"], exists)
+        findings = judge(c["message"], c["files"], _tree_exists_factory(repo, c))
         if findings:
             red += 1
             print("  [✗] %s  %s" % (c["sha"][:7], c["subject"]))
@@ -456,6 +512,20 @@ if sub == "diff-tree":
     if files:
         sys.stdout.write("\n".join(files) + "\n")
     sys.exit(0)
+if sub == "cat-file":
+    # V3 的「树口径」核对：<sha>:<path> 存在 ⇒ rc=0；不存在 ⇒ rc=128。
+    spec = rest[-1] if rest else ""
+    sha, _, path = spec.partition(":")
+    trees = fx.get("trees", {})
+    cands = [sha]
+    rec = commits.get(sha)
+    if rec is not None:
+        cands += rec.get("parents", "").split()[:1]
+    for cand in cands:
+        if path in trees.get(cand, []):
+            sys.exit(0)
+    sys.stderr.write("stub git: 路径不存在 %s\n" % spec)
+    sys.exit(128)
 sys.stderr.write("stub git: 不支持的子命令 %s\n" % sub)
 sys.exit(128)
 '''
@@ -591,6 +661,17 @@ def run_self(repo: str) -> int:
 
     def write_fx(revlist, commits, **extra):
         data = {"gitdir": ".git", "revlist": revlist, "commits": commits}
+        # ★ 默认树：把**所有**提交里出现过的文件都算作"存在"（与旧的"工作树
+        #   存在性"口径等价）⇒ 既有夹具（B1/B2/B4/B5）的行为**不变**；
+        #   只有要制造"不存在 / 本笔被删"时才**显式覆盖**这张表（B6/B7）。
+        if "trees" not in extra:
+            union = []
+            for rec in commits.values():
+                for f in rec.get("files", []):
+                    if f not in union:
+                        union.append(f)
+            extra["trees"] = {sha: list(union) for sha in
+                              list(commits.keys()) + ["c0"]}
         data.update(extra)
         with open(fx_path, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False)
@@ -675,6 +756,38 @@ def run_self(repo: str) -> int:
               "工具报扫描 %d 笔 / git rev-list 报 %d 笔；rc=%d" % (got, want, p.returncode))
     else:
         print("  [--] B5 端到端·真 git：本副本没有 .git ⇒ **显式跳过**（不是失败）")
+
+    # B6 端到端（**删除**）：本笔删掉了 old.txt，trailer 声明它 ⇒ 必须**判绿**
+    #   ★ 这条守的是 V1∩V3 的**互斥陷阱**：V1 要求"声明 diff 里的每个文件"
+    #     （含**被删的**），V3 要求"声明的路径存在" ⇒ 若 V3 只看**工作树** ⇒
+    #     **任何删除操作都无法通过门禁**（结构性假红，且与 AGENTS.md §3.5
+    #     第 7 条"清单必须带上已删除的文件"直接冲突）。
+    del_commit = {"c1": {"parents": "c0",
+                         "message": "fix(a): 删除一个文件\n\nChanged-Paths: "
+                                    "README.md, old.txt\n",
+                         "files": ["README.md", "old.txt"]}}
+    write_fx(["c1"], del_commit,
+             trees={"c0": ["README.md", "old.txt"], "c1": ["README.md"]})
+    p = run_cli()
+    out = (p.stdout or "") + (p.stderr or "")
+    check("B6 端到端·声明「本笔删掉的文件」 ⇒ 退出码 0（V3 不得判红）",
+          p.returncode == RC_OK and "判红 0 笔" in out,
+          "rc=%d（期望 0）%s" % (p.returncode,
+                                 "" if p.returncode == RC_OK else "；输出：%s" % out[-300:]))
+
+    # B7 端到端负例：声明的路径在**该笔与其父提交两棵树里都不存在** ⇒ V3 判红
+    ghost_commit = {"c1": {"parents": "c0",
+                           "message": "fix(a): 声明了不存在的路径\n\nChanged-Paths: "
+                                      "README.md, ghost.txt\n",
+                           "files": ["README.md", "ghost.txt"]}}
+    write_fx(["c1"], ghost_commit,
+             trees={"c0": ["README.md"], "c1": ["README.md"]})
+    p = run_cli()
+    out = (p.stdout or "") + (p.stderr or "")
+    check("B7 端到端·声明的路径两棵树里都没有 ⇒ 退出码 1 且点名",
+          p.returncode == RC_RED and "ghost.txt" in out and "V3" in out,
+          "rc=%d（期望 1）%s" % (p.returncode,
+                                 "" if p.returncode == RC_RED else "；输出：%s" % out[-300:]))
 
     print("  ── 自检汇总 ──")
     print("  用例 %d 个；失败 %d 个" % (total, len(fails)))
