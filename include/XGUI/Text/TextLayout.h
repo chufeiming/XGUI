@@ -36,6 +36,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L3 文本与字体）
  *      2026-10-23  rev2  「说明」4→3 段：合并「偏移单位只有一种」与「换行符在进入排版前归一」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-24  rev3  `XgText_Validate` 出参语义补档（E2 诊断载荷档；订正与 @retval
+ *                      自相矛盾的旧措辞；注释级，不改签名）
  *============================================================================*/
 #ifndef XGUI_TEXT_TEXTLAYOUT_H
 #define XGUI_TEXT_TEXTLAYOUT_H
@@ -272,7 +274,8 @@ XgStatus XgText_AskMetricVersion(uint64_t* out);
  * @brief 校验 UTF-8 文本。[STABLE]
  * @param[in]  text           字节（不可空）。
  * @param[in]  length         字节数（>= 0；0 视为空串，恒合法）。
- * @param[out] outErrorOffset 首个非法序列的字节偏移（失败时不写）。
+ * @param[out] outErrorOffset 首个非法序列的字节偏移（**合法时写 -1**；文本非法时写
+ *                             该偏移；**参数非法时（`XG_BAD_PARAM`）不写**）。
  * @return XgStatus 成功返回 XG_OK（文本合法）。
  * @retval XG_BAD_PARAM text 或 outErrorOffset 为空。
  * @retval XG_TEXT_ENCODING 文本非法（偏移写入 *outErrorOffset）。

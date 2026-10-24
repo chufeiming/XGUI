@@ -42,6 +42,7 @@
  *                       缺口——此前 Tree/Table/Splitter/Popup 只能退化为 GROUP、
  *                       Tooltip 退化为 ALERT，语义失真）
  *      2026-10-23  rev4  「说明」4→3 段：合并「自绘控件必须声明语义」与「a11y 树是控件树的剪枝投影」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-24  rev5  `ValidateTree` 出参语义补档（E2 诊断载荷档；注释级，不改签名）
  *============================================================================*/
 #ifndef XGUI_WIDGET_A11Y_H
 #define XGUI_WIDGET_A11Y_H
@@ -314,6 +315,12 @@ XgStatus XgA11y_AskTree(XgWidget root, XgHandle* buf, int32_t cap, int32_t* coun
  * @brief 校验可访问树的结构合法性。[STABLE]
  * @param[in]  root  树根控件句柄。
  * @param[out] issue 首个缺陷的描述（无缺陷时 kind 为 0）。
+ * @note **失败路径的出参语义（E2 诊断载荷档）**：`XG_A11Y_TREE_BROKEN` 这一失败码
+ *       **本身即载荷载体**（它编码了"树有缺陷"这一事实）⇒ 在该码上**写入**首个缺陷
+ *       描述；**其余一切失败码**（`XG_BAD_PARAM` / `XG_STALE_HANDLE` /
+ *       `XG_WRONG_THREAD` / `XG_A11Y_NOT_REGISTERED`）⇒ **不写**（保持调用方原值）。
+ *       依据：AGENTS §3.2 与 01 篇 §6 的两档例外（E1 容量档 / E2 诊断载荷档）——
+ *       调用方由**失败码**区分成败，不存在"半写状态被误读为成功"的风险。
  * @return XgStatus 成功返回 XG_OK（结构合法）。
  * @retval XG_BAD_PARAM   root 无效。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
