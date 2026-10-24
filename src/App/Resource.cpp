@@ -61,6 +61,9 @@
  *                       分配会差 1 字节，strcmp 读会越界）
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
  *      2026-10-24  rev4  E0 失败契约：翻译命中结果先落本地、成功才交出（失败不写出参）
+ *      2026-10-24  rev5  条目路径越限改回**限额码** `XG_OVERFLOW`（此前落到
+ *                       `goto broken` ⇒ 报"内容损坏"码 `XG_APP_IO_OPEN_FAILED`，
+ *                       与公共头 `@retval XG_OVERFLOW` 承诺不符 ⇒ 越限被误报成包坏了）
  *============================================================================*/
 #include "App/Internal/AppStore.h"
 #include "App/Internal/AppTypes.h"
@@ -262,9 +265,11 @@ XgStatus parseBundle(const uint8_t* data, uint32_t size, XgAppBundleEntry** outE
 
             goto broken;
         }
-        if (pathLen == 0u || pathLen > XG_APP_MAX_PATH_BYTES) {
-
-            goto broken;
+        if (pathLen == 0u) {
+            goto broken;  /* 结构损坏：路径为空行 */
+        }
+        if (pathLen > XG_APP_MAX_PATH_BYTES) {
+            goto overflow;  /* 第四类限额：路径越限（12 篇 §2）⇒ 与其余三条限额同码 */
         }
         uint64_t kind = 0u;
         if (!readDecimal(&parser, &kind)) {
