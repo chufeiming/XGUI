@@ -7,11 +7,27 @@
 #  契约四类（注释**不进快照**——避免无关文字改动造成假失败）：
 #      MACRO   XG_ 前缀的常量宏
 #      ENUM    枚举名 + 枚举值（值即 ABI）
-#      STRUCT  结构体名 + 字段名 + 字段偏移
+#      STRUCT  结构体/联合体名 + 字段名 + **规范化后的字段类型**
 #      FUNC    函数名 + 完整签名
 #
 #  基线路径由 XGUI_VERSION_* 宏推导，不手写——手写的基线路径会与版本漂移，
 #  而漂移的基线等于没有基线。
+#
+#  ── STRUCT 记录的形状（2026-10-24 修：字段抽取缺陷 W-T5） ────────────────
+#  记录形状固定为三列：**聚合体名 / 字段名 / 规范化类型**。
+#
+#  ① **字段名列只放字段名**（C 标识符），**类型列只放类型** ⇒ 结构上不可能
+#     再出现"字段名与类型互换"（旧实现的老形态：把 `const char* appName;`
+#     记成字段名 `const`、类型 `char* appName` ⇒ 真实字段名从快照里消失）。
+#  ② **类型必须规范化**：多余空白压成单空格、星号贴类型、数组维度保留、
+#     括号贴紧 ⇒ `const char*` / `char[32]` / `void*(*)(size_t size)`。
+#     规范化函数**幂等**（`normalize(normalize(x)) == normalize(x)`）。
+#  ③ **聚合体名**：结构体用 typedef 名（无则用 tag）；**联合体加 `union ` 前缀**
+#     ⇒ 结构体↔联合体的转换也会被判红（布局语义不同）。
+#  ④ **嵌套聚合体成员**（`union { ... } u;`）：父体记一条字段 `u`（类型 `union`），
+#     内层字段另立一组 `<父体>.<成员名>`（联合体同前缀规则）。
+#     无名成员（`union { ... };`）记为 `<anonymous-union-N>`，组名同规则。
+#  ⑤ **位域**宽度并入类型列（`unsigned:3`）——位宽是 ABI 事实，必须冻结。
 #
 #  用法：
 #      python3 tools/abi.py --snapshot     # 生成基线（入库）
@@ -88,18 +104,351 @@ def extract_enums(text: str) -> list[str]:
     return out
 
 
-def extract_structs(text: str) -> list[str]:
-    out = []
-    for m in re.finditer(r"typedef\s+struct\s+([A-Za-z0-9_]+)?\s*\{(.*?)\}\s*([A-Za-z0-9_]+)?\s*;",
-                         text, flags=re.S):
-        name = m.group(3) or m.group(1) or "<anonymous>"
-        body = m.group(2)
-        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
-        for fm in re.finditer(r"([A-Za-z0-9_]+)\s+([A-Za-z0-9_*\s]+?)\s*;", body):
-            ftype = " ".join(fm.group(2).split())
-            if ftype in ("struct", "union"):
+# ═════════════════════════════════════════════════════════════════════════════
+#  结构体/联合体字段抽取（2026-10-24 重写）
+#
+#  旧实现的形态（**已废弃**，留此说明以便对照）：一条正则
+#      `([A-Za-z0-9_]+)\s+([A-Za-z0-9_*\s]+?)\s*;`
+#  以「名字在前、类型在后」为前提 ⇒ 对 `const char* appName;` 把 `const` 当字段名、
+#  把 `char* appName` 当类型；`[N]` 不在字符类里 ⇒ 数组字段**整条失配**；
+#  `void* user;`（星号贴名字）同样失配。⇒ **结构体布局变化对 `--check` 不可见**。
+#
+#  新实现按 **C 声明文法**解析：先切出「类型说明区」，再按顶层逗号切出
+#  「声明符」，最后用声明符文法定位**字段名**下标 ⇒ 字段名与类型各自唯一确定，
+#  不再依赖「名字在前」这种前提。类型由**去掉字段名后的声明原文**规范化得到
+#  ⇒ 保留数组维度/函数指针参数表，且规范化幂等。
+# ═════════════════════════════════════════════════════════════════════════════
+
+#: C **类型说明**关键字/限定符（出现在声明符之前 ⇒ 属于类型说明区）。
+TYPE_SPEC_KEYWORDS = frozenset({
+    "void", "char", "short", "int", "long", "float", "double", "signed",
+    "unsigned", "bool", "_Bool", "_Complex", "const", "volatile", "restrict",
+    "__restrict", "inline", "_Noreturn", "_Atomic",
+})
+
+#: 指针的**限定符**（出现在 `*` 之后）。
+PTR_QUALIFIERS = frozenset({"const", "volatile", "restrict", "__restrict"})
+
+#: 标准库引入的类型名（`stdint.h`/`stddef.h`/`stdbool.h` ⇒ 不在仓内定义）。
+STD_TYPE_NAMES = frozenset({
+    "int8_t", "int16_t", "int32_t", "int64_t",
+    "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "int_least8_t", "int_least16_t", "int_least32_t", "int_least64_t",
+    "uint_least8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t",
+    "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
+    "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
+    "intptr_t", "uintptr_t", "size_t", "ssize_t", "ptrdiff_t",
+    "wchar_t", "char16_t", "char32_t", "max_align_t",
+})
+
+#: 词法记号：标识符 / 数字 / 单字符记号。
+_TOKEN_RE = re.compile(r"[A-Za-z_]\w*|\d+|\S")
+_ID_RE = re.compile(r"^[A-Za-z_]\w*$")
+
+#: 规范化时**不留空格**的标点（出现在这些记号**之前**）。
+_NO_SPACE_BEFORE = frozenset("*,([):]")
+#: 规范化时**不留空格**的标点（出现在这些记号**之后**）。
+_NO_SPACE_AFTER = frozenset("*[(,:")
+
+
+def tokenize(text: str) -> list[str]:
+    """把一段 C 文本切成词法记号（空白已丢弃）。"""
+    return _TOKEN_RE.findall(text)
+
+
+def _is_id(tok: str) -> bool:
+    return bool(_ID_RE.match(tok))
+
+
+def normalize_type_tokens(toks: list[str]) -> str:
+    """把类型记号序列规范化成**唯一**拼写（幂等）。
+
+    规则：空白压成单空格；星号/括号/方括号/逗号/冒号**贴紧**（星号因此
+    统一贴住类型名）；记号之间只保留必要的单空格（`const char` 之类）。
+    """
+    out: list[str] = []
+    for i, t in enumerate(toks):
+        if i:
+            prev = toks[i - 1]
+            if t in _NO_SPACE_BEFORE or prev in _NO_SPACE_AFTER:
+                pass
+            else:
+                out.append(" ")
+        out.append(t)
+    return "".join(out)
+
+
+def _match_bracket(toks: list[str], start: int, end: int,
+                   open_ch: str, close_ch: str) -> int:
+    """`toks[start]` 是 open_ch ⇒ 返回配对 close_ch 的下标（找不到 ⇒ -1）。"""
+    depth = 0
+    for i in range(start, end):
+        t = toks[i]
+        if t == open_ch:
+            depth += 1
+        elif t == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def collect_type_names(texts: list[str]) -> set[str]:
+    """收集**全部**公共头里的类型名（typedef 名 + struct/union/enum 标签）。
+
+    用途：C 里 `Foo bar;` 里 `Foo` 是不是类型，靠 typedef 查表判定 ⇒ 名字表
+    必须**跨头**收集（类型常定义在 A 头、用在 B 头）。
+    """
+    names = set(STD_TYPE_NAMES)
+    for text in texts:
+        for m in re.finditer(r"\b(?:struct|union|enum)\s+([A-Za-z_]\w*)\s*\{", text):
+            names.add(m.group(1))
+        for m in re.finditer(r"\btypedef\b", text):
+            nm = _typedef_declared_name(text, m.end())
+            if nm:
+                names.add(nm)
+    return names
+
+
+def _typedef_declared_name(text: str, pos: int) -> str | None:
+    """`typedef` 之后声明的那个名字（函数指针 typedef ⇒ `(*NAME)` 里的 NAME）。"""
+    i, depth = pos, 0
+    while i < len(text):
+        c = text[i]
+        if c in "{(":
+            depth += 1
+        elif c in "})":
+            depth -= 1
+        elif c == ";" and depth == 0:
+            break
+        i += 1
+    else:
+        return None
+    span = text[pos:i]
+    m = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", span)
+    if m:
+        return m.group(1)
+    last = None
+    depth = 0
+    for t in tokenize(span):
+        if t in "([{":
+            depth += 1
+            continue
+        if t in ")]}":
+            depth -= 1
+            continue
+        if depth == 0 and _is_id(t):
+            last = t
+    return last
+
+
+def _iter_aggregate_defs(text: str):
+    """产出 `(kind, tag, typedef_name, body_text)`（kind ∈ {struct, union}）。
+
+    只取**有体的**定义（`typedef struct X { ... } Y;`）；无体的前向声明
+    （`typedef struct X X;`）不是聚合体定义 ⇒ 跳过（但其名字进类型名表）。
+    """
+    for m in re.finditer(r"\btypedef\s+(struct|union)\b", text):
+        kind = m.group(1)
+        i = m.end()
+        while i < len(text) and text[i].isspace():
+            i += 1
+        tag = None
+        if i < len(text) and (text[i].isalpha() or text[i] == "_"):
+            j = i
+            while j < len(text) and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tag = text[i:j]
+            i = j
+            while i < len(text) and text[i].isspace():
+                i += 1
+        if i >= len(text) or text[i] != "{":
+            continue
+        depth, j = 0, i
+        while j < len(text):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= len(text):
+            continue
+        body = text[i + 1:j]
+        k = j + 1
+        while k < len(text) and text[k].isspace():
+            k += 1
+        tname = None
+        if k < len(text) and (text[k].isalpha() or text[k] == "_"):
+            m2 = k
+            while m2 < len(text) and (text[m2].isalnum() or text[m2] == "_"):
+                m2 += 1
+            tname = text[k:m2]
+        yield (kind, tag, tname, body)
+
+
+def _split_decls(toks: list[str]) -> list[list[str]]:
+    """按**顶层** `;` 把成员声明切开（`;` 本身不入结果）。"""
+    out: list[list[str]] = []
+    cur: list[str] = []
+    depth = 0
+    for t in toks:
+        if t in "([{":
+            depth += 1
+        elif t in ")]}":
+            depth -= 1
+        if t == ";" and depth == 0:
+            out.append(cur)
+            cur = []
+            continue
+        cur.append(t)
+    if cur:
+        out.append(cur)
+    return [d for d in out if d]
+
+
+def _parse_specifiers(toks: list[str], start: int, end: int, type_names: set[str]):
+    """解析**类型说明区** ⇒ 返回 `(spec_tokens, 声明符起点, 聚合体)`。
+
+    类型说明区 = 关键字 / 已知类型名 / `struct|union|enum [tag] [{体}]`。
+    遇到「未知标识符且其后不是标识符或 `*`」⇒ 它就是**声明符的名字**，说明区到此为止。
+    """
+    spec: list[str] = []
+    agg = None
+    i = start
+    while i < end:
+        t = toks[i]
+        if t in ("struct", "union", "enum"):
+            spec.append(t)
+            i += 1
+            if i < end and _is_id(toks[i]):
+                spec.append(toks[i])
+                i += 1
+            if i < end and toks[i] == "{":
+                j = _match_bracket(toks, i, end, "{", "}")
+                if j < 0:
+                    break
+                if t == "enum":
+                    # 枚举体的取值由 ENUM 记录负责 ⇒ **不**当作聚合体成员组
+                    agg = None
+                else:
+                    agg = (t, toks[i + 1:j])
+                i = j + 1
+            continue
+        if t in TYPE_SPEC_KEYWORDS:
+            spec.append(t)
+            i += 1
+            continue
+        if _is_id(t):
+            if t in type_names:
+                spec.append(t)
+                i += 1
                 continue
-            out.append(f"STRUCT\t{name}\t{fm.group(1)}\t{ftype}")
+            nxt = toks[i + 1] if i + 1 < end else None
+            if nxt is not None and (_is_id(nxt) or nxt == "*"):
+                # 未知标识符但其后还有记号 ⇒ 它只能是类型名
+                spec.append(t)
+                i += 1
+                continue
+            break
+        break
+    return spec, i, agg
+
+
+def _find_name_index(toks: list[str], start: int, end: int) -> int | None:
+    """按 C 声明符文法定位**字段名**的下标（找不到 ⇒ None）。
+
+    声明符文法：`*` 前缀 → 直接声明符（标识符 或 `(` 嵌套声明符 `)`）
+    → 后缀（`[维度]` / `(形参)`）。
+    """
+    i = start
+    while i < end and toks[i] == "*":
+        i += 1
+        while i < end and toks[i] in PTR_QUALIFIERS:
+            i += 1
+    if i >= end:
+        return None
+    if toks[i] == "(":
+        j = _match_bracket(toks, i, end, "(", ")")
+        if j < 0:
+            return None
+        return _find_name_index(toks, i + 1, j)
+    if _is_id(toks[i]):
+        return i
+    return None
+
+
+def _parse_body(body: list[str], type_names: set[str], group: str,
+                out: list[tuple[str, str, str]]) -> None:
+    """把一个聚合体体的成员声明解析成 `(组名, 字段名, 规范化类型)` 记录。"""
+    for decl in _split_decls(body):
+        # ① 位域：`类型 名字 : 宽度` ⇒ 宽度并入类型列
+        bit = None
+        depth = 0
+        for idx, t in enumerate(decl):
+            if t in "([{":
+                depth += 1
+            elif t in ")]}":
+                depth -= 1
+            elif t == ":" and depth == 0:
+                bit = decl[idx + 1:]
+                decl = decl[:idx]
+                break
+        # ② 顶层逗号 ⇒ 多个声明符（`int a, b;`）
+        segs: list[tuple[int, int]] = []
+        depth, start = 0, 0
+        for idx, t in enumerate(decl):
+            if t in "([{":
+                depth += 1
+            elif t in ")]}":
+                depth -= 1
+            elif t == "," and depth == 0:
+                segs.append((start, idx))
+                start = idx + 1
+        segs.append((start, len(decl)))
+        # ③ 类型说明区（整条声明共用）
+        spec, spec_end, agg = _parse_specifiers(decl, 0, len(decl), type_names)
+        anon = 0
+        for (s, e) in segs:
+            dstart = spec_end if s == 0 else s
+            nidx = _find_name_index(decl, dstart, e)
+            if nidx is None:
+                if agg is None:
+                    continue          # 既无名字又不是聚合体 ⇒ 解析不出，跳过
+                anon += 1
+                fname = "<anonymous-%s-%d>" % (agg[0], anon)
+                dcl: list[str] = []
+            else:
+                fname = decl[nidx]
+                dcl = decl[dstart:e]
+            canon = list(spec) + list(dcl)
+            if nidx is not None:
+                canon.pop(len(spec) + (nidx - dstart))
+            ttext = normalize_type_tokens(canon)
+            if bit is not None:
+                ttext += ":" + normalize_type_tokens(bit)
+            out.append((group, fname, ttext))
+            # ④ 嵌套聚合体成员 ⇒ 内层字段另立一组
+            if agg is not None:
+                gname = "%s.%s" % (group, fname)
+                if agg[0] == "union":
+                    gname = "union " + gname
+                _parse_body(agg[1], type_names, gname, out)
+
+
+def extract_structs(text: str, type_names: set[str] | None = None) -> list[str]:
+    """抽取结构体/联合体字段 ⇒ `STRUCT\t<聚合体名>\t<字段名>\t<规范化类型>`。"""
+    names = type_names if type_names is not None else set()
+    out: list[str] = []
+    for kind, tag, tname, body in _iter_aggregate_defs(text):
+        group = tname or tag or "<anonymous>"
+        if kind == "union":
+            group = "union " + group
+        recs: list[tuple[str, str, str]] = []
+        _parse_body(tokenize(body), names, group, recs)
+        for (g, fname, ttext) in recs:
+            out.append(f"STRUCT\t{g}\t{fname}\t{ttext}")
     return out
 
 
@@ -152,17 +501,25 @@ def extract_funcs(text: str) -> list[str]:
 
 
 def build_snapshot() -> list[str]:
-    lines: list[str] = []
+    """扫描公共头 ⇒ 快照记录（每行 `<相对路径>\t<种类>\t<字段…>`）。
+
+    ⚠ **两遍**：第一遍收齐**全部**公共头的类型名（类型常定义在 A 头、用在
+      B 头 ⇒ 名字表必须跨头），第二遍才抽取字段。
+    """
+    texts: dict[str, str] = {}
     for path in public_headers():
         rel = os.path.relpath(path, INC).replace("\\", "/")
         if rel.startswith("XGUI/Cxx/"):
             # C++ 封装层**不在**冻结面内（它可以自由演进）
             continue
         with open(path, encoding="utf-8") as f:
-            raw = f.read()
-        clean = strip_comments(raw)
+            texts[rel] = f.read()
+    type_names = collect_type_names([strip_comments(t) for t in texts.values()])
+    lines: list[str] = []
+    for rel in sorted(texts):
+        clean = strip_comments(texts[rel])
         for item in (extract_macros(clean) + extract_enums(clean)
-                     + extract_structs(clean) + extract_funcs(clean)):
+                     + extract_structs(clean, type_names) + extract_funcs(clean)):
             lines.append(f"{rel}\t{item}")
     return sorted(lines)
 

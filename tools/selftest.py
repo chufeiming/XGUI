@@ -362,6 +362,27 @@ def mut_abi(root: str) -> str:
     return "改了一个已发布错误码的值（ABI 漂移）"
 
 
+def mut_abi_struct_field(root: str) -> str:
+    """G5-abi/结构体字段类型漂移必须报红。
+
+    ⚠ **必须用数组维度**（不是标量类型）：修前的抽取器对 `char name[32];` 这类
+      **数组字段整条失配** ⇒ 数组维度的变化对 `--check` **完全不可见**
+      （实测：修前 rc=0 / 修后 rc=1）。标量字段类型的变化虽然也报红，但那是
+      「类型被错记进了字段名列」的**副作用**，不是真正的字段感知。
+      ⇒ 本负例打的是**结构体布局**这一层（与 mut_abi 打的"错误码值"正交）。
+    """
+    p = os.path.join(root, "include", "XGUI", "Shell", "TitleBar.h")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    old = "int32_t buttonOrder[3];"
+    new = "int32_t buttonOrder[4];"
+    if old not in text:
+        return ""      # 模式不匹配，跳过
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new, 1))
+    return "改了一个已发布结构体的数组维度（ABI 漂移）"
+
+
 def mut_abi_stale_baseline(root: str) -> str:
     """G5-abi/旧基线残留：造一份**版本名不符**的旧基线 ⇒ 门禁必须判红。
 
@@ -901,6 +922,7 @@ CASES = [
      mut_ubsan_ruler_broken, "红灯"),
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
     ("G5-abi/旧基线残留", "abi.py", ("--check",), mut_abi_stale_baseline, "旧基线必须删除"),
+    ("G5-abi/结构体字段类型", "abi.py", ("--check",), mut_abi_struct_field, "drift"),
     ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
     ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
     ("G-重复定义", "dupcheck.py", (), mut_dupcheck, "XG_SELFTEST_DUP_MACRO"),
@@ -1877,6 +1899,33 @@ def reg_stalenum_neg(root: str) -> tuple[bool, str]:
     return True, "文档数字陈旧度审计负例套件全绿（%d 条 OK）" % passed
 
 
+def reg_abi_fields_neg(root: str) -> tuple[bool, str]:
+    """ABI 结构体字段抽取（`tools/abi.py`）的**判别力**必须完好。
+
+    ⚠ 这条负例跑的是**副本里**的 `tools/abi_fields_neg.py`（脚本按 `__file__`
+      推导 REPO）⇒ 既不会串到宿主仓库的模块缓存，也不会测到宿主那份。
+    ⚠ 该脚本**自带夹具**（不读仓库公共头的具体内容）⇒ 副本里没有 build/ 也能跑
+      ⇒ 自检不会因为"跑不了"而变成"永远绿"。
+    """
+    script = os.path.join(root, "tools", "abi_fields_neg.py")
+    if not os.path.isfile(script):
+        return False, "缺少负例脚本：%s" % script
+    try:
+        proc = subprocess.run([sys.executable, script], cwd=root,
+                              capture_output=True, text=True, errors="replace",
+                              timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "跑负例脚本失败：%s" % exc
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
+        return False, "负例套件 rc=%d：%s" % (proc.returncode, " / ".join(tail))
+    m = re.search(r"条目\s+(\d+)\s+条，失败\s+(\d+)\s+条", out)
+    if not m:
+        return False, "负例套件输出里找不到「条目 N 条，失败 M 条」"
+    return True, "ABI 字段抽取判别力全绿（%s 条判据 / 失败 %s 条）" % (m.group(1), m.group(2))
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -1890,6 +1939,7 @@ REGRESSIONS = [
     ("回归/G7三档门禁/假编译器⇒整条门禁退到77", reg_san_gate_failing_cxx_is_77),
     ("回归/盒头超长不得被误判缺结束", reg_box_long_header),
     ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
+    ("回归/ABI结构体字段抽取的判别力(形态全覆盖+修前必错)", reg_abi_fields_neg),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
