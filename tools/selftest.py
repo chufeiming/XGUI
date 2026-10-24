@@ -740,6 +740,78 @@ def mut_bench_noisy(root: str) -> str:
     return "每轮内部离散度 30%（**噪声过大**）"
 
 
+# ── G-文档数字：构建树**新鲜度**（复算口径可信性）────────────────────────
+#: 假测试二进制的**内容**（POSIX 脚本）：输出与真二进制同形的"套件数/断言数"。
+#: ⚠ 合成读数刻意**与文档夹具里的数字不同** ⇒ "当次构建树 ⇒ 照常复算并判红"
+#:   这件事才是**可证的**（数字对不上才会报）。
+FAKE_TEST_SUITES = 4242
+FAKE_TEST_ASSERTIONS = 242424
+FAKE_TEST_BINARY_TEMPLATE = (
+    "#!/bin/sh\n"
+    "echo '==== xgui tests ===='\n"
+    "echo 'suites passed : %d'\n"
+    "echo 'suites failed : 0'\n"
+    "echo 'assertions    : %d'\n"
+    "exit 0\n"
+)
+#: 文档夹具：自称"当前"的数字，**与合成实测值不符** ⇒ 复算可信时必须判红；
+#: 复算不可信时必须降级为 SKIP（**不得**判红，也**不得**静默通过）。
+FAKE_DOC_CLAIM = "# 当前状态\n\n- **当前单元测试 999999 套件 / 888888 断言**\n"
+#: 夹具文件名（放在构建树里 ⇒ 副本里**零残留**，且路径对 CLI 是相对固定的）。
+FAKE_DOC_NAME = "stalenum_selftest_fixture.md"
+
+
+def install_fake_build_tree(root: str, stale: bool) -> str:
+    """在 `root` 下造一个**假构建树**（4 个假测试二进制 ＋ 文档夹具）。
+
+    返回构建目录路径。
+
+    ⚠ `stale=True` ⇒ 把二进制的 mtime 改成**远古**（2000-01-01）⇒ 新鲜度判据
+      必然判"陈旧"；`stale=False` ⇒ mtime 取"现在"⇒ 必然判"当次"。
+      ⇒ 两条负例**只差一个 mtime** ⇒ 行为差异只能来自新鲜度判据本身
+      （**有判别力**：不是靠"跑不跑得起来"蒙对的）。
+    ⚠ 假二进制是 **POSIX 脚本** ⇒ 需要可执行位；**陈旧**那一档**根本不会执行**
+      它们 ⇒ 该负例**平台无关**。
+    """
+    build_dir = os.path.join(root, "build")
+    tests_dir = os.path.join(build_dir, "tests")
+    os.makedirs(tests_dir, exist_ok=True)
+    for binary in ("xgui_unit_tests", "xgui_contract_tests",
+                   "xgui_integration_tests", "xgui_tests"):
+        path = os.path.join(tests_dir, binary)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(FAKE_TEST_BINARY_TEMPLATE
+                    % (FAKE_TEST_SUITES, FAKE_TEST_ASSERTIONS))
+        try:
+            os.chmod(path, 0o755)
+        except OSError:
+            pass
+        if stale:
+            os.utime(path, (946684800, 946684800))   # 2000-01-01 ⇒ 必然陈旧
+        else:
+            os.utime(path, None)                    # 现在 ⇒ 必然当次
+    with open(os.path.join(build_dir, FAKE_DOC_NAME),
+              "w", encoding="utf-8", newline="\n") as f:
+        f.write(FAKE_DOC_CLAIM)
+    return build_dir
+
+
+def mut_stalenum_stale_build(root: str) -> str:
+    """G-文档数字：把复算用的构建树做成**陈旧** ⇒ 复算必须降级为 SKIP。
+
+    ⚠ 这条负例打的是本仓最贵的形态之一：**量具坏了伪装成被测物的结论**。
+      `tools/stalenum.py` 的"断言数/套件数"复算读的是**构建树** ⇒ 构建树一旦
+      陈旧，那个"实测"其实是**上一次的产物** ⇒ 它却拿这个数去判"文档数字陈旧"
+      ⇒ **量具的缺陷被报成了文档的缺陷**。
+    ⇒ 构造：把构建树里测试二进制的 mtime 改成远古 ⇒ 复算不可信 ⇒ 必须输出
+      **明确的 SKIP 理由**（构建树陈旧 ⇒ 本项复算不可信），且**不得**给出
+      "文档数字陈旧"的判定（**不判红**），也**不得**静默通过（**不是绿**）。
+    """
+    install_fake_build_tree(root, stale=True)
+    return ("把复算用的构建树做成陈旧（测试二进制 mtime 改成 2000-01-01）"
+            "⇒ 复算不可信 ⇒ 该项必须降级为 SKIP（不得判红、不得静默通过）")
+
+
 #: G6 专项：门禁**必须不判红**（且要如实跳过）—— 判据不能"一有噪声就乱红"。
 #:
 #: ★ **rev6（W-P10）**：这两条负例**都是零判定场景**（每个套件都被跳过 ⇒
@@ -763,6 +835,20 @@ if os.name == "nt":
     print("[selftest] ⚠ G6 性能负例在 Windows 侧**未执行**"
           "（需要 POSIX 可执行脚本）—— 请在 WSL 侧跑本自检。")
     QUIET_CASES = []
+
+# ⚠ **降级为 SKIP 的专项负例单开一张表**（不并进 `QUIET_CASES`）：
+#   `QUIET_CASES` 的"未判红"判据是**子串** `"REGRESSION" not in out` ⇒ 而本工具
+#   的输出里**别处**合法地出现 `REGRESSIONS`（复算命令 `selftest.REGRESSIONS`）
+#   ⇒ 会被误判成"判红" ⇒ **假红**（量具的缺陷伪装成被测物的缺陷 —— 本仓最贵的
+#   形态之一）。⇒ 这里改用**精确判据**：退出码必须是 77、输出必须自报
+#   「判红项：0」、且**不得**出现「当前口径不一致」。
+# ⚠ 这条负例**平台无关**：陈旧构建树里的二进制**根本不会被执行**（陈旧 ⇒ 不复算）
+#   ⇒ 不需要 POSIX 可执行夹具 ⇒ Windows 侧也保留。
+SKIP_CASES = [
+    ("G-文档数字/陈旧构建树⇒复算降级为SKIP不得判红", "stalenum.py",
+     ("--check", "--build-dir", "build", "--scan", "build/" + FAKE_DOC_NAME),
+     mut_stalenum_stale_build, "构建树陈旧", 77),
+]
 
 
 def mut_coverage_stats(root: str) -> str:
@@ -1941,6 +2027,59 @@ def reg_stalenum_neg(root: str) -> tuple[bool, str]:
     return True, "文档数字陈旧度审计负例套件全绿（%d 条 OK）" % passed
 
 
+def reg_stalenum_fresh_build(root: str) -> tuple[bool, str]:
+    """回归断言：**当次**构建树 ⇒ 复算必须**照常进行**（不得降级为 SKIP）。
+
+    这条与「陈旧构建树 ⇒ 必须降级为 SKIP」那条负例**只差一个 mtime**
+    ⇒ 行为差异只能来自新鲜度判据本身 ⇒ 成对出现才有判别力。
+
+    判据（端到端，跑**副本里**的 `tools/stalenum.py`）：
+      ① 新鲜度判定必须是「当次」；
+      ② 复算**真的发生了** —— 输出里出现合成实测值（4242 / 242424）⇒
+         说明它读了构建树、跑了二进制、拿读数去对账；
+      ③ 夹具里的数字（999999）与实测不符 ⇒ **必须判红**（rc=1）⇒
+         即"当次 ⇒ 照常复算并给出结论"；
+      ④ 输出里**不得**出现"构建树陈旧"（没有降级）。
+
+    ⚠ POSIX 上才可能跑假二进制（Windows 没有可执行的无扩展名脚本）⇒
+      Windows 侧只验 ① ④（**显式说明**没验 ② ③，不静默放过）。
+    """
+    script = os.path.join(root, "tools", "stalenum.py")
+    if not os.path.isfile(script):
+        return False, "缺少 tools/stalenum.py"
+    tmp = tempfile.mkdtemp(prefix="xgui_stalenum_fresh_")
+    try:
+        build_dir = install_fake_build_tree(tmp, stale=False)
+        doc = os.path.join(build_dir, FAKE_DOC_NAME)
+        try:
+            proc = subprocess.run(
+                [sys.executable, script, "--check", "--build-dir", build_dir,
+                 "--scan", doc],
+                cwd=root, capture_output=True, text=True, errors="replace",
+                timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, "跑 stalenum.py 失败：%s" % exc
+        out = (proc.stdout or "") + (proc.stderr or "")
+        ok_fresh = "构建树当次" in out
+        ok_not_stale = "构建树陈旧" not in out
+        if os.name == "nt":
+            return (ok_fresh and ok_not_stale,
+                    "当次构建树判定=%s；未因陈旧降级=%s"
+                    "（Windows 侧无 POSIX 可执行夹具 ⇒ 未验合成读数与判红）"
+                    % (ok_fresh, ok_not_stale))
+        ok_measured = (str(FAKE_TEST_SUITES) in out
+                       and str(FAKE_TEST_ASSERTIONS) in out)
+        ok_red = proc.returncode == 1
+        ok = ok_fresh and ok_not_stale and ok_measured and ok_red
+        return ok, ("当次构建树判定=%s；合成读数已复算=%s（%d/%d）；"
+                    "判红=%s（rc=%d，期望 1）；未因陈旧降级=%s"
+                    % (ok_fresh, ok_measured, FAKE_TEST_SUITES,
+                       FAKE_TEST_ASSERTIONS, ok_red, proc.returncode,
+                       ok_not_stale))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def reg_abi_fields_neg(root: str) -> tuple[bool, str]:
     """ABI 结构体字段抽取（`tools/abi.py`）的**判别力**必须完好。
 
@@ -1968,6 +2107,253 @@ def reg_abi_fields_neg(root: str) -> tuple[bool, str]:
     return True, "ABI 字段抽取判别力全绿（%s 条判据 / 失败 %s 条）" % (m.group(1), m.group(2))
 
 
+#: 条件编译负例的**合成公共头**（只落在**副本**里 ⇒ 真仓的公共面不动）。
+#:
+#: ⚠ 形态取自真实会出现的四种写法：
+#:   ① 整个结构体在条件分支里（两分支各有各的字段）；
+#:   ② **条件字段**（只在某个配置下存在的那一个成员）；
+#:   ③ 条件宏（`XG_` 前缀 ⇒ 本来会进快照的那种）；
+#:   ④ 条件函数声明（在 `extern "C"` 块里）。
+SELFTEST_COND_HEADER = """\
+#ifndef XGUI_CORE__SELFTEST_COND_H
+#define XGUI_CORE__SELFTEST_COND_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(XGUI_WITH_FOO)
+typedef struct XgSelftestCond {
+    int32_t fooOnly;
+    int32_t common;
+} XgSelftestCond;
+#else
+typedef struct XgSelftestCond {
+    int32_t barOnly;
+    int32_t common;
+} XgSelftestCond;
+#endif
+
+typedef struct XgSelftestCondField {
+    int32_t always;
+#if defined(XGUI_WITH_FOO)
+    int32_t maybeFoo;
+#endif
+    int32_t alsoAlways;
+} XgSelftestCondField;
+
+#if defined(XGUI_WITH_FOO)
+#define XG_SELFTEST_COND_MACRO 1
+#endif
+
+#if defined(XGUI_WITH_FOO)
+int32_t XgSelftest_CondFoo(void);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* XGUI_CORE__SELFTEST_COND_H */
+"""
+
+#: **作用域包裹**形态：整个头被**一个** `#ifdef __cplusplus extern "C" { … } #endif`
+#: 包住 ⇒ 它加的是**链接属性**，不是"声明是否存在"⇒ 里面的声明在**所有**配置
+#: 下都成立 ⇒ **不得**被当成条件字段排除掉（这一形态是 2026-10-24 实测踩中
+#: "扫描副本里字符串被抹掉 ⇒ 认不出 `extern "C"`"那个 bug 的守门夹具）。
+SELFTEST_SCOPE_HEADER = """\
+#ifndef XGUI_CORE__SELFTEST_SCOPE_H
+#define XGUI_CORE__SELFTEST_SCOPE_H
+
+#ifdef __cplusplus
+extern "C" {
+typedef struct XgSelftestScope {
+    int32_t v;
+} XgSelftestScope;
+}
+#endif
+
+#endif /* XGUI_CORE__SELFTEST_SCOPE_H */
+"""
+
+#: **条件包含**形态：这个头**只**被条件包含 ⇒ 它的 ABI 依赖配置 ⇒ 记录整体
+#: 不可信 ⇒ 不得进快照（这一形态是"条件 include 检测"那条路径的守门夹具）。
+SELFTEST_CONDINC_HEADER = """\
+#ifndef XGUI_CORE__SELFTEST_CONDINC_H
+#define XGUI_CORE__SELFTEST_CONDINC_H
+
+#include <stdint.h>
+
+typedef struct XgSelftestCondInc {
+    int32_t v;
+} XgSelftestCondInc;
+
+#endif /* XGUI_CORE__SELFTEST_CONDINC_H */
+"""
+
+#: 条件包含的**宿主**（把上面那个头放在条件里引入）。
+SELFTEST_CONDINC_HOST = """\
+#ifndef XGUI_CORE__SELFTEST_CONDINC_HOST_H
+#define XGUI_CORE__SELFTEST_CONDINC_HOST_H
+
+#if defined(XGUI_WITH_FOO)
+#include "XGUI/Core/__SelftestCondInc.h"
+#endif
+
+#endif /* XGUI_CORE__SELFTEST_CONDINC_HOST_H */
+"""
+
+#: 条件编译负例里**绝不允许**出现在快照中的记录名（每个都属于"只在某个
+#: 编译配置下存在"的声明）。
+SELFTEST_COND_BANNED = ("fooOnly", "barOnly", "maybeFoo",
+                        "XG_SELFTEST_COND_MACRO", "XgSelftest_CondFoo")
+
+
+def reg_abi_conditional_fields(root: str) -> tuple[bool, str]:
+    """G5-abi/条件编译字段：注入含条件字段的公共头 ⇒ 抽取器必须**点名**该处，
+    且快照里**不得**出现"任何单一编译配置下都不存在"的记录；干净副本**不得**误报。
+
+    ⚠ **为什么放在 `REGRESSIONS` 而不是 `CASES`**：
+      · `CASES` 的极性是「造违规 ⇒ 门禁判红（rc≠0）＋ 命中**一个**关键词」，
+        且**每条固定产生 2 个检查项**（突变 ＋ 干净副本）；
+      · 本负例要**五条**断言：① 快照里不得出现"任一配置下都不存在"的记录、
+        ② 被跳过的地方必须**点名**（文件:行号 ＋ 条件表达式 ＋ 记录名）、
+        ③ `extern "C"` **作用域包裹**不是条件字段（它的记录必须在快照里）、
+        ④ **条件包含**的头记录整体不可信且必须被点名、
+        ⑤ 门禁端到端必须**判红** —— `CASES` 的「一个关键词」体例表达不了；
+      ⇒ 故用 `reg_*` 模块级断言（**一条检查项**），内部自己造副本、自己跑。
+
+    ⚠ ③④ 是**两个 bug 的守门夹具**（2026-10-24 实测踩中）：
+      · ③ 守「作用域包裹被误判成条件字段」（扫描副本里字符串被抹掉 ⇒ 认不出
+        `extern "C"` ⇒ 整个头被剔掉 ⇒ 快照少了一整个头的 ABI）；
+      · ④ 守「条件 include 检测失效」（扫描副本里头路径被抹掉 ⇒ 条件包含的
+        头照旧进快照 ⇒ 快照声称了一个"配置相关"的头存在）。
+
+    ⚠ **自证会咬**：另造一份**去掉条件编译**的对照夹具（同样的字段变成无条件）
+      ⇒ 那些记录**必须**出现在快照里 ⇒ 证明上面的断言不是"恒真"（夹具有效、
+      量具确实能看见这些字段）；对照夹具若抽不出 ⇒ 夹具本身坏了 ⇒ 报红。
+    """
+    problems: list[str] = []
+    parent = os.path.dirname(root)
+
+    # ── 夹具副本：注入含条件字段的公共头 ────────────────────────────────
+    case_dir = os.path.join(parent, "reg_abi_cond")
+    if os.path.isdir(case_dir):
+        shutil.rmtree(case_dir, ignore_errors=True)
+    shutil.copytree(root, case_dir)
+    hdr = os.path.join(case_dir, "include", "XGUI", "Core", "__SelftestCond.h")
+    with open(hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SELFTEST_COND_HEADER)
+    scope_hdr = os.path.join(case_dir, "include", "XGUI", "Core",
+                             "__SelftestScope.h")
+    with open(scope_hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SELFTEST_SCOPE_HEADER)
+    inc_hdr = os.path.join(case_dir, "include", "XGUI", "Core",
+                           "__SelftestCondInc.h")
+    with open(inc_hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SELFTEST_CONDINC_HEADER)
+    host_hdr = os.path.join(case_dir, "include", "XGUI", "Core",
+                            "__SelftestCondIncHost.h")
+    with open(host_hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SELFTEST_CONDINC_HOST)
+
+    abi = _load_abi(case_dir)
+    lines, findings = abi.collect_snapshot()
+
+    # ① 快照里不得出现"任何单一编译配置下都不存在"的记录
+    leaked = [ln for ln in lines if any(b in ln for b in SELFTEST_COND_BANNED)]
+    if leaked:
+        problems.append("快照里出现了「任一配置下都不存在」的记录 %d 条：%s"
+                        % (len(leaked), leaked[:3]))
+
+    # ② 被跳过的地方必须**点名**（文件:行号 ＋ 条件表达式 ＋ 记录名）
+    named = [f for f in findings
+             if str(f.get("rel", "")).endswith("__SelftestCond.h")]
+    if not named:
+        problems.append("没有点名任何一处条件字段（发现清单为空 ⇒ 静默跳过）")
+    else:
+        conds = " ".join(str(f.get("cond", "")) for f in named)
+        if "XGUI_WITH_FOO" not in conds:
+            problems.append("点名了，但没点名条件表达式「XGUI_WITH_FOO」")
+        recs = " ".join(r for f in named for r in f.get("records", []))
+        if "maybeFoo" not in recs:
+            problems.append("点名了，但没点名条件字段「maybeFoo」"
+                            "（⇒ 条件字段被静默丢弃，而不是被点名）")
+
+    # ③ **作用域包裹**（`extern "C"`）**不是**条件字段 ⇒ 其记录必须在快照里
+    scope_lines = [ln for ln in lines if "XgSelftestScope" in ln]
+    if not scope_lines:
+        problems.append("「extern \"C\" 作用域包裹」的头被当成条件字段剔掉了"
+                        "（它的声明在所有配置下都成立 ⇒ 必须在快照里）")
+    scope_named = [f for f in findings
+                   if str(f.get("rel", "")).endswith("__SelftestScope.h")]
+    if scope_named:
+        problems.append("「extern \"C\" 作用域包裹」的头被误报成条件编译（%d 处）"
+                        % len(scope_named))
+
+    # ④ **条件包含**的头 ⇒ 记录整体不可信 ⇒ 不得进快照，且必须被点名
+    inc_lines = [ln for ln in lines if "XgSelftestCondInc" in ln]
+    if inc_lines:
+        problems.append("被条件包含的头仍有 %d 条记录进了快照" % len(inc_lines))
+    inc_named = [f for f in findings
+                 if f.get("kind") == "cond-include"
+                 and str(f.get("target", "")).endswith("__SelftestCondInc.h")]
+    if not inc_named:
+        problems.append("条件包含的头没有被点名（⇒ 静默）")
+
+    # ⑤ 端到端：门禁必须**判红**，且把该处打印出来
+    rc, out = run("abi.py", case_dir, "--check")
+    if rc == 0:
+        problems.append("注入条件字段后 `abi.py --check` 仍判绿（rc=0）"
+                        "⇒ 门禁对条件字段完全失明")
+    if "__SelftestCond.h" not in out:
+        problems.append("门禁输出里没有点名该处的文件")
+    if "XGUI_WITH_FOO" not in out:
+        problems.append("门禁输出里没有点名该处的条件表达式")
+
+    # ── 干净副本：不得误报 ───────────────────────────────────────────────
+    clean_dir = os.path.join(parent, "reg_abi_cond_clean")
+    if os.path.isdir(clean_dir):
+        shutil.rmtree(clean_dir, ignore_errors=True)
+    shutil.copytree(root, clean_dir)
+    crc, cout = run("abi.py", clean_dir, "--check")
+    if crc != 0:
+        problems.append("干净副本被判红（rc=%d）⇒ 误报" % crc)
+    if "条件编译" in cout:
+        problems.append("干净副本的输出里出现了「条件编译」⇒ 误报")
+
+    # ── 自证会咬：对照夹具（同样的字段、**没有**条件编译）必须抽得到 ──────
+    ctl_dir = os.path.join(parent, "reg_abi_cond_ctl")
+    if os.path.isdir(ctl_dir):
+        shutil.rmtree(ctl_dir, ignore_errors=True)
+    shutil.copytree(root, ctl_dir)
+    ctl_hdr = os.path.join(ctl_dir, "include", "XGUI", "Core", "__SelftestCond.h")
+    with open(ctl_hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write(re.sub(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b.*$",
+                       "", SELFTEST_COND_HEADER, flags=re.M))
+    ctl_abi = _load_abi(ctl_dir)
+    ctl_lines, ctl_findings = ctl_abi.collect_snapshot()
+    ctl_hit = [b for b in SELFTEST_COND_BANNED
+               if any(b in ln for ln in ctl_lines)]
+    if not ctl_hit:
+        problems.append("对照夹具（去掉条件编译后）也抽不到那些字段"
+                        "（命中 %d 项）⇒ 夹具无效 ⇒ 本断言没有判别力"
+                        % len(ctl_hit))
+    if ctl_findings:
+        problems.append("对照夹具（无任何条件编译）却报出了 %d 处条件编译"
+                        "⇒ 抽取器在无条件下也乱报" % len(ctl_findings))
+
+    ok = not problems
+    return ok, ("混抽记录 %d 条 / 点名 %d 处 / 作用域包裹记录 %d 条 / "
+                "条件包含已排除=%s / 注入后 rc=%d / 干净副本 rc=%d / "
+                "对照夹具命中 %d 项%s"
+                % (len(leaked), len(named), len(scope_lines),
+                   "是" if inc_named else "否", rc, crc, len(ctl_hit),
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -1981,7 +2367,10 @@ REGRESSIONS = [
     ("回归/G7三档门禁/假编译器⇒整条门禁退到77", reg_san_gate_failing_cxx_is_77),
     ("回归/盒头超长不得被误判缺结束", reg_box_long_header),
     ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
+    ("回归/文档数字/当次构建树⇒复算照常进行", reg_stalenum_fresh_build),
     ("回归/ABI结构体字段抽取的判别力(形态全覆盖+修前必错)", reg_abi_fields_neg),
+    ("回归/ABI条件字段负例(注入⇒必须点名+判红；干净副本不误报)",
+     reg_abi_conditional_fields),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
@@ -2133,6 +2522,32 @@ def main() -> int:
               f"（期望 {expect_rc}{'' if rc_ok else ' ✗'}） "
               f"{'未判红' if not_red else '误判红'} "
               f"{'如实跳过' if skipped else '未跳过'} "
+              f"{'命中' if hit else '未命中'}关键词「{expect}」")
+
+    # ── G-文档数字专项：复算不可信 ⇒ 必须**降级为 SKIP**（不判红，也不静默通过）──
+    # 判据**逐条显式**（不接受"rc 非 0 就算过"）：
+    #   · 退出码必须是 77（"判不了"⇒ 零判定），不是 0（静默通过）、不是 1（判红）；
+    #   · 输出必须自报「判红项：0」且**不得**出现「当前口径不一致」；
+    #   · 输出必须含「[skip]」与「构建树陈旧」（**理由必须点名**，不许静默）。
+    print("\n[selftest] 文档数字专项（复算不可信 ⇒ 必须降级为 SKIP，不是红、不是绿）：")
+    for name, script, script_args, mut, expect, expect_rc in SKIP_CASES:
+        case_dir = os.path.join(tmp, f"skip_{name.replace('/', '_')}")
+        shutil.copytree(dst, case_dir)
+        desc = mut(case_dir)
+        rc, out = run(script, case_dir, *script_args)
+        skipped = "[skip]" in out
+        hit = expect in out
+        not_red = ("当前口径不一致" not in out
+                   and "判红项（当前口径自相矛盾）：0" in out)
+        rc_ok = (rc == expect_rc)
+        ok = skipped and hit and not_red and rc_ok
+        results.append((name, ok, f"违规=[{desc}] rc={rc}（期望 {expect_rc}）"
+                                 f"如实跳过={skipped} 未判红={not_red} "
+                                 f"命中「{expect}」={hit}"))
+        print(f"  [{'OK ' if ok else 'BAD'}] {name}: {desc} → rc={rc}"
+              f"（期望 {expect_rc}{'' if rc_ok else ' ✗'}） "
+              f"{'如实跳过' if skipped else '未跳过'} "
+              f"{'未判红' if not_red else '误判红'} "
               f"{'命中' if hit else '未命中'}关键词「{expect}」")
 
     # ── 回归断言：锁死"已经修好的事实"（不是造违规，是防回退） ─────────────

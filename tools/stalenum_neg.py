@@ -56,6 +56,9 @@
 #      2026-10-24  rev3  补「路径分隔符不敏感」负例（负责人）：历史策略表用
 #                   `os.path.join` 构造 ⇒ Windows 上恒不命中 ⇒ 补跨平台源码级
 #                   不变量 ＋ 比较点归一化的绿→红差分
+#      2026-10-24  rev4  ⑤ CLI 端到端与 stalenum 的**构建树新鲜度闸门**对齐
+#                   （负责人）：陈旧树 ⇒ 复算降级为 SKIP(77) ⇒ 该端到端判例
+#                   **判不了 ⇒ 显式跳过**，不再把 77 当成"没报红"的失败
 # =============================================================================
 """stalenum 的判别力自检（构造夹具，不依赖仓库真实文档）。"""
 
@@ -341,10 +344,16 @@ def main() -> int:
                               cwd=REPO, capture_output=True, text=True,
                               errors="replace", timeout=900)
         out = (proc.stdout or "") + (proc.stderr or "")
-        ok = proc.returncode == 1 and "999999" in out
-        check("CLI 端到端：陈旧数字必须退出码 1 并点名", ok,
-              "rc=%d（期望 1），输出含「999999」=%s"
-              % (proc.returncode, "999999" in out))
+        # ⚠ **构建树陈旧 ⇒ 复算降级为 SKIP(77)**（stalenum 2026-10-24 起的新鲜度闸门）：
+        #   此时 CLI **判不了**这个数字（拿上一次的产物比出来的读数不可信）⇒ 按
+        #   「判不了就跳过」处理（77 = 环境未就绪，不是红）⇒ **不算失败**。
+        if proc.returncode == 77:
+            print("  [--] CLI 端到端：构建树陈旧 ⇒ 复算已降级为 SKIP(77) ⇒ 显式跳过（不是失败）")
+        else:
+            ok = proc.returncode == 1 and "999999" in out
+            check("CLI 端到端：陈旧数字必须退出码 1 并点名", ok,
+                  "rc=%d（期望 1），输出含「999999」=%s"
+                  % (proc.returncode, "999999" in out))
     else:
         print("  [--] CLI 端到端：本副本没有构建树（build/tests/xgui_unit_tests"
               " 不存在）⇒ 显式跳过（不是失败）")

@@ -500,11 +500,297 @@ def extract_funcs(text: str) -> list[str]:
     return out
 
 
-def build_snapshot() -> list[str]:
-    """扫描公共头 ⇒ 快照记录（每行 `<相对路径>\t<种类>\t<字段…>`）。
+# ═════════════════════════════════════════════════════════════════════════════
+#  条件编译防护（2026-10-24，W-A1）
+#
+#  缺口（A-068 ⑨ 登记）：公共头里的 `#if` 分支此前被**完全无视** ⇒
+#  两个分支的字段被混进**同一条** STRUCT 记录 ⇒ 快照描述的布局**在任何单一
+#  编译配置下都不存在** ⇒ 快照说谎 ⇒ G5 门禁全部失真（假漂移/假绿）。
+#
+#  ── 口径（选 (c)：条件内容一律不记 ＋ 逐处点名） ──────────────────────
+#  · 快照只收「**所有编译配置下都成立**」的 ABI **交集**；
+#  · 落在条件分支里的记录（宏/枚举/结构体/函数/**结构体字段**）**一律不进快照**
+#    ⇒ 绝不出现"把两个分支的字段混成一条记录"，也绝不出现"只在某个配置下
+#      存在"却被记成 ABI 的记录；
+#  · 每处被排除的地方都**点名**（文件:行号 ＋ 条件表达式 ＋ 被跳过的记录）⇒ 不静默；
+#  · 公共面出现**起 ABI 作用**的条件分支 ⇒ `--check` **判红**（冻结面不许有
+#    配置相关的 ABI ⇒ 必须由负责人裁决，不能由门禁默默收下一份残缺快照）。
+#
+#  ⚠ **为什么不是 (b)「按分支分别记录」**：那要改**快照格式**（每条记录多一维
+#    「分支条件」）⇒ **既有基线整份作废** ⇒ 须重拍基线 ⇒ 违反「既有基线不得
+#    因格式变更而整份作废」。将来若真要支持配置相关 ABI，正确做法是**另立**
+#    按配置分开的基线文件，而不是作废现有这一份。
+#
+#  ⚠ **为什么不是 (a)「只取第一分支」**：第一分支本身是**任意的**
+#    （`#ifdef __cplusplus` 的第一分支在 C++ 下为真、在 C 下为假）⇒ 记下来的
+#    仍是「某个配置下的 ABI」却**看不出是哪个配置** ⇒ 快照继续说谎；且第二
+#    分支里的真实字段被**静默漏掉** ⇒ 违反「不许静默」。
+# ═════════════════════════════════════════════════════════════════════════════
+
+#: 条件指令行（行首允许空白）。
+_COND_DIRECTIVE_RE = re.compile(
+    r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b[ \t]*(.*)$")
+
+#: `#include "..."`（引号形式；本仓的项目内头都用这个形式 ⇒ 相对 include 根）。
+_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+
+#: 条件分支体里的 **ABI 宏**（`XG_` 前缀 ⇒ 进快照的那种）。
+_DEFINE_XG_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+XG_[A-Za-z0-9_]+", re.M)
+
+#: 注释 / 字符串 / 字符字面量（扫描副本用：逐字符换空格 ⇒ **偏移不变**）。
+_MASK_TOKEN_RE = re.compile(
+    r"/\*.*?\*/"
+    r"|//[^\n]*"
+    r"|\"(?:\\.|[^\"\\\n])*\""
+    r"|'(?:\\.|[^'\\\n])*'",
+    re.S)
+
+
+def mask_for_scan(text: str) -> str:
+    """把注释与字符串/字符字面量**逐字符**换成空格（**偏移与行号不变**）。
+
+    ⚠ 为什么要保留偏移：条件扫描要在**原文**上定位（报行号、算要屏蔽的区间）；
+      若像 `strip_comments` 那样**删除**注释，偏移会漂移 ⇒ 行号与屏蔽区间都
+      会指错地方。
+    ⚠ 为什么要屏蔽**字符串**：C 里 `"/*"` 这样的字面量会让朴素的注释扫描把
+      后面整段当成注释 ⇒ 条件指令被**误判**为在注释里。
+    """
+    def _blank(m: "re.Match") -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+    return _MASK_TOKEN_RE.sub(_blank, text)
+
+
+class _CondBody:
+    """条件组的一个**分支体**（= 要屏蔽的区间 ＋ 它的条件）。"""
+
+    __slots__ = ("kind", "expr", "line", "start", "end")
+
+    def __init__(self, kind: str, expr: str, line: int, start: int, end: int):
+        self.kind = kind        # 'if' | 'ifdef' | 'ifndef' | 'elif' | 'else'
+        self.expr = expr        # 条件表达式（'else' ⇒ ''）
+        self.line = line        # 分支指令所在行（1 基）
+        self.start = start      # 分支体在**原文**里的起始偏移
+        self.end = end          # 分支体在**原文**里的结束偏移
+
+    @property
+    def cond(self) -> str:
+        """条件表达式的人类可读形态（`#if …` / `#elif …` / `#else`）。"""
+        if self.kind == "else":
+            return "#else"
+        return "#%s %s" % (self.kind, self.expr)
+
+
+class _CondGroup:
+    """一个条件编译组（`#if … #endif`），含各分支与嵌套子组。"""
+
+    __slots__ = ("kind", "expr", "line", "branches", "children", "parent",
+                 "gating", "span_start", "span_end")
+
+    def __init__(self, kind: str, expr: str, line: int, span_start: int):
+        self.kind = kind        # 'if' | 'ifdef' | 'ifndef'
+        self.expr = expr
+        self.line = line
+        self.branches: list[_CondBody] = []
+        self.children: list[_CondGroup] = []
+        self.parent: "_CondGroup | None" = None
+        self.gating = False     # 是否"起 ABI 作用"（⇒ 其内容不进快照）
+        self.span_start = span_start   # `#if` 指令行的起始偏移
+        self.span_end = span_start     # `#endif` 指令行的结束偏移
+
+    @property
+    def cond(self) -> str:
+        """本组的条件表达式（`#if …` / `#ifdef X` / `#ifndef X`）。"""
+        return "#%s %s" % (self.kind, self.expr)
+
+
+def scan_conditionals(scan: str) -> list[_CondGroup]:
+    """扫描条件编译结构 ⇒ **顶层**条件组列表（嵌套子组在 `children` 里）。
+
+    ⚠ 输入必须是 `mask_for_scan` 的产物（注释已屏蔽）⇒ 注释里的 `#if`
+      不会被误当成指令。
+    """
+    groups: list[_CondGroup] = []
+    stack: list[_CondGroup] = []
+    pos = 0
+    lineno = 0
+    for raw in scan.split("\n"):
+        lineno += 1
+        line_start = pos
+        pos += len(raw) + 1
+        m = _COND_DIRECTIVE_RE.match(raw)
+        if not m:
+            continue
+        kind, rest = m.group(1), m.group(2).strip()
+        line_end = line_start + len(raw)
+        if kind in ("if", "ifdef", "ifndef"):
+            g = _CondGroup(kind, rest, lineno, line_start)
+            if stack:
+                g.parent = stack[-1]
+                stack[-1].children.append(g)
+            else:
+                groups.append(g)
+            stack.append(g)
+            # ⚠ 分支的 kind 取**组**的指令种类 ⇒ 点名时能写出 `#ifdef X`
+            #   而不是含糊的 `#if X`（`#if`/`#ifdef`/`#ifndef` 的语义不同）。
+            g.branches.append(_CondBody(kind, rest, lineno, line_end, line_end))
+        elif kind in ("elif", "else"):
+            if not stack:
+                continue
+            g = stack[-1]
+            g.branches[-1].end = line_start
+            g.branches.append(_CondBody(kind, rest if kind == "elif" else "",
+                                        lineno, line_end, line_end))
+        else:  # 'endif'
+            if not stack:
+                continue
+            g = stack.pop()
+            g.branches[-1].end = line_start
+            g.span_end = line_end
+    # 畸形输入（`#if` 无配对 `#endif`）⇒ 视作延伸到文件末尾（**保守方向**）
+    while stack:
+        g = stack.pop()
+        g.branches[-1].end = len(scan)
+        g.span_end = len(scan)
+    return groups
+
+
+def _walk_groups(groups: list[_CondGroup]):
+    """深度优先产出全部组（含嵌套）。"""
+    for g in groups:
+        yield g
+        for sub in _walk_groups(g.children):
+            yield sub
+
+
+def _is_guard(group: _CondGroup, scan: str) -> bool:
+    """这个组是**头文件守卫**（`#ifndef X` ＋ 紧跟 `#define X`）吗？
+
+    ⚠ 守卫**不是**配置相关的 ABI：它的作用是"这个头只被包含一次"⇒ 里面的
+      声明在**所有**配置下都成立 ⇒ 不该被排除。
+    ⚠ 只有 `#ifndef X`（或 `#if !defined(X)`）＋ `#define X` 才是守卫；
+      `#ifdef X` ＋ `#define X` 是**特性开关**（= 配置相关）⇒ 不算守卫。
+    """
+    macro = None
+    if group.kind == "ifndef":
+        macro = group.expr.strip()
+    elif group.kind == "if":
+        m = re.fullmatch(
+            r"!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|([A-Za-z_]\w*))",
+            group.expr.strip())
+        if m:
+            macro = m.group(1) or m.group(2)
+    if not macro or not group.branches:
+        return False
+    body = scan[group.branches[0].start:group.branches[0].end]
+    m = re.match(r"[\s]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", body)
+    return bool(m) and m.group(1) == macro
+
+
+def _is_scope_wrapper(scan_body: str, orig_body: str) -> bool:
+    """这个分支体只是**作用域包裹**（`extern "C" {` / `}`）吗？
+
+    ⚠ `#ifdef __cplusplus extern "C" { #endif` 是**全仓通用**的 C 链接包裹：
+      它加的是**链接属性**，不是"这些声明是否存在"⇒ 里面的声明在**所有**配置
+      下都成立 ⇒ **不得**被当成条件字段排除掉。
+    ⚠ 同理，只有括号与空白的分支体（`}`）也不承载任何声明。
+
+    ⚠ **两套文本各司其职**：`scan_body`（注释/字符串已屏蔽）用来判"只有括号
+      与空白"；`orig_body`（原文）用来认 `extern "C"` —— 扫描副本里**字符串
+      已被换成空格**，在它上面找 `"C"` 永远找不到（2026-10-24 实测踩中）。
+    """
+    if re.search(r'extern\s+"C"', orig_body):
+        return True
+    return re.fullmatch(r"[\s{}]*", scan_body) is not None
+
+
+def _project_includes(orig_body: str) -> list[str]:
+    """分支体里被包含的**项目内**头（相对 include 根的路径）。
+
+    ⚠ 必须用**原文**：扫描副本里字符串字面量已被换成空格 ⇒ 头路径会被抹掉。
+    """
+    out: list[str] = []
+    for m in _INCLUDE_RE.finditer(orig_body):
+        p = m.group(1).replace("\\", "/")
+        if p.startswith("XGUI/") and os.path.isfile(os.path.join(INC, p)):
+            out.append(p)
+    return out
+
+
+def _body_is_abi_gating(scan_body: str, orig_body: str) -> bool:
+    """这个分支体里有**起 ABI 作用**的内容吗（声明 / ABI 宏 / 项目内 include）？"""
+    if ";" in scan_body:
+        return True
+    if _DEFINE_XG_RE.search(scan_body):
+        return True
+    return bool(_project_includes(orig_body))
+
+
+def _brace_delta(body_text: str) -> int:
+    """分支体的**括号净差**（`{` 减 `}`）⇒ 非 0 ⇒ 不能整段屏蔽（会破坏配平）。"""
+    return body_text.count("{") - body_text.count("}")
+
+
+def _mark_gating(groups: list[_CondGroup], scan: str, text: str,
+                 parent_gating: bool = False):
+    """自顶向下标注哪些组"起 ABI 作用"（⇒ 其内容不进快照）。
+
+    判定顺序（**先排除良性形态**，否则会误伤全仓 98 个头）：
+      ① **头文件守卫**（`#ifndef X` ＋ `#define X`）⇒ 不起 ABI 作用；
+      ② **作用域包裹**（`extern "C" {` / 纯括号）⇒ 不起 ABI 作用；
+      ③ 分支体里有声明 / ABI 宏 / 项目内 include ⇒ **起 ABI 作用**。
+    """
+    for g in groups:
+        if parent_gating:
+            # 已经在起 ABI 作用的组内 ⇒ 其内容同样被排除（随外层一并）
+            g.gating = True
+        elif _is_guard(g, scan):
+            g.gating = False
+        elif any(_is_scope_wrapper(scan[b.start:b.end], text[b.start:b.end])
+                 for b in g.branches):
+            g.gating = False
+        else:
+            g.gating = any(_body_is_abi_gating(scan[b.start:b.end],
+                                                text[b.start:b.end])
+                           for b in g.branches)
+        _mark_gating(g.children, scan, text, g.gating)
+
+
+def _blank_ranges(text: str, ranges: list[tuple[int, int]]) -> str:
+    """把给定区间**逐字符**换成空格（保留换行 ⇒ 偏移与行号不变）。"""
+    if not ranges:
+        return text
+    chars = list(text)
+    for (s, e) in ranges:
+        for k in range(max(0, s), min(e, len(chars))):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def _extract_all(text: str, type_names: set[str]) -> list[str]:
+    """一个文本里的全部 ABI 记录（宏/枚举/结构体/函数）。"""
+    clean = strip_comments(text)
+    return (extract_macros(clean) + extract_enums(clean)
+            + extract_structs(clean, type_names) + extract_funcs(clean))
+
+
+def _display_record(item: str) -> str:
+    """把一条记录变成人类可读的一行（点名用）。"""
+    parts = item.split("\t")
+    kind = parts[0]
+    if kind in ("STRUCT", "ENUM") and len(parts) >= 3:
+        return "%s %s.%s" % (kind, parts[1], parts[2])
+    if kind in ("MACRO", "FUNC") and len(parts) >= 2:
+        return "%s %s" % (kind, parts[1])
+    return item.replace("\t", " ")
+
+
+def collect_snapshot() -> tuple[list[str], list[dict]]:
+    """扫描公共头 ⇒ (快照记录, 条件编译发现清单)。
 
     ⚠ **两遍**：第一遍收齐**全部**公共头的类型名（类型常定义在 A 头、用在
       B 头 ⇒ 名字表必须跨头），第二遍才抽取字段。
+    ⚠ **条件编译**：起 ABI 作用的条件分支，其内容**不进快照**（见本节口径）。
     """
     texts: dict[str, str] = {}
     for path in public_headers():
@@ -515,13 +801,152 @@ def build_snapshot() -> list[str]:
         with open(path, encoding="utf-8") as f:
             texts[rel] = f.read()
     type_names = collect_type_names([strip_comments(t) for t in texts.values()])
-    lines: list[str] = []
+
+    # ── 第一遍：条件编译普查（找出要屏蔽的组 ＋ 条件包含的头） ────────────
+    plans: dict[str, dict] = {}
+    cond_included: dict[str, str] = {}   # 被条件包含的头 ⇒ 其 ABI 依赖配置
+    uncond_included: set[str] = set()    # 被**无条件**包含的头 ⇒ 其 ABI 总是成立
     for rel in sorted(texts):
-        clean = strip_comments(texts[rel])
+        text = texts[rel]
+        scan = mask_for_scan(text)
+        groups = scan_conditionals(scan)
+        _mark_gating(groups, scan, text)
+        masked_groups: list[_CondGroup] = []
+        nested_groups: list[_CondGroup] = []
+        unsafe_groups: list[_CondGroup] = []
+        gating_spans: list[tuple[int, int]] = []
+        for g in _walk_groups(groups):
+            if not g.gating:
+                continue
+            gating_spans.append((g.span_start, g.span_end))
+            parent_gating = g.parent is not None and g.parent.gating
+            if parent_gating:
+                nested_groups.append(g)
+                continue
+            # ⚠ **括号净差 ≠ 0 ⇒ 不能整段屏蔽**（屏蔽后外层括号会失配 ⇒
+            #   抽取器会把别的结构体吃进来）⇒ 此时**不屏蔽**、改为**响亮报红**：
+            #   宁可让快照暂时不完整，也不能悄悄放行一条"混出来的"记录。
+            if _brace_delta(scan[g.span_start:g.span_end]) != 0:
+                unsafe_groups.append(g)
+                continue
+            masked_groups.append(g)
+        # 项目内头的**包含方式**：无条件包含 ⇒ 其 ABI 在所有配置下都成立；
+        # 条件包含 ⇒ 其 ABI 依赖配置 ⇒ 记录**整体**不可信。
+        # ⚠ 这里判的是「该 include **所在处**是否落在起 ABI 作用的条件组内」——
+        #   头文件守卫与 `extern "C"` 包裹都**不是**起 ABI 作用的组 ⇒ 它们的
+        #   include 算**无条件**。
+        for m in _INCLUDE_RE.finditer(text):
+            p = m.group(1).replace("\\", "/")
+            if not (p.startswith("XGUI/") and os.path.isfile(os.path.join(INC, p))):
+                continue
+            off = m.start()
+            inside = any(s <= off < e for (s, e) in gating_spans)
+            if inside:
+                cond_included.setdefault(
+                    p, "%s:%d" % (rel, text.count("\n", 0, off) + 1))
+            else:
+                uncond_included.add(p)
+        plans[rel] = {"scan": scan, "masked": masked_groups,
+                      "nested": nested_groups, "unsafe": unsafe_groups}
+    # ⚠ **被无条件包含过的头 ⇒ 其 ABI 总是成立** ⇒ 不得因为别处有一次条件
+    #   包含就把它的记录整体剔掉（那会误伤绝大多数头）。
+    #   ⚠ 这是**一层近似**：若"无条件包含者"自己又被条件包含，仍有漏判可能
+    #   （要完全正确得做传递闭包）⇒ 故此处取**保守**方向（多留、少剔）。
+    cond_only = {h: site for (h, site) in cond_included.items()
+                 if h not in uncond_included}
+
+    # ── 第二遍：抽取（条件分支已屏蔽） ─────────────────────────────────────
+    lines: list[str] = []
+    findings: list[dict] = []
+    for rel in sorted(texts):
+        text = texts[rel]
+        plan = plans[rel]
+        masked_groups = plan["masked"]
+        masked_all = _blank_ranges(text, [(g.span_start, g.span_end)
+                                           for g in masked_groups])
+        base = set(_extract_all(masked_all, type_names))
+        # 逐处点名：**每个被屏蔽的条件分支** ⇒ 哪些记录因此**没有**进快照
+        for g in masked_groups:
+            for b in g.branches:
+                # 变体文本：只留下**这一个分支体**，其余全部屏蔽（别的组 ＋
+                # 本组的其它分支 ＋ 本组的 `#if`/`#else`/`#endif` 指令行）⇒
+                # 抽到的就是该分支自己的记录 ⇒ 点名精确到分支。
+                keep = [(g.span_start, b.start), (b.end, g.span_end)]
+                spans = [(x.span_start, x.span_end)
+                         for x in masked_groups if x is not g]
+                recs = _extract_all(_blank_ranges(text, spans + keep), type_names)
+                removed = [r for r in recs if r not in base]
+                findings.append({
+                    "kind": "cond-body", "rel": rel, "line": b.line,
+                    "cond": b.cond, "nested": False,
+                    "records": [_display_record(r) for r in removed],
+                })
+        for g in plan["nested"]:
+            for b in g.branches:
+                findings.append({
+                    "kind": "cond-body", "rel": rel, "line": b.line,
+                    "cond": b.cond, "nested": True, "records": [],
+                })
+        for g in plan["unsafe"]:
+            findings.append({
+                "kind": "cond-unsafe", "rel": rel, "line": g.line,
+                "cond": g.cond, "nested": False, "records": [],
+            })
+        if rel in cond_only:
+            findings.append({
+                "kind": "cond-include", "rel": rel, "line": 0,
+                "cond": "#include", "nested": False, "records": [],
+                "target": rel, "site": cond_only[rel],
+            })
+            continue          # 条件包含 ⇒ 该头的记录**整体**不可信 ⇒ 不进快照
+        clean = strip_comments(masked_all)
         for item in (extract_macros(clean) + extract_enums(clean)
                      + extract_structs(clean, type_names) + extract_funcs(clean)):
             lines.append(f"{rel}\t{item}")
-    return sorted(lines)
+    return sorted(lines), findings
+
+
+def build_snapshot() -> list[str]:
+    """扫描公共头 ⇒ 快照记录（每行 `<相对路径>\t<种类>\t<字段…>`）。
+
+    ⚠ 只返回记录行（`tools/stalenum.py` 按这个口径计数）⇒ 条件编译的
+      **发现清单**走 `collect_snapshot()`。
+    """
+    lines, _findings = collect_snapshot()
+    return lines
+
+
+def format_findings(findings: list[dict]) -> list[str]:
+    """把条件编译的发现清单排版成**可点名**的报告行。"""
+    out: list[str] = []
+    out.append("[abi] FAIL: 公共面存在**配置相关的条件编译**（%d 处）——"
+               % len(findings))
+    out.append("[abi]        快照只收「**所有编译配置下都成立**」的 ABI 交集；"
+               "条件内容一律不进快照。")
+    out.append("[abi]        冻结面里的配置相关 ABI 必须由负责人裁决"
+               "（不得由门禁默默收下一份残缺快照）。")
+    for f in findings:
+        if f.get("kind") == "cond-include":
+            out.append("[abi]   %s：被**条件包含**（引入点 %s 的「%s」）"
+                       "⇒ 该头的 ABI 依赖配置 ⇒ 其记录整体不进快照"
+                       % (f["target"], f["site"], f["cond"]))
+            continue
+        if f.get("kind") == "cond-unsafe":
+            out.append("[abi]   %s:%d  条件「%s」⇒ **无法安全排除**"
+                       "（该条件组跨越了作用域边界，整段屏蔽会破坏括号配平）"
+                       "⇒ 其内的记录**仍在快照里** ⇒ 快照不完整 ⇒ 判红"
+                       % (f["rel"], f["line"], f["cond"]))
+            continue
+        head = "[abi]   %s:%d  条件「%s」" % (f["rel"], f["line"], f["cond"])
+        if f.get("nested"):
+            out.append(head + "（嵌套在起 ABI 作用的组内 ⇒ 内容已随外层一并排除"
+                       " ⇒ 记录见外层）")
+            continue
+        recs = f["records"]
+        out.append(head + " ⇒ 跳过 %d 条记录" % len(recs))
+        for r in recs:
+            out.append("[abi]        · %s" % r)
+    return out
 
 
 def baseline_path() -> str:
@@ -561,7 +986,7 @@ def check_baseline_uniqueness() -> list[str]:
     return problems
 
 
-def check_snapshot(lines: list[str]) -> int:
+def check_snapshot(lines: list[str], findings: list[dict] | None = None) -> int:
     path = baseline_path()
     if not os.path.exists(path):
         print(f"[abi] FAIL: baseline not found: {path}", file=sys.stderr)
@@ -576,6 +1001,14 @@ def check_snapshot(lines: list[str]) -> int:
     added = sorted(new_set - old_set)
     removed = sorted(old_set - new_set)
 
+    rc = 0
+    # ⚠ **条件编译的发现先报**（它比漂移更根本：漂移是"变了"，条件编译是
+    #   "快照说的 ABI 压根不是任何一个配置的 ABI"）⇒ 逐处点名，不静默。
+    if findings:
+        for ln in format_findings(findings):
+            print(ln, file=sys.stderr)
+        rc = 1
+
     if added or removed:
         print(f"[abi] FAIL: ABI drift detected "
               f"(+{len(added)} / -{len(removed)}) against {os.path.basename(path)}",
@@ -586,16 +1019,17 @@ def check_snapshot(lines: list[str]) -> int:
             print(f"  + {ln}", file=sys.stderr)
         print("[abi] 破坏性 ABI 变更须走 api-review 标签并同步提升 minor 版本。",
               file=sys.stderr)
-        return 1
+        rc = 1
+    else:
+        uniq = check_baseline_uniqueness()
+        if uniq:
+            for msg in uniq:
+                print(f"[abi] FAIL: {msg}", file=sys.stderr)
+            rc = 1
 
-    uniq = check_baseline_uniqueness()
-    if uniq:
-        for msg in uniq:
-            print(f"[abi] FAIL: {msg}", file=sys.stderr)
-        return 1
-
-    print(f"[abi] OK: no ABI drift ({len(new)} entries)")
-    return 0
+    if rc == 0:
+        print(f"[abi] OK: no ABI drift ({len(new)} entries)")
+    return rc
 
 
 def main() -> int:
@@ -604,12 +1038,21 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="compare against baseline")
     args = ap.parse_args()
 
-    lines = build_snapshot()
+    lines, findings = collect_snapshot()
     if args.snapshot:
+        # ⚠ **公共面有条件编译 ⇒ 拒绝拍快照**：此时拍出来的快照只能是"所有
+        #   配置都成立的那部分"，而条件里的 ABI 会**静默消失** ⇒ 快照说谎。
+        #   ⇒ 必须先由负责人裁决，再拍基线。
+        if findings:
+            for ln in format_findings(findings):
+                print(ln, file=sys.stderr)
+            print("[abi] FAIL: 公共面有条件编译 ⇒ 拒绝拍快照"
+                  "（先裁决，再拍基线）。", file=sys.stderr)
+            return 1
         write_snapshot(lines)
         return 0
     if args.check:
-        return check_snapshot(lines)
+        return check_snapshot(lines, findings)
     ap.print_help()
     return 2
 

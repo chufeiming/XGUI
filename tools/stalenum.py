@@ -28,8 +28,22 @@
 #     python3 tools/stalenum.py --check       # 判红模式（有"当前口径不一致"⇒ 退出码 1）
 #     python3 tools/stalenum.py --scan FILE   # 只扫指定文件（自检用）
 #     python3 tools/stalenum.py --json        # 机器可读输出
+#     python3 tools/stalenum.py --build-dir D # 指定复算所用的构建目录（默认 <仓库>/build）
 #
-#  退出码：0 = 无判红项；1 = 有判红项（--check）；2 = 用法错误
+#  退出码：0 = 无判红项；1 = 有判红项（--check）；**77 = 复算不可信（--check：
+#          构建树陈旧/缺失 ⇒ 该项未判定，不是绿）**；2 = 用法错误
+#
+#  ── 新鲜度判据（构建树是不是"当次"的）──────────────────────────────
+#  断言数/套件数的"实测"来自**构建树** ⇒ 构建树一旦陈旧，那个"实测"其实是
+#  **上一次的产物** ⇒ 拿它去判"文档数字陈旧"＝**量具的缺陷被报成了被测物的
+#  缺陷**（本仓最贵的形态之一）⇒ 复算之前先判新鲜度：
+#     · `T_bin` = 构建树里**最旧**的那个测试二进制的 mtime（旧的拖后腿 ⇒ 取最旧）；
+#     · `T_src` = 仓库**构建输入**（`src/` `include/` `tests/` ＋ 任意层级的
+#       `CMakeLists.txt`）里**最新**的 mtime；
+#     · **当次** ⇔ `T_bin >= T_src`（构建之后没再动过源码）。
+#  判据**只比 mtime** ⇒ 不依赖任何构建期标记（不改 CMake 语义）⇒ 任何人都能用
+#  `ls -l --time-style=full-iso` 复核。判据不成立 ⇒ 该项复算**不可信** ⇒ 输出
+#  **明确的 SKIP 理由**（写清用的哪个构建目录、为何不可信）⇒ **不判红，也不静默通过**。
 #
 #  ── 盒式头 ────────────────────────────────────────────────────────────────
 #  文件:   stalenum.py
@@ -38,19 +52,25 @@
 #  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
 #  说明:
 #      **"一个数字对不上"与"这个数字是当前口径"是两件事**：前者可机器判定，
-#      后者要靠上下文。本工具因此把结论**分两档**：能证明是"当前口径"的
-#      不一致才**判红**，其余一律进"疑似陈旧"清单（让人看，不让人被红淹没）。
-#
+#      后者要靠上下文。本工具因此把结论**分三档**：能证明是"当前口径"的
+#      不一致才**判红**，**复算不可信**的降级为 **SKIP（未判定，不是绿）**，
+#      其余一律进"疑似陈旧"清单（让人看，不让人被红淹没）。
 #      **匹配"任一实测口径"即通过**：文档里的"N 套件"可能指行为组、契约组、
-#      合并二进制或全量 ⇒ 工具把各口径的实测值都列出来，命中任一即视为
-#      一致（避免把"口径不同"误判成"数字过期"）。
+#      合并二进制或全量 ⇒ 工具把各口径的实测值都列出来，命中任一即视为一致。
+#
+#      **量具自己也要可信**：断言数/套件数的"实测"来自**构建树** ⇒ 构建树一旦
+#      陈旧，它的"实测"就是上一次的产物 ⇒ 那种情形下**不跑也不判**，只报 SKIP
+#      （判据见文件头「新鲜度判据」与 `assess_build_tree()`）⇒ 量具坏了不许
+#      伪装成被测物的结论。
 #
 #      **工具不改文档**：它是尺子，不是笔。改文档是负责人的活（本工具负责把
 #      该改的地方**逐条点名**出来）。
 #  依赖:   标准库；只读仓库文件；实测值来自构建树（ctest / 测试二进制）、
 #          tools/abi.py、tools/gates.py、tools/selftest.py
-#  导出:   main（命令行入口）；audit（审计本体，供自检调用）
-#  不变量: 不写任何被审计的文件；每条判红项都必须附"旧值 + 实测值 + 复算命令"
+#  导出:   main（命令行入口）；audit（审计本体，供自检调用）；
+#          assess_build_tree（构建树新鲜度判定）；collect_all（实测采集 + 新鲜度）
+#  不变量: 不写任何被审计的文件；每条判红项都必须附"旧值 + 实测值 + 复算命令"；
+#          构建树陈旧/缺失 ⇒ 该项复算**不可信** ⇒ 不复算、不判红（降级为 SKIP）
 #  线程:   单线程（只读文件 + 跑测试二进制）
 #  变更:
 #      2026-10-23  rev1  初版（组员·门禁与度量组：文档数字陈旧度审计）
@@ -60,6 +80,12 @@
 #                   改用 POSIX 相对路径 ＋ `classify()` 在**比较点**归一化 ⇒
 #                   Windows 上「台账/冻结计划只进疑似」不再恒不命中
 #                   （判定语义一字未改；只把路径形态归一）
+#      2026-10-24  rev4  组员 W-S1：复算口径**可信性** —— 新增**构建树新鲜度
+#                   判据**（`assess_build_tree()`：测试二进制最旧 mtime ≥ 构建
+#                   输入最新 mtime 才是「当次」）＋ 陈旧/缺失 ⇒ 该项复算降级为
+#                   **SKIP（未判定，不是绿）**（--check 退 77）＋ 输出显式打印
+#                   所用构建目录与新鲜度判定；未放宽任何既有判据（历史记录
+#                   语义一字未改）
 # =============================================================================
 """XGUI 文档数字陈旧度审计：把"会过期的数字"变成可复算的对账清单。"""
 
@@ -71,6 +97,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(REPO, "tools")
@@ -112,6 +139,25 @@ BENCH_MARKERS = ("基准", "性能", "bench", "Bench", "BENCH", "ops/s", "吞吐
 #: ⇒ 小于该阈值的数字不作计数声明处理（避免把增量/失败数当成总量）。
 MIN_COUNT = 10
 
+#: **构建输入**（新鲜度判据的比对面）：这些目录下的文件在构建之后被改过 ⇒
+#: 构建树里的产物就不是"当次"的 ⇒ 复算不可信。
+#: ⚠ **不含** `tools/`、`txt/`、`docs/`：它们不参与测试二进制的编译 ⇒ 改了它们
+#:   不该让复算降级（否则每次提交文档都会让复算变 SKIP ⇒ 噪声）。
+BUILD_INPUT_DIRS = ("src", "include", "tests")
+#: **构建系统输入**：任意层级的 `CMakeLists.txt`（改了构建规则 ⇒ 产物语义变了）。
+BUILD_INPUT_FILE = "CMakeLists.txt"
+#: 遍历仓库根时**要跳过**的目录（构建产物与版本库 ⇒ 不是构建输入）。
+_SKIP_WALK_DIRS = (".git", "__pycache__", "build", "build-release",
+                   "build-asan", "node_modules")
+#: 复算所依赖的**测试二进制**（口径标签, 文件名）—— 唯一名单。
+#: ⚠ 新鲜度判据与 `measure_test_binaries()` 共用这一张 ⇒ 两处口径不许漂移。
+TEST_BINARY_GROUPS = (
+    ("行为组", "xgui_unit_tests"),
+    ("契约组", "xgui_contract_tests"),
+    ("集成组", "xgui_integration_tests"),
+    ("合并", "xgui_tests"),
+)
+
 #: 计数型数字的**形态**。每条 = (类别, 正则)。正则捕获组 1 = 数字。
 #: ⚠ 类别名即"实测口径"的名字；一个数字命中任一实测口径即视为一致。
 CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -145,6 +191,136 @@ def _run(cmd: list[str], cwd: str | None = None) -> tuple[int, str]:
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
+def _mtime(path: str) -> float | None:
+    """文件的 mtime（秒）；读不到 ⇒ None。"""
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _fmt_time(ts: float | None) -> str:
+    """时间戳 → 人读的形态（本地时区）；None ⇒ 「（读不到）」。"""
+    if ts is None:
+        return "（读不到）"
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
+def newest_build_input_mtime(repo: str) -> tuple[float | None, str]:
+    """构建输入里**最新**的 mtime（秒）及其路径。
+
+    构建输入 = `src/`、`include/`、`tests/` 下的文件 ＋ 任意层级的 `CMakeLists.txt`。
+    返回 (mtime, 路径)；一个都读不到 ⇒ (None, "")。
+
+    ⚠ **不含** `tools/`、`txt/`、`docs/`：它们不参与测试二进制的编译 ⇒ 改了它们
+      不该让复算降级为 SKIP（否则每次提交文档都让复算失效 ⇒ 噪声）。
+    """
+    best: float | None = None
+    best_path = ""
+
+    def consider(path: str):
+        nonlocal best, best_path
+        mt = _mtime(path)
+        if mt is None:
+            return
+        if best is None or mt > best:
+            best, best_path = mt, path
+
+    for d in BUILD_INPUT_DIRS:
+        base = os.path.join(repo, d)
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [x for x in dirs if x not in _SKIP_WALK_DIRS]
+            for fn in files:
+                consider(os.path.join(root, fn))
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [x for x in dirs
+                   if x not in _SKIP_WALK_DIRS and not x.startswith("build-")]
+        for fn in files:
+            if fn == BUILD_INPUT_FILE:
+                consider(os.path.join(root, fn))
+    return best, best_path
+
+
+def _cmake_home_dir(build_dir: str) -> str:
+    """构建树配置时的**源目录**（读 `CMakeCache.txt`）；读不到 ⇒ ""。
+
+    ⚠ **只作信息展示，不参与判定**：用户显式 `--build-dir` 指向别处是**合法用法**
+    （那棵树可能就是当次构建的）⇒ 路径不同不等于陈旧 ⇒ 不得据此判红或降级。
+    """
+    cache = os.path.join(build_dir, "CMakeCache.txt")
+    try:
+        with open(cache, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if ln.startswith("CMAKE_HOME_DIRECTORY:"):
+                    return ln.split("=", 1)[-1].strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def assess_build_tree(build_dir: str, repo: str = REPO) -> dict:
+    """判定构建树是不是"当次"的（**可复算**）。返回判定字典。
+
+    判据（**时序**，只看 mtime ⇒ 不依赖任何构建期标记、不改 CMake 语义）：
+      · `T_bin` = 构建树里**最旧**的那个测试二进制的 mtime（旧的拖后腿 ⇒ 取最旧）；
+      · `T_src` = 仓库**构建输入**（`src/` `include/` `tests/` ＋ 任意层级
+        `CMakeLists.txt`）里**最新**的 mtime；
+      · **当次** ⇔ `T_bin >= T_src`（构建之后没再动过源码）。
+
+    返回：{"verdict", "label", "reason", "criterion", "build_dir", "bin_mtime",
+    "src_mtime", "binaries", "missing"}。
+    ⚠ `verdict` 取值：`fresh`（当次）/ `stale`（陈旧）/ `missing`（环境未就绪）/
+      `unknown`（读不到时间戳 ⇒ 判不了 ⇒ 按不可信处理）。
+    """
+    build_dir = os.path.abspath(build_dir)
+    present: list[tuple[str, str]] = []
+    missing: list[str] = []
+    for _group, binary in TEST_BINARY_GROUPS:
+        p = os.path.join(build_dir, "tests", binary)
+        if os.path.isfile(p):
+            present.append((binary, p))
+        else:
+            missing.append(binary)
+    src_mtime, src_path = newest_build_input_mtime(repo)
+    bin_mtime: float | None = None
+    bin_path = ""
+    for _binary, p in present:
+        mt = _mtime(p)
+        if mt is None:
+            continue
+        if bin_mtime is None or mt < bin_mtime:
+            bin_mtime, bin_path = mt, p
+    crit = ("当次 ⇔ 测试二进制最旧 mtime ≥ 构建输入最新 mtime；实测 二进制=%s"
+            "（%s）、构建输入=%s（%s）"
+            % (_fmt_time(bin_mtime),
+               os.path.basename(bin_path) or "（无）",
+               _fmt_time(src_mtime),
+               os.path.relpath(src_path, repo) if src_path else "（无）"))
+    base = {"build_dir": build_dir, "bin_mtime": bin_mtime, "src_mtime": src_mtime,
+            "binaries": [b for b, _p in present], "missing": missing,
+            "criterion": crit, "home_dir": _cmake_home_dir(build_dir)}
+    if not present:
+        base.update(verdict="missing",
+                    label="构建树不可用（missing）",
+                    reason="构建树不可用：%s 下找不到任何测试二进制（%s）"
+                           % (build_dir, ", ".join(missing)))
+        return base
+    if bin_mtime is None or src_mtime is None:
+        base.update(verdict="unknown",
+                    label="构建树新鲜度无法判定（unknown）",
+                    reason="构建树新鲜度无法判定：读不到构建输入或测试二进制的时间戳")
+        return base
+    if bin_mtime >= src_mtime:
+        base.update(verdict="fresh", label="构建树当次（fresh）",
+                    reason="构建树当次：测试二进制不早于任何构建输入（mtime 判据成立）")
+        return base
+    base.update(verdict="stale", label="构建树陈旧（stale）",
+                reason="构建树陈旧：测试二进制最旧 mtime=%s < 构建输入最新 mtime=%s"
+                       "（构建之后源码又变过 ⇒ 那个'实测'其实是上一次的产物）"
+                       % (_fmt_time(bin_mtime), _fmt_time(src_mtime)))
+    return base
+
+
 def measure_test_binaries(build_dir: str) -> tuple[dict[str, list[tuple[str, int]]],
                                                     str, bool]:
     """跑四个测试二进制，读末行的套件数与断言数。
@@ -155,10 +331,7 @@ def measure_test_binaries(build_dir: str) -> tuple[dict[str, list[tuple[str, int
     out: dict[str, list[tuple[str, int]]] = {"suites": [], "assertions": []}
     cmds = []
     all_green = True
-    for group, binary in (("行为组", "xgui_unit_tests"),
-                          ("契约组", "xgui_contract_tests"),
-                          ("集成组", "xgui_integration_tests"),
-                          ("合并", "xgui_tests")):
+    for group, binary in TEST_BINARY_GROUPS:
         exe = os.path.join(build_dir, "tests", binary)
         work = os.path.join(build_dir, "tests", "run_%s" % group)
         if not os.path.isfile(exe):
@@ -205,12 +378,14 @@ def measure_selftest_items() -> tuple[list[tuple[str, int]], str]:
     try:
         import selftest  # noqa: E402
         n = (len(selftest.CASES) * 2 + len(selftest.QUIET_CASES)
+             + len(getattr(selftest, "SKIP_CASES", []))
              + len(selftest.REGRESSIONS))
     except Exception as exc:  # noqa: BLE001
         return [], "python3 tools/selftest.py（读取失败：%s）" % exc
     return [("自检项数", n)], \
         "python3 -c \"import sys;sys.path.insert(0,'tools');import selftest;" \
-        "print(len(selftest.CASES)*2+len(selftest.QUIET_CASES)+len(selftest.REGRESSIONS))\""
+        "print(len(selftest.CASES)*2+len(selftest.QUIET_CASES)" \
+        "+len(getattr(selftest,'SKIP_CASES',[]))+len(selftest.REGRESSIONS))\""
 
 
 def measure_abi() -> tuple[dict[str, list[tuple[str, int]]], str]:
@@ -246,21 +421,59 @@ def measure_public_headers() -> tuple[list[tuple[str, int]], str]:
 
 def collect_measurements(build_dir: str) -> tuple[dict[str, list[tuple[str, int]]],
                                                  dict[str, str], dict[str, bool]]:
-    """采集全部实测值。返回 (类别 → [(口径,值)], 类别 → 复算命令, 类别 → 可信)。"""
+    """采集全部实测值。返回 (类别 → [(口径,值)], 类别 → 复算命令, 类别 → 可信)。
+
+    ⚠ **保留旧签名**（外部/自检可能按三元组调用）⇒ 内部转调 `collect_all()`。
+    """
+    data = collect_all(build_dir)
+    return data["values"], data["commands"], data["trusted"]
+
+
+def collect_all(build_dir: str) -> dict:
+    """采集全部实测值 ＋ **构建树新鲜度判定**。
+
+    返回 {"values", "commands", "trusted", "reasons", "freshness"}：
+      · `values`   类别 → [(口径标签, 值)]；
+      · `commands` 类别 → 复算命令；
+      · `trusted`  类别 → 可信否；
+      · `reasons`  类别 → **不可信的理由**（供降级为 SKIP 时点名）；
+      · `freshness` `assess_build_tree()` 的判定字典。
+
+    ★ **两档归类**（AGENTS.md §3.4/§6）：构建树陈旧/缺失 ⇒ 复算**不可信** ⇒
+      该类别一律 `trusted=False` ＋ 记下理由 ⇒ 上层把相关结论降级为 **SKIP**
+      （**不判红，也不静默通过**）⇒ **不跑**（跑了也不能用）。
+    """
     values: dict[str, list[tuple[str, int]]] = {}
     commands: dict[str, str] = {}
     trusted: dict[str, bool] = {}
+    reasons: dict[str, str] = {}
 
-    test_vals, test_cmd, green = measure_test_binaries(build_dir)
-    for kind, items in test_vals.items():
-        values.setdefault(kind, []).extend(items)
-        commands[kind] = test_cmd
-        trusted[kind] = green
+    fresh = assess_build_tree(build_dir)
+    build_ready = fresh["verdict"] == "fresh"
+    #: 依赖构建树的类别（其余类别的实测与构建树无关 ⇒ 照常可信）。
+    build_dependent = ("suites", "assertions", "ctest_items")
 
-    ct, ct_cmd = measure_ctest_items(build_dir)
-    values["ctest_items"] = ct
-    commands["ctest_items"] = ct_cmd
-    trusted["ctest_items"] = bool(ct)
+    if build_ready:
+        test_vals, test_cmd, green = measure_test_binaries(build_dir)
+        for kind, items in test_vals.items():
+            values.setdefault(kind, []).extend(items)
+            commands[kind] = test_cmd
+            trusted[kind] = green
+            if not green:
+                reasons[kind] = "测试二进制未全部跑绿 ⇒ 读数不可信"
+        ct, ct_cmd = measure_ctest_items(build_dir)
+        values["ctest_items"] = ct
+        commands["ctest_items"] = ct_cmd
+        trusted["ctest_items"] = bool(ct)
+        if not ct:
+            reasons["ctest_items"] = "读不到 ctest 条目数（构建树不可用）"
+    else:
+        for kind in build_dependent:
+            values[kind] = []
+            commands[kind] = ("（%s ⇒ 未复算；用当次构建树重跑本工具）"
+                              % fresh["label"])
+            trusted[kind] = False
+            reasons[kind] = "%s ⇒ 本项复算不可信" % fresh["reason"]
 
     gi, gi_cmd = measure_gate_items()
     values["gate_items"] = gi
@@ -282,7 +495,8 @@ def collect_measurements(build_dir: str) -> tuple[dict[str, list[tuple[str, int]
     values["public_headers"] = ph
     commands["public_headers"] = ph_cmd
     trusted["public_headers"] = bool(ph)
-    return values, commands, trusted
+    return {"values": values, "commands": commands, "trusted": trusted,
+            "reasons": reasons, "freshness": fresh}
 
 
 # ── 文本归一化与上下文 ─────────────────────────────────────────────────────
@@ -359,11 +573,17 @@ def classify(rel_path: str, line: str, block: list[str]) -> str:
 def audit(files: list[str],
           values: dict[str, list[tuple[str, int]]],
           commands: dict[str, str],
-          trusted: dict[str, bool]) -> list[dict]:
+          trusted: dict[str, bool],
+          reasons: dict[str, str] | None = None) -> list[dict]:
     """扫文件、找计数型数字、与实测对账。返回 findings 列表。
 
     每个 finding：{file, line, kind, claimed, label, verdict, actual, command,
-                  matched}
+                  trusted, skip, matched}
+
+    ★ `reasons`（可选）＝ 各类别**不可信的理由**（例：构建树陈旧 ⇒ …）：
+      当某类别的实测**不可信**时，它**本来会判红**的结论一律降级为
+      **SKIP（未判定）** ⇒ **不判红，也不静默通过**（两档归类）。
+      ⚠ `trusted` 仍保持**布尔**语义（自检按布尔传参）⇒ 兼容既有调用方。
     """
     findings: list[dict] = []
     seen: set[tuple[str, int, str, int]] = set()
@@ -407,13 +627,21 @@ def audit(files: list[str],
                     if measured and any(v == claimed for _lab, v in measured):
                         continue                    # 命中任一实测口径 ⇒ 一致
                     verdict = classify(rel, raw, block_of(lines, i))
+                    # ★ **复算不可信 ⇒ 降级为 SKIP**（不是红，也不是静默通过）：
+                    #   只有"本来会判红"的结论才降级；已经是"疑似"的保持原判
+                    #   （**历史记录**语义一字未改：台账/冻结计划仍只进疑似）。
+                    skip = False
+                    if verdict == "当前口径不一致" and not trusted.get(kind, True):
+                        reason = (reasons or {}).get(kind, "实测不可信")
+                        verdict = "SKIP（%s ⇒ 本项复算不可信 ⇒ 未判定）" % reason
+                        skip = True
                     if kind == "abi_version":
                         mm = measured[0][1] if measured else 0
                         actual = "%d.%d.%d" % (mm // 10000, (mm // 100) % 100,
                                                mm % 100)
                     else:
                         actual = ", ".join("%s=%d" % (lab, v)
-                                            for lab, v in measured) or "（无法复算）"
+                                            for lab, v in measured) or "（未复算）"
                     findings.append({
                         "file": rel,
                         "line": i + 1,
@@ -425,6 +653,7 @@ def audit(files: list[str],
                         "actual": actual,
                         "command": commands.get(kind, "（无）"),
                         "trusted": trusted.get(kind, True),
+                        "skip": skip,
                         "matched": raw.strip()[:120],
                     })
     return findings
@@ -444,11 +673,18 @@ LABELS = {
 
 def is_red(f: dict) -> bool:
     """是否"判红"档。"""
+    if f.get("skip"):
+        return False        # ★ 复算不可信 ⇒ 已降级为 SKIP（未判定，不是红）
     if f["verdict"] != "当前口径不一致":
         return False
     if not f["trusted"]:
         return False        # 实测不可信（套件非绿 / 读不到）⇒ 只报告
     return True
+
+
+def is_skip(f: dict) -> bool:
+    """是否"SKIP"档（**复算不可信 ⇒ 未判定**：不判红，也不静默通过）。"""
+    return bool(f.get("skip"))
 
 
 def default_files() -> list[str]:
@@ -465,12 +701,21 @@ def default_files() -> list[str]:
 def render(findings: list[dict]) -> list[str]:
     out: list[str] = []
     reds = [f for f in findings if is_red(f)]
-    suspects = [f for f in findings if not is_red(f)]
+    skips = [f for f in findings if is_skip(f)]
+    suspects = [f for f in findings if not is_red(f) and not is_skip(f)]
     out.append("[stalenum] 判红项（当前口径自相矛盾）：%d" % len(reds))
     for f in reds:
         out.append("  · %s:%d  %s：文档写 %s，实测 %s"
                    % (f["file"], f["line"], f["label"], f["claimed_text"],
                       f["actual"]))
+        out.append("      复算命令：%s" % f["command"])
+        out.append("      原文：%s" % f["matched"])
+    out.append("[stalenum] [skip] 复算不可信项（未判定 ⇒ 不判红，也不静默通过）：%d"
+               % len(skips))
+    for f in skips:
+        out.append("  · %s:%d  %s：文档写 %s，实测 %s —— %s"
+                   % (f["file"], f["line"], f["label"], f["claimed_text"],
+                      f["actual"], f["verdict"]))
         out.append("      复算命令：%s" % f["command"])
         out.append("      原文：%s" % f["matched"])
     out.append("[stalenum] 疑似陈旧项（不判红，供人核对）：%d" % len(suspects))
@@ -484,32 +729,62 @@ def render(findings: list[dict]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="XGUI 文档数字陈旧度审计")
     ap.add_argument("--check", action="store_true",
-                    help="判红模式（有「当前口径不一致」⇒ 退出码 1）")
+                    help="判红模式（有「当前口径不一致」⇒ 退出码 1；"
+                         "复算不可信 ⇒ 退出码 77=未判定）")
     ap.add_argument("--scan", action="append", default=None,
                     help="只扫指定文件（可重复）")
     ap.add_argument("--build-dir", default=os.path.join(REPO, "build"),
-                    help="构建目录（用于实测 ctest 条目数与套件/断言数）")
+                    help="复算所用的构建目录（默认 <仓库>/build）")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     args = ap.parse_args(argv)
 
     files = ([os.path.abspath(p) for p in args.scan] if args.scan
              else default_files())
-    values, commands, trusted = collect_measurements(os.path.abspath(args.build_dir))
-    findings = audit(files, values, commands, trusted)
+    build_dir = os.path.abspath(args.build_dir)
+    data = collect_all(build_dir)
+    fresh = data["freshness"]
+    findings = audit(files, data["values"], data["commands"], data["trusted"],
+                     data["reasons"])
     reds = [f for f in findings if is_red(f)]
+    skips = [f for f in findings if is_skip(f)]
 
     if args.json:
-        print(json.dumps({"red": len(reds), "suspect": len(findings) - len(reds),
-                          "findings": findings}, ensure_ascii=False, indent=2))
+        print(json.dumps({"red": len(reds), "skipped": len(skips),
+                          "suspect": len(findings) - len(reds) - len(skips),
+                          "build_dir": build_dir,
+                          "freshness": {k: v for k, v in fresh.items()},
+                          "findings": findings},
+                         ensure_ascii=False, indent=2))
     else:
+        fresh_ok = fresh["verdict"] == "fresh"
+        print("[stalenum] 复算构建目录：%s" % build_dir)
+        print("[stalenum] 构建树新鲜度：%s%s"
+              % (fresh["label"],
+                 "⇒ 复算可信" if fresh_ok
+                 else "⇒ 复算不可信 ⇒ 本项降级为 SKIP（未判定，不是红，也不是绿）"))
+        print("[stalenum] 新鲜度判据：%s" % fresh["criterion"])
+        if not fresh_ok:
+            downgraded = [LABELS.get(k, k)
+                          for k in ("suites", "assertions", "ctest_items")
+                          if not data["trusted"].get(k, True)]
+            print("[stalenum] [skip] %s ⇒ 本项复算不可信 ⇒ 降级为 SKIP 的口径：%s"
+                  % (fresh["label"], "、".join(downgraded) or "（无）"))
+        if fresh.get("home_dir"):
+            print("[stalenum] 构建树配置源目录：%s（与本仓库不同也不等于陈旧 ⇒"
+                  "只作信息展示）" % fresh["home_dir"])
         for ln in render(findings):
             print(ln)
         print("[stalenum] 复算口径：%s" % "；".join(
-            "%s ⇒ %s" % (LABELS.get(k, k), cmd) for k, cmd in sorted(commands.items())))
+            "%s ⇒ %s" % (LABELS.get(k, k), cmd)
+            for k, cmd in sorted(data["commands"].items())))
         print("[stalenum] 本工具**只报告不改文档**；文档订正由负责人执行。")
     if args.check and reds:
         print("[stalenum] RED：%d 项「当前口径不一致」（文档数字已过期）" % len(reds))
         return 1
+    if args.check and (skips or fresh["verdict"] != "fresh"):
+        print("[stalenum] [skip] %s ⇒ 本项复算不可信 ⇒ %d 项未判定"
+              "（不是红，也不是绿）" % (fresh["label"], len(skips)))
+        return 77
     return 0
 
 
