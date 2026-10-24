@@ -935,6 +935,16 @@ def install_fake_bench(root: str, mode: str) -> str:
     with open(os.path.join(base_dir, "current-bench.txt"), "w",
               encoding="utf-8", newline="\n") as f:
         f.write(fake_baseline_text())
+    # ★ **产出者必须像"真 CMake 构建出来的"**（2026-10-25 负责人）：
+    #   门禁的**产出者核验**（同源 / 构型 / 新鲜度）读的是 `<build_dir>/CMakeCache.txt`
+    #   ⇒ 夹具**不带**它 ⇒ 那三项**不可核验** ⇒ 门禁按契约退 77（判不了）
+    #   ⇒ **测不到**"同源 / 构型 / 新鲜度"这三条判据 ⇒ 等于**半条判据没被测过**。
+    #   ⇒ 这里**就地补上**（写在**唯一的装置函数**里 ⇒ 一次覆盖全部调用点：
+    #   `setup_bench_clean` / `mut_bench_slow` / `mut_bench_outlier_first` /
+    #   `mut_bench_noisy` 以及各 G6 用例的直接调用）。
+    #   ⚠ `CMAKE_HOME_DIRECTORY` 必须指向**这份副本自己**（门禁拿它与
+    #   `benchgate.py` 所在树的根比同源）⇒ 传 `root`。
+    _g6_write_cmake_cache(bench_dir, root, "Release")
     return path
 
 
