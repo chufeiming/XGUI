@@ -33,7 +33,7 @@ namespace {
 
 /// 把 L9 层接到真实的 L0 作用域引擎上（批次 6 公共面落地后由 L9 初始化路径做）。
 void bindEngine() {
-    XgI_AppScope_SetRegisterFn(&XgI_Scope_Register);
+    XgI_AppScope_SetRegisterFn(&XgScope_Register);
 }
 
 /// 解除接线（用于验证"未绑定 ⇒ 登记是空操作"）。
@@ -53,14 +53,14 @@ XG_TEST(App, ScopeObjectCreatedInsideScopeIsInvalidated) {
     XgI_Scope_Reset();
     bindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
 
     XgHandle handle = XG_HANDLE_NULL;
     CHECK_EQ(XgI_AppStore_Create(XG_APP_OBJ_LOCALE, &handle), XG_OK);
     CHECK(handleAlive(handle));
 
     /* 作用域退出 ⇒ 该作用域内创建的对象全部失效 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(handle));
 
     XgI_Scope_Reset();
@@ -75,8 +75,8 @@ XG_TEST(App, ScopeObjectCreatedOutsideScopeStaysValid) {
 
     /* 作用域外创建的对象 ⇒ 不受任何作用域约束 */
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(handleAlive(handle));
 
     CHECK_EQ(XgI_AppStore_Destroy(handle), XG_OK);
@@ -88,22 +88,22 @@ XG_TEST(App, ScopeNestedOnlyInnerObjectInvalidated) {
     bindEngine();
     XgScopeEpoch outer = 0;
     XgScopeEpoch inner = 0;
-    CHECK_EQ(XgI_Scope_Push(&outer), XG_OK);
+    CHECK_EQ(XgScope_Push(&outer), XG_OK);
 
     XgHandle outerHandle = XG_HANDLE_NULL;
     CHECK_EQ(XgI_AppStore_Create(XG_APP_OBJ_LOCALE, &outerHandle), XG_OK);
 
-    CHECK_EQ(XgI_Scope_Push(&inner), XG_OK);
+    CHECK_EQ(XgScope_Push(&inner), XG_OK);
     XgHandle innerHandle = XG_HANDLE_NULL;
     CHECK_EQ(XgI_AppStore_Create(XG_APP_OBJ_LOCALE, &innerHandle), XG_OK);
 
     /* 内层退出 ⇒ 只失效内层创建的对象 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(innerHandle));
     CHECK(handleAlive(outerHandle));
 
     /* 外层退出 ⇒ 外层创建的对象才失效 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(outerHandle));
 
     XgI_Scope_Reset();
@@ -113,13 +113,13 @@ XG_TEST(App, ScopeUnboundRegisterLeavesObjectAlive) {
     XgI_Scope_Reset();
     unbindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
 
     XgHandle handle = XG_HANDLE_NULL;
     CHECK_EQ(XgI_AppStore_Create(XG_APP_OBJ_LOCALE, &handle), XG_OK);
 
     /* 未绑定登记通道 ⇒ 登记是空操作（冻结窗口内不引入半成品的失效路径） */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(handleAlive(handle));
 
     CHECK_EQ(XgI_AppStore_Destroy(handle), XG_OK);

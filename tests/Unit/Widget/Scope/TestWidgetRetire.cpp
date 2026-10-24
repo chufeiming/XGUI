@@ -41,13 +41,13 @@ namespace {
 
 /// 把 L7 接到真实的 L0 作用域引擎上（登记通道 + **层内退役原语**）。
 void bindEngine() {
-    XgI_WidgetScope_SetRegisterFn(&XgI_Scope_Register);
+    XgI_WidgetScope_SetRegisterFn(&XgScope_Register);
     XgI_WidgetScope_SetDestroyFn(&XgWidgetCore_ScopeDestroy);
 }
 
 /// 只接登记通道（**不接**销毁原语）⇒ 检验"未注入时退回层内退役原语"。
 void bindRegisterOnly() {
-    XgI_WidgetScope_SetRegisterFn(&XgI_Scope_Register);
+    XgI_WidgetScope_SetRegisterFn(&XgScope_Register);
     XgI_WidgetScope_SetDestroyFn(nullptr);
 }
 
@@ -239,7 +239,7 @@ XG_TEST(WidgetRetire, ScopePopRetiresWidgetHandleBeforePump) {
     XgI_Scope_Reset();
     bindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Push(&epoch), static_cast<long long>(XG_OK));
 
     /* 作用域内创建的控件 ⇒ 自动登记 */
     XgWidget widget = XG_HANDLE_NULL;
@@ -251,7 +251,7 @@ XG_TEST(WidgetRetire, ScopePopRetiresWidgetHandleBeforePump) {
     const int64_t destroyedBefore = destroyedCount();
 
     /* 作用域退出 ⇒ 节点被退役 */
-    CHECK_EQ(XgI_Scope_Pop(), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Pop(), static_cast<long long>(XG_OK));
 
     /* ① 句柄**立刻**悬空（泵还没跑） */
     CHECK(!handleAlive(widget));
@@ -275,13 +275,13 @@ XG_TEST(WidgetRetire, ScopePopWithoutInjectedDestroyStillRetires) {
     XgI_Scope_Reset();
     bindRegisterOnly();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Push(&epoch), static_cast<long long>(XG_OK));
 
     XgWidget widget = XG_HANDLE_NULL;
     CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL, &widget),
              static_cast<long long>(XG_OK));
 
-    CHECK_EQ(XgI_Scope_Pop(), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Pop(), static_cast<long long>(XG_OK));
     CHECK(!handleAlive(widget));
 
     const int64_t destroyedBefore = destroyedCount();
@@ -315,13 +315,13 @@ XG_TEST(WidgetRetire, UnboundEngineLeavesWidgetUntouched) {
     XgI_Scope_Reset();
     unbindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Push(&epoch), static_cast<long long>(XG_OK));
 
     XgWidget widget = XG_HANDLE_NULL;
     CHECK_EQ(XgWidget_Create(XG_WIDGET_KIND_BUTTON, XG_HANDLE_NULL, &widget),
              static_cast<long long>(XG_OK));
 
-    CHECK_EQ(XgI_Scope_Pop(), static_cast<long long>(XG_OK));
+    CHECK_EQ(XgScope_Pop(), static_cast<long long>(XG_OK));
     CHECK(handleAlive(widget));
 
     CHECK_EQ(XgWidget_DestroyNow(widget), static_cast<long long>(XG_OK));

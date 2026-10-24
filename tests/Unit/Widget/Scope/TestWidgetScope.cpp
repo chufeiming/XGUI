@@ -47,7 +47,7 @@ void destroyNode(XgHandle h, void* user) {
 
 /// 把 L7 层接到真实的 L0 作用域引擎上。
 void bindEngine() {
-    XgI_WidgetScope_SetRegisterFn(&XgI_Scope_Register);
+    XgI_WidgetScope_SetRegisterFn(&XgScope_Register);
     XgI_WidgetScope_SetDestroyFn(&destroyNode);
 }
 
@@ -69,7 +69,7 @@ XG_TEST(Widget, ScopeNodeCreatedInsideScopeIsInvalidated) {
     XgI_Scope_Reset();
     bindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
 
     XgWNode* node = nullptr;
     CHECK_EQ(XgWidgetCore_CreateNode(XG_WIDGET_KIND_BUTTON, false, &node), XG_OK);
@@ -79,7 +79,7 @@ XG_TEST(Widget, ScopeNodeCreatedInsideScopeIsInvalidated) {
     CHECK(handleAlive(handle));
 
     /* 作用域退出 ⇒ 该作用域内创建的节点全部失效 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(handle));
 
     XgI_Scope_Reset();
@@ -95,8 +95,8 @@ XG_TEST(Widget, ScopeNodeCreatedOutsideScopeStaysValid) {
 
     /* 作用域外创建的节点 ⇒ 不受任何作用域约束 */
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(handleAlive(handle));
 
     XgWidgetCore_FreeNode(node);
@@ -108,26 +108,26 @@ XG_TEST(Widget, ScopeNestedOnlyInnerNodeInvalidated) {
     bindEngine();
     XgScopeEpoch outer = 0;
     XgScopeEpoch inner = 0;
-    CHECK_EQ(XgI_Scope_Push(&outer), XG_OK);
+    CHECK_EQ(XgScope_Push(&outer), XG_OK);
 
     XgWNode* outerNode = nullptr;
     CHECK_EQ(XgWidgetCore_CreateNode(XG_WIDGET_KIND_BUTTON, false, &outerNode), XG_OK);
     const XgHandle outerHandle = outerNode->handle;
     CHECK_EQ(XgI_WidgetScope_Register(outerNode), XG_OK);
 
-    CHECK_EQ(XgI_Scope_Push(&inner), XG_OK);
+    CHECK_EQ(XgScope_Push(&inner), XG_OK);
     XgWNode* innerNode = nullptr;
     CHECK_EQ(XgWidgetCore_CreateNode(XG_WIDGET_KIND_BUTTON, false, &innerNode), XG_OK);
     const XgHandle innerHandle = innerNode->handle;
     CHECK_EQ(XgI_WidgetScope_Register(innerNode), XG_OK);
 
     /* 内层退出 ⇒ 只失效内层创建的节点 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(innerHandle));
     CHECK(handleAlive(outerHandle));
 
     /* 外层退出 ⇒ 外层创建的节点才失效 */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(outerHandle));
 
     XgI_Scope_Reset();
@@ -137,7 +137,7 @@ XG_TEST(Widget, ScopeUnboundRegisterLeavesNodeAlive) {
     XgI_Scope_Reset();
     unbindEngine();
     XgScopeEpoch epoch = 0;
-    CHECK_EQ(XgI_Scope_Push(&epoch), XG_OK);
+    CHECK_EQ(XgScope_Push(&epoch), XG_OK);
 
     XgWNode* node = nullptr;
     CHECK_EQ(XgWidgetCore_CreateNode(XG_WIDGET_KIND_BUTTON, false, &node), XG_OK);
@@ -145,7 +145,7 @@ XG_TEST(Widget, ScopeUnboundRegisterLeavesNodeAlive) {
     CHECK_EQ(XgI_WidgetScope_Register(node), XG_OK);
 
     /* 未绑定登记通道 ⇒ 登记是空操作（冻结窗口内不引入半成品的失效路径） */
-    CHECK_EQ(XgI_Scope_Pop(), XG_OK);
+    CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(handleAlive(handle));
 
     XgWidgetCore_FreeNode(node);

@@ -7,27 +7,34 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
+ *      **本文件实现的是公共面**：三个导出（`XgScope_Push` / `XgScope_Pop` /
+ *      `XgScope_Register`）的**签名与 `include/XGUI/Core/Scope.h` 逐字一致**
+ *      （公共头的 `extern "C"` ⇒ 符号名与公共头对齐，链接期不会对不上）⇒ 本文件里
+ *      **不得**再出现同名的层内副本（重复符号 ⇒ 链接期硬错误）。层内私有的四个面
+ *      （`XgI_Scope_Current` / `Depth` / `RegisteredCount` / `Reset`）仍留在 Core 私有面。
+ *
  *      **登记表随作用域栈一起进出**：每压入一层作用域就开一段登记区，退出时按**逆序**
  *      回调销毁函数、随后回收该段 ⇒ 内层作用域的登记项在内层退出时被清空，外层登记项
  *      原封不动 ⇒ "嵌套作用域只失效内层创建的"这条判据由数据结构本身保证，不靠调用
- *      顺序。
+ *      顺序。**逆序销毁的必要性**：子对象总是**后**创建的 ⇒ 逆序 ⇒ 先销毁子、再销毁父
+ *      ⇒ 父的子树拆除不会碰到已被释放的子（否则是释放后使用）；各层的销毁回调必须
+ *      **容忍**"对象已经不在了"（已被宿主提前销毁 ⇒ 什么都不做），本引擎因此不检查回调
+ *      的成败。
  *
- *      **逆序销毁的必要性**：子对象总是**后**创建的 ⇒ 逆序 ⇒ 先销毁子、再销毁父 ⇒ 父
- *      的子树拆除不会碰到已被释放的子（否则是释放后使用）。各层的销毁回调必须**容忍**
- *      "对象已经不在了"（已被宿主提前销毁 ⇒ 什么都不做），本引擎因此不检查回调的成败。
- *
- *      **失败契约**：压入超深 ⇒ `XG_OVERFLOW` 且**栈不变**；弹出时无作用域 ⇒
- *      `XG_BAD_PARAM`；登记区已满 ⇒ `XG_OVERFLOW`（**未登记** ⇒ 调用方必须销毁刚建的
- *      对象并把错误上抛，不得留下"没被登记的对象"）；**销毁回调里重入压入/弹出 ⇒
- *      `XG_BUSY`**（作用域栈不被回调破坏）。
+ *      **失败契约**：压入超深 ⇒ `XG_OVERFLOW` 且**栈不变**、**不写出参**（出参保持调用方
+ *      原值）；弹出时无作用域 ⇒ `XG_BAD_PARAM`；登记区已满 ⇒ `XG_OVERFLOW`（**未登记**
+ *      ⇒ 调用方必须销毁刚建的对象并把错误上抛，不得留下"没被登记的对象"）；**销毁回调
+ *      里重入压入/弹出 ⇒ `XG_BUSY`**（作用域栈不被回调破坏）。
  *------------------------------------------------------------------------------
- *  依赖:   core/internal/scope
- *  导出:   XgI_Scope_*
+ *  依赖:   core/internal/scope、core/scope（公共面）
+ *  导出:   XgScope_Push/Pop/Register（公共面）、XgI_Scope_Current/Depth/
+ *          RegisteredCount/Reset（Core 私有面）
  *  不变量: 见 Scope.h 的不变量行
  *  线程:   作用域栈与登记表线程私有；代号计数器原子（跨线程唯一）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev1  初版（批次 8-A：跨层作用域代号引擎）
+ *      2026-10-24  rev2  公共面接线：三个导出改用公共名，签名与公共头逐字一致
  *============================================================================*/
 #include "Core/Internal/Scope.h"
 
@@ -84,7 +91,11 @@ XgScopeEpoch mintEpoch() {
 
 }  // namespace
 
-XgStatus XgI_Scope_Push(XgScopeEpoch* out) {
+// ⚠ 整个块用 `extern "C"`：这三个导出是**公共 ABI 面**（公共头已用 `extern "C"`
+//   声明）⇒ 符号名必须与公共头一致（否则链接期对不上）；其余四个是 Core 私有面。
+extern "C" {
+
+XgStatus XgScope_Push(XgScopeEpoch* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -104,7 +115,7 @@ XgStatus XgI_Scope_Push(XgScopeEpoch* out) {
     return XG_OK;
 }
 
-XgStatus XgI_Scope_Pop(void) {
+XgStatus XgScope_Pop(void) {
     ThreadScope& scope = threadScope();
     if (scope.popping) {
         /* 销毁回调里重入 ⇒ 拒绝（否则会弹出错误的帧） */
@@ -144,7 +155,7 @@ uint32_t XgI_Scope_Depth(void) {
     return static_cast<uint32_t>(scope.frames.size());
 }
 
-XgStatus XgI_Scope_Register(XgHandle h, XgScopeDestroyFn destroy, void* user) {
+XgStatus XgScope_Register(XgHandle h, XgScopeDestroyFn destroy, void* user) {
     if (destroy == nullptr) {
         return XG_BAD_PARAM;
     }
@@ -183,3 +194,5 @@ void XgI_Scope_Reset(void) {
     scope.frames.clear();
     scope.popping = false;
 }
+
+}  // extern "C"
