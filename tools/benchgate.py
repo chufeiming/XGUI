@@ -180,6 +180,28 @@
 #  ⑤ **D5 缺席归因方向**：缺席套件归到**当前侧产出者缺该套件**
 #     （或"当前侧载荷已变更"），**不得**再归给"对照点版本尚未实现"。
 #
+#  ── rev8：把「无 CMakeCache.txt ⇒ 不阻断」这条**留口**收紧为 77（判不了） ──────
+#
+#  【rev7 之后仍存在的假绿（2026-10-25 实测，隔离副本复算）】
+#    rev7 把产出者核验（同源 / 构型 / 新鲜度）做成了硬判据，**但留了一条口**：
+#    「产出者所在目录**没有** `CMakeCache.txt`」⇒ 只打一行告警（"新鲜度未核验"）
+#    ⇒ **不阻断** ⇒ 退出码仍是 **0**。
+#    ⇒ 实测读数：假基准（无 CMakeCache）跑完一轮 ⇒ **rc=0** ⇒ ctest 记 "Passed"
+#      ⇒ 门禁编排记 GREEN ⇒ **"三项核验一项都没做"被读成"性能达标"** ⇒ **假绿**
+#      （与 rev6 消掉的「零判定 ⇒ 0」、rev7 消掉的「覆盖率不足 ⇒ 0」同族）。
+#
+#  【rev8 的判据——**只收紧这一条路径**，其余路径一字不动】
+#    · **确实没有** `CMakeCache.txt`（文件不存在）⇒ **77（判不了）**：
+#      同源 / 构型 / 新鲜度三项**全部不可核验** ⇒ 不得让消费者把它读成"通过"；
+#    · **有** `CMakeCache.txt` 但**内容不对**（缺 `CMAKE_HOME_DIRECTORY` /
+#      构型不是 Release / 产出者陈旧）⇒ **仍走 rev7 既有的 77 分支** ⇒ 两档不混；
+#    · 性能阈值（15% / 5% / 10% / 20%）、判定覆盖率下限、退出码表**一个字都没动**。
+#    ⇒ 契约出口码表：**0 通过 / 1 判红 / 2 用法错 / 77 判不了**（含零判定、
+#      覆盖率不足、**产出者不可核验**）。
+#    ⚠ **前置条件**：本条收紧**要求负例夹具先升级**（`tools/benchgate_neg.py`
+#      的自包含夹具必须带**真** `CMakeCache.txt`）⇒ 否则"自包含的负例套件"
+#      会被这条新规则打死（门禁自己的负例跑不了 ⇒ 更坏）⇒ **顺序不可颠倒**。
+#
 #  用法：
 #      python3 tools/benchgate.py --record        # 记录基线（多轮稳健聚合）
 #      python3 tools/benchgate.py --check         # 门禁比对（默认走 A/B 口径）
@@ -426,7 +448,9 @@ def bench_build_dir(binary: str) -> str:
 def read_cmake_cache(build_dir: str) -> dict[str, str]:
     """读 `<build_dir>/CMakeCache.txt` 的键值（格式 `KEY:TYPE=VALUE`）。
 
-    返回空字典 ⇒ **该构建目录没有 CMake 缓存** ⇒ 产出者的来源/构型**不可核验**。
+    返回空字典 ⇒ **要么**该构建目录**没有** CMake 缓存文件，**要么**文件存在但
+    里面**没有可解析的键值** ⇒ 两种情形的**归属**由调用方区分
+    （rev8：前者 ⇒ 判不了；后者 ⇒ 走"内容不对"的既有 77 分支）。
     """
     out: dict[str, str] = {}
     path = os.path.join(build_dir, "CMakeCache.txt")
@@ -486,24 +510,37 @@ def check_producer(binary: str) -> tuple[list[str], list[str]]:
     ⚠ **为什么必须核验**：rev7 之前 `find_binary()` **只按路径名找** ⇒ 主树那个
       **几百个提交前**的旧产物会被当成"当前侧"⇒ "当前侧"的判定其实是对
       **旧代码**作出的 ⇒ 假绿的真正来源。
-    ⚠ **不可核验 ≠ 阻断**：没有 `CMakeCache.txt` 的二进制（自包含/手工放置的
-      基准程序，例如 `tools/benchgate_neg.py` 的假基准）⇒ **无法**核验来源与
-      构型 ⇒ **不阻断**，但**必须打印**"未核验"（不许静默）。
+    ⚠ **rev8 收紧（负责人裁定，2026-10-25）**：「**没有** `CMakeCache.txt`」
+      这条留口**取消** ⇒ 归入「**判不了**」(77/SKIP) 这一档 ⇒ 理由与处置
+      **必须显式打印**（见下面那条 `problems`）。
+      ⚠ **只针对"文件确实不存在"**："文件存在但**内容不对**"（缺
+      `CMAKE_HOME_DIRECTORY` / 构型不是 Release / 产出者陈旧）⇒ **仍走下面
+      既有的 77 分支** ⇒ 两档**不混**。
     """
     problems: list[str] = []
     evidence: list[str] = []
     build_dir = bench_build_dir(binary)
-    cache = read_cmake_cache(build_dir)
-    if not cache:
-        # ⚠ **裁定（负责人，2026-10-25）**："不可核验 ⇒ 不阻断"**保留**（否则
-        #   `tools/benchgate_neg.py` 的自包含夹具会被打死 ⇒ 门禁自己的负例套件
-        #   就跑不了 ⇒ 更坏），但**必须显式可见** ⇒ 读者必须清楚"这次判定少了
-        #   这一项核验" ⇒ **不得**静默通过。
-        evidence.append("⚠ **新鲜度未核验（无 CMakeCache.txt）**：产出者 %s 所在目录"
-                        "（%s）没有 CMakeCache.txt ⇒ **同源 / 构型 / 新鲜度三项都"
-                        "没核验**（自包含或手工放置的基准程序）⇒ 本次判定**少了"
-                        "这一项核验**，读者须知" % (binary, build_dir))
+    cache_path = os.path.join(build_dir, "CMakeCache.txt")
+    if not os.path.exists(cache_path):
+        # ★ **rev8**：这条**留口**已取消 ⇒ "不可核验" ⇒ **77（判不了）**。
+        #   ⚠ **为什么**：留口 ⇒ 产出者核验整条判据**可被绕过** ⇒ rc 仍是 0 ⇒
+        #     ctest 记 "Passed" / 门禁编排记 GREEN ⇒ **"三项核验一项都没做"
+        #     被读成"性能达标"** ⇒ **假绿**（与 rev6/rev7 消掉的两族同源）。
+        #   ⚠ **本分支只覆盖"文件确实不存在"** ⇒ "文件存在但内容不对"在下面
+        #     走既有的 77 分支（缺 HOME_DIRECTORY / 构型不对 / 陈旧）。
+        problems.append(
+            "产出者所在目录**没有 CMakeCache.txt**（%s）⇒ **同源 / 构型 / 新鲜度"
+            "三项全部不可核验**（读不到 CMAKE_HOME_DIRECTORY / CMAKE_BUILD_TYPE）"
+            "⇒ **判不了**（不是通过，也不是产品缺陷）" % build_dir)
+        problems.append(
+            "处置：产出者必须是 **CMake 构建出的 Release** 产物（其构建目录会生成 "
+            "CMakeCache.txt）⇒ `bash tools/build_wsl.sh build release`；"
+            "自包含 / 手工放置的基准程序**无法被本门禁核验** ⇒ 不能用它判性能")
+        evidence.append("产出者构建目录：%s" % build_dir)
+        evidence.append("CMakeCache.txt：**不存在** ⇒ 同源 / 构型 / 新鲜度三项"
+                        "**都没核验**（产出者 %s）" % binary)
         return problems, evidence
+    cache = read_cmake_cache(build_dir)
 
     home = cache.get("CMAKE_HOME_DIRECTORY", "")
     build_type = cache.get("CMAKE_BUILD_TYPE", "")

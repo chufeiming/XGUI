@@ -23,6 +23,24 @@
 #        ⇒ 走既有"100% 回退 ⇒ 判红"路径（**rev3 不动它**：实测它工作正常）；
 #      · **缺席**：输出里**根本没有那一行** ⇒ rev2 静默丢弃 ⇒ rev3 显式判定。
 #
+#  ── rev8（夹具升级）：自包含夹具**带真 CMakeCache.txt** ⇒ 三道产出者核验真被走到 ──
+#
+#  【为什么必须先升级夹具、再收紧规则（顺序不可颠倒）】
+#    门禁的**产出者核验**（同源 / 构型 / 新鲜度）读的是 `<构建目录>/CMakeCache.txt`
+#    ⇒ 旧夹具**不带**它 ⇒ 那三项**不可核验** ⇒ 旧契约下门禁**不阻断** ⇒
+#    **"不同源 / 构型不对"这两条判据从未被测过**（判据的另一半是盲区）。
+#    ⇒ 而 rev8 把"无 CMakeCache.txt"收紧为 **77（判不了）** ⇒ 旧夹具会被
+#      **这条新规则打死** ⇒ **负例套件自己跑不了** ⇒ 门禁的自证能力归零。
+#    ⇒ 所以：**先**把夹具做成**带真缓存的真夹具**，**后**收紧规则。
+#
+#  【升级后的效果（可验证）】
+#    · 每个夹具的构建目录里都有 `CMakeCache.txt`（同源 + Release）⇒
+#      **同源 / 构型 / 新鲜度三道校验真被走到**（不再只在"不可核验"分支打转）；
+#    · "量具自证"那条负例**显式断言**输出里出现"产出者构建目录 /
+#      CMAKE_BUILD_TYPE=Release / 产出者新鲜度"三行 ⇒ 升级**不是静默的**；
+#    · 每个负例**独占**一个构建目录 ⇒ 夹具之间**互不串味**（一个场景写缓存、
+#      另一个场景删缓存 ⇒ 判定不可复现）。
+#
 #  用法：
 #      python3 tools/benchgate_neg.py          # 跑全部负例（含量具自证）
 #  退出码：0 = 全部通过；1 = 有负例失败；77 = 本机跑不了（需 POSIX 可执行脚本）
@@ -150,10 +168,45 @@ def fake_baseline_text(suites: list[tuple[str, int, float]],
     return "\n".join(lines) + "\n"
 
 
+def bench_build_dir(binary: str) -> str:
+    """假基准的 **CMake 构建目录**（与 `tools/benchgate.py` 的同名函数**同口径**）。
+
+    ⚠ 必须与门禁**完全同口径** ⇒ 否则夹具写的 `CMakeCache.txt` 落错目录 ⇒
+      门禁读不到 ⇒ 产出者核验**不可核验** ⇒ 夹具就白写了。
+    """
+    d = os.path.dirname(os.path.abspath(binary))
+    if os.path.basename(d) == "tools":
+        d = os.path.dirname(d)
+    return d
+
+
+def case_dir(tmp: str, name: str) -> str:
+    """每个负例**独占**一个构建目录 ⇒ 夹具之间**互不串味**。
+
+    ⚠ **为什么必须独占**：产出者核验读的是**构建目录里的** `CMakeCache.txt`
+      ⇒ 共用一个目录 ⇒ 一个场景写缓存、另一个场景删缓存 ⇒ 互相污染 ⇒
+      判定**不可复现**（负例失牙）。
+    """
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def write_fake_bench(path: str, suites: list[tuple[str, int, float]],
                      crash_after: int, void_suite: str | None,
                      ops_seq: list[float] | None = None,
-                     spread_seq: list[float] | None = None) -> str:
+                     spread_seq: list[float] | None = None,
+                     cmake_cache: bool = True,
+                     cmake_home: str | None = None,
+                     cmake_build_type: str = "Release") -> str:
+    """写一份**假基准程序**；默认**同时**在它的构建目录里放一份**真**缓存。
+
+    ⚠ **rev8 夹具升级**：默认 `cmake_cache=True` ⇒ 每个夹具都带
+      `CMakeCache.txt`（同源 + Release）⇒ **同源 / 构型 / 新鲜度三道校验
+      真被走到**（旧夹具不带 ⇒ 那三项**不可核验** ⇒ 判据的另一半是盲区）。
+    ⚠ `cmake_cache=False` ⇒ **故意不带**缓存 ⇒ 专门用来验
+      「无 `CMakeCache.txt` ⇒ 77（判不了）」这条新规则。
+    """
     state = path + ".state"
     if os.path.exists(state):
         os.remove(state)
@@ -161,6 +214,10 @@ def write_fake_bench(path: str, suites: list[tuple[str, int, float]],
         f.write(fake_bench_text(suites, crash_after, void_suite, state,
                                 ops_seq, spread_seq))
     os.chmod(path, 0o755)
+    if cmake_cache:
+        write_fake_cmake_cache(bench_build_dir(path),
+                               REPO if cmake_home is None else cmake_home,
+                               cmake_build_type)
     return path
 
 
@@ -177,8 +234,8 @@ def write_fake_cmake_cache(build_dir: str, home: str,
 
     ⚠ **为什么需要它**：门禁的**产出者核验**（同源 / 构型 / 新鲜度）读的就是
       `<build_dir>/CMakeCache.txt` ⇒ 夹具不带它 ⇒ 那三项**不可核验** ⇒
-      门禁按契约**不阻断**（"不可核验 ≠ 阻断"）⇒ **测不到**"不同源 / 构型不对"
-      这两条 ⇒ 这里**造**一份 ⇒ 让它们**真被走到**。
+      **测不到**"不同源 / 构型不对"这两条 ⇒ 这里**造**一份 ⇒ 让它们**真被走到**。
+      ⇒ rev8 起，这条**从"只有两个用例带"升级为"每个夹具都带"**。
     ⚠ 只写**门禁真的读**的两项（`CMAKE_HOME_DIRECTORY` / `CMAKE_BUILD_TYPE`）
       ⇒ 夹具不依赖 CMake 的完整缓存格式。
     """
@@ -273,8 +330,9 @@ def expect_not_in(needle: str, haystack: str, what: str) -> None:
 # ── 负例 ─────────────────────────────────────────────────────────────────────
 def case_crash_absent(tmp: str) -> str:
     """**坏输入**：基准进程崩溃 ⇒ 崩点之后的套件**完全缺席** ⇒ 必须判红。"""
-    bench = write_fake_bench(os.path.join(tmp, "bench_crash"), SUITES, 3, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_crash.txt"), SUITES)
+    d = case_dir(tmp, "crash")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 3, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 1, "崩溃 ⇒ 缺席 ⇒ 门禁必须判红（rc=1），实际 rc=%d\n%s" % (rc, out))
     expect_in("完全缺席", out, "崩溃缺席")
@@ -287,14 +345,22 @@ def case_crash_absent(tmp: str) -> str:
 
 def case_healthy_no_false_red(tmp: str) -> str:
     """**量具自证**：套件齐全（同一份脚本、不崩）⇒ **不得**复现该现象、不得误红。"""
-    bench = write_fake_bench(os.path.join(tmp, "bench_ok"), SUITES, 0, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_ok.txt"), SUITES)
+    d = case_dir(tmp, "healthy")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 0, "套件齐全 ⇒ 不得误红（rc=0），实际 rc=%d\n%s" % (rc, out))
     expect_not_in("REGRESSION", out, "套件齐全")
     expect_not_in("完全缺席", out, "套件齐全")
     expect_not_in("FAIL", out, "套件齐全")
-    return "套件齐全 ⇒ 不误红（rc=0，无 REGRESSION / 无缺席）"
+    # ★ **夹具升级的可验证性**：产出者核验必须**真被走到**（不是"不可核验"分支）。
+    #   ⚠ 没有这三条断言 ⇒ "夹具带了缓存"这件事就是**静默**的 ⇒ 哪天有人把
+    #     缓存写歪了目录，门禁照样"通过"（不可核验 ⇒ 旧契约不阻断）⇒ 负例失牙。
+    expect_in("产出者构建目录", out, "夹具升级：产出者核验必须真被走到")
+    expect_in("CMAKE_HOME_DIRECTORY=", out, "夹具升级：同源必须真被核验")
+    expect_in("CMAKE_BUILD_TYPE=Release", out, "夹具升级：构型必须真被核验")
+    expect_in("产出者新鲜度", out, "夹具升级：新鲜度必须真被核验")
+    return "套件齐全 ⇒ 不误红（rc=0，无 REGRESSION / 无缺席）＋ 产出者三道核验真被走到"
 
 
 def case_renamed_absent(tmp: str) -> str:
@@ -303,8 +369,9 @@ def case_renamed_absent(tmp: str) -> str:
     ⚠ 不得静默：输出里必须点名该套件，并给出"基线需重录"的处置提示。
     """
     fewer = [s for s in SUITES if s[0] != "g6_epsilon"]
-    bench = write_fake_bench(os.path.join(tmp, "bench_renamed"), fewer, 0, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_renamed.txt"), SUITES)
+    d = case_dir(tmp, "renamed")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), fewer, 0, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 0, "改名 ⇒ 显式 skip（不是回退）⇒ rc=0，实际 rc=%d\n%s" % (rc, out))
     expect_in("g6_epsilon", out, "改名缺席")
@@ -315,8 +382,9 @@ def case_renamed_absent(tmp: str) -> str:
 
 def case_new_suite(tmp: str) -> str:
     """**既有行为不回归**：当前有、基线没有 ⇒ 仍是"skip 并说明"。"""
-    bench = write_fake_bench(os.path.join(tmp, "bench_new"), SUITES, 0, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_new.txt"), SUITES[:3])
+    d = case_dir(tmp, "new_suite")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES[:3])
     rc, out = run_gate(bench, baseline)
     expect(rc == 0, "新增套件 ⇒ skip ⇒ rc=0，实际 rc=%d\n%s" % (rc, out))
     for name in ("g6_delta", "g6_epsilon"):
@@ -332,8 +400,9 @@ def case_void_still_regression(tmp: str) -> str:
     ⚠ 这一条证明 rev3 **没有**动"作废"路径：作废的套件**仍在输出里** ⇒
     不算"缺席" ⇒ 不重复报，仍按 100% 回退判红。
     """
-    bench = write_fake_bench(os.path.join(tmp, "bench_void"), SUITES, 0, "g6_gamma")
-    baseline = write_fake_baseline(os.path.join(tmp, "base_void.txt"), SUITES)
+    d = case_dir(tmp, "void")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, "g6_gamma")
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 1, "作废 ⇒ 判红（rc=1），实际 rc=%d\n%s" % (rc, out))
     expect_in("g6_gamma", out, "作废")
@@ -345,9 +414,10 @@ def case_void_still_regression(tmp: str) -> str:
 
 def case_ab_absent(tmp: str) -> str:
     """**A/B 口径**：基线版本有、当前版本完全缺席 ⇒ 同样必须显式判红。"""
-    base_bin = write_fake_bench(os.path.join(tmp, "bench_ab_base"), SUITES, 0, None)
-    cur_bin = write_fake_bench(os.path.join(tmp, "bench_ab_cur"), SUITES, 3, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_ab.txt"), SUITES)
+    d = case_dir(tmp, "ab_absent")
+    base_bin = write_fake_bench(os.path.join(d, "bench_ab_base"), SUITES, 0, None)
+    cur_bin = write_fake_bench(os.path.join(d, "bench_ab_cur"), SUITES, 3, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate_ab(base_bin, cur_bin, baseline)
     expect(rc == 1, "A/B 口径 ⇒ 缺席必须判红（rc=1），实际 rc=%d\n%s" % (rc, out))
     expect_in("完全缺席", out, "A/B 缺席")
@@ -365,9 +435,10 @@ def case_ab_incomparable_diagnosed(tmp: str) -> str:
     对照点不可比时只报"一轮都没跑成"，**不打印任何一条原因** ⇒
     现场无从分辨是"跑不动"还是"测的不是同一件事"。
     """
-    base_bin = write_fake_bench(os.path.join(tmp, "bench_incmp_base"), SUITES, 0, None)
-    cur_bin = write_fake_bench(os.path.join(tmp, "bench_incmp_cur"), SUITES, 0, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_incmp.txt"), SUITES)
+    d = case_dir(tmp, "ab_incomparable")
+    base_bin = write_fake_bench(os.path.join(d, "bench_incmp_base"), SUITES, 0, None)
+    cur_bin = write_fake_bench(os.path.join(d, "bench_incmp_cur"), SUITES, 0, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate_ab(base_bin, cur_bin, baseline, guard_reject=True)
     expect(rc == 77,
            "对照点不可比 ⇒ 不可判定 ⇒ 必须报 77（不是 0 假绿），实际 rc=%d\n%s" % (rc, out))
@@ -387,9 +458,10 @@ def case_record_uses_criterion_statistic(tmp: str) -> str:
     """
     # 三轮：min_ns = 100 / 200 / 300（ops/s 随之不同），离散度 = 4% / 30% / 4%
     ops_seq = [200000.0 * 1e9 / 100.0, 200000.0 * 1e9 / 200.0, 200000.0 * 1e9 / 300.0]
-    bench = write_fake_bench(os.path.join(tmp, "bench_rec"), SUITES, 0, None,
+    d = case_dir(tmp, "record")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None,
                               ops_seq=ops_seq, spread_seq=[4.0, 30.0, 4.0])
-    out_path = os.path.join(tmp, "recorded_base.txt")
+    out_path = os.path.join(d, "recorded_base.txt")
     proc = subprocess.run(
         [sys.executable, BENCHGATE, "--record", "--rounds", "3",
          "--bench-binary", bench, "--baseline", out_path],
@@ -422,9 +494,10 @@ def case_zero_judgment_is_loud(tmp: str) -> str:
     ⚠ 退出码按**现行契约**为 **77**（"零判定"＝**判不了**，不是"通过"；
       改成 0 ⇒ ctest 记 Passed ⇒ 假绿）。
     """
-    bench = write_fake_bench(os.path.join(tmp, "bench_noisy"), SUITES, 0, None,
+    d = case_dir(tmp, "zero_judgment")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None,
                               spread_seq=[30.0])
-    baseline = write_fake_baseline(os.path.join(tmp, "base_noisy.txt"), SUITES)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 77, "零判定 ⇒ 退出码必须是 77（判不了，不是通过），实际 rc=%d\n%s" % (rc, out))
     expect_in("零判定", out, "零判定（必须醒目）")
@@ -443,9 +516,10 @@ def case_coverage_floor_is_77(tmp: str) -> str:
     ⚠ **双向对照**：同一份夹具、基线**全干净** ⇒ 覆盖率 100% ⇒ 必须 rc=0
       ⇒ 证明这条判据**有判别力**（不是恒红）。
     """
-    bench = write_fake_bench(os.path.join(tmp, "bench_cov"), SUITES, 0, None)
+    d = case_dir(tmp, "coverage_floor")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None)
     spreads = [1.00] + [30.00] * (len(SUITES) - 1)
-    base_part = write_fake_baseline(os.path.join(tmp, "base_cov_part.txt"),
+    base_part = write_fake_baseline(os.path.join(d, "base_part.txt"),
                                      SUITES, spreads)
     rc, out = run_gate(bench, base_part)
     expect(rc == 77,
@@ -454,7 +528,7 @@ def case_coverage_floor_is_77(tmp: str) -> str:
     expect_in("判定覆盖率不足", out, "覆盖率不足（必须点名这条判据）")
     expect_not_in("REGRESSION", out, "覆盖率不足（不可信不是回退 ⇒ 不假红）")
     # 双向对照：全干净的基线 ⇒ 覆盖率 100% ⇒ 必须 rc=0（否则这条判据恒红）
-    base_clean = write_fake_baseline(os.path.join(tmp, "base_cov_clean.txt"), SUITES)
+    base_clean = write_fake_baseline(os.path.join(d, "base_clean.txt"), SUITES)
     rc2, out2 = run_gate(bench, base_clean)
     expect(rc2 == 0,
            "基线全干净 ⇒ 覆盖率 100%% ⇒ 必须 rc=0，实际 rc=%d\n%s" % (rc2, out2))
@@ -471,11 +545,11 @@ def case_producer_stale_is_77(tmp: str) -> str:
     ⚠ **双向对照**：mtime 拨回"现在" ⇒ 不陈旧 ⇒ 门禁照常判定 ⇒ rc=0
       ⇒ 证明这条判据**有判别力**（不是恒红）。
     """
-    d = os.path.join(tmp, "prod_stale")
-    os.makedirs(d, exist_ok=True)
+    d = case_dir(tmp, "producer_stale")
     bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None)
-    write_fake_cmake_cache(d, REPO, "Release")
-    baseline = write_fake_baseline(os.path.join(tmp, "base_stale.txt"), SUITES)
+    # ⚠ 缓存由 `write_fake_bench` **自动**写入（同源 + Release）⇒ 夹具升级后
+    #   "同源 / 构型"两项**可核验** ⇒ 只剩"新鲜度"这一道要拨 mtime 去触发。
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     os.utime(bench, (1.0, 1.0))               # 远古 ⇒ 必然比源码旧
     rc, out = run_gate(bench, baseline)
     expect(rc == 77,
@@ -498,11 +572,12 @@ def case_producer_foreign_origin_is_77(tmp: str) -> str:
       报 **77**（不是 0、不是 1）且**点名**「不同源」。
     ⚠ **双向对照**：指回本仓 ⇒ 不算不同源 ⇒ 必须 rc=0 ⇒ 有判别力。
     """
-    d = os.path.join(tmp, "prod_foreign")
-    os.makedirs(d, exist_ok=True)
+    d = case_dir(tmp, "producer_foreign")
     bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None)
+    # ⚠ 缓存由 `write_fake_bench` 自动写入（同源）⇒ 这里**覆盖**成"别人家的仓"
+    #   ⇒ 让"不同源"这一条**真被走到**。
     write_fake_cmake_cache(d, os.path.join(tmp, "someone-elses-repo"), "Release")
-    baseline = write_fake_baseline(os.path.join(tmp, "base_foreign.txt"), SUITES)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     rc, out = run_gate(bench, baseline)
     expect(rc == 77,
            "产出者不同源 ⇒ 退出码必须是 77，实际 rc=%d\n%s" % (rc, out))
@@ -516,6 +591,44 @@ def case_producer_foreign_origin_is_77(tmp: str) -> str:
     return "产出者不同源 ⇒ 77；同源 ⇒ 仍 rc=0（有判别力）"
 
 
+def case_no_cmake_cache_is_77(tmp: str) -> str:
+    """**产出者无 `CMakeCache.txt` ⇒ 77**（判不了），**不得**报 0（假绿）。
+
+    ⚠ **这是本轮收紧的那一条**：旧规则对"没有 `CMakeCache.txt`"**不阻断**
+      （只打一行告警）⇒ 退出码仍是 **0** ⇒ ctest 记 "Passed" ⇒ 门禁编排记
+      GREEN ⇒ **"同源 / 构型 / 新鲜度三项一项都没核验"被读成"性能达标"** ⇒
+      **假绿**（与 rev6 消掉的「零判定 ⇒ 0」、rev7 消掉的「覆盖率不足 ⇒ 0」同族）。
+    ⇒ 夹具**故意不带** `CMakeCache.txt` ⇒ 门禁必须报 **77** 且**点名**成因
+      （"没有 CMakeCache.txt ⇒ 三项不可核验 ⇒ 判不了"）＋ 给出**可执行处置**。
+    ⚠ **双向对照**：同一份夹具、**补上** `CMakeCache.txt`（同源 + Release）
+      ⇒ 必须 rc=0 且**真正作出判定**（输出里有判定覆盖率行）⇒ 证明这条判据
+      **有判别力**（不是恒 77）。
+    ⚠ **不与"内容不对"混**：本用例只管"**文件确实不存在**"；"文件存在但
+      缺 `CMAKE_HOME_DIRECTORY` / 构型不是 Release"⇒ 走既有的 77 分支。
+    """
+    d = case_dir(tmp, "no_cmake_cache")
+    bench = write_fake_bench(os.path.join(d, "xgui_bench"), SUITES, 0, None,
+                              cmake_cache=False)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
+    rc, out = run_gate(bench, baseline)
+    expect(rc == 77,
+           "无 CMakeCache.txt ⇒ 退出码必须是 77（判不了，不是通过），实际 rc=%d\n%s"
+           % (rc, out))
+    expect_in("CMakeCache.txt", out, "无 CMakeCache（必须点名成因）")
+    expect_in("判不了", out, "无 CMakeCache（必须说清是「判不了」）")
+    expect_in("build release", out, "无 CMakeCache（必须给出可执行处置）")
+    expect_not_in("REGRESSION", out, "无 CMakeCache（不可核验不是回退 ⇒ 不假红）")
+    # 双向对照：补上缓存（同源 + Release + 新鲜）⇒ 必须照常判定 ⇒ rc=0
+    write_fake_cmake_cache(d, REPO, "Release")
+    rc2, out2 = run_gate(bench, baseline)
+    expect(rc2 == 0,
+           "有 CMakeCache（同源/Release/新鲜）⇒ 必须 rc=0，实际 rc=%d\n%s" % (rc2, out2))
+    expect_in("判定覆盖率", out2, "有 CMakeCache（必须真正作出判定）")
+    expect_not_in("没有 CMakeCache.txt", out2, "有 CMakeCache（不得误报无缓存）")
+    return ("无 CMakeCache ⇒ 报 77（判不了，点名成因）；补上缓存 ⇒ 仍 rc=0 "
+            "并真正作出判定（有判别力）")
+
+
 def case_fingerprint_bidirectional(tmp: str) -> str:
     """**D1 双向**：两侧指纹**相同** ⇒ 输出**不得**说"不同"；**不同** ⇒ 必须说"不同"。
 
@@ -523,9 +636,10 @@ def case_fingerprint_bidirectional(tmp: str) -> str:
       （自相矛盾）⇒ **恒真断言** ⇒ 静默缺口。
     ⇒ 这里**注入**两侧的指纹值 ⇒ 两个方向都**真被走到**。
     """
-    base_bin = write_fake_bench(os.path.join(tmp, "bench_fp_base"), SUITES, 0, None)
-    cur_bin = write_fake_bench(os.path.join(tmp, "bench_fp_cur"), SUITES, 0, None)
-    baseline = write_fake_baseline(os.path.join(tmp, "base_fp.txt"), SUITES)
+    d = case_dir(tmp, "fingerprint")
+    base_bin = write_fake_bench(os.path.join(d, "bench_fp_base"), SUITES, 0, None)
+    cur_bin = write_fake_bench(os.path.join(d, "bench_fp_cur"), SUITES, 0, None)
+    baseline = write_fake_baseline(os.path.join(d, "base.txt"), SUITES)
     # 方向 1：两侧**相同** ⇒ 输出**不得**出现「不同」
     _rc1, out1 = run_gate_ab(base_bin, cur_bin, baseline, guard_reject=True,
                               fp_base="FP_SAME", fp_cur="FP_SAME")
@@ -551,6 +665,7 @@ CASES = [
     ("新/判定覆盖率不足⇒报77（部分判定≠通过）", case_coverage_floor_is_77),
     ("新/产出者陈旧⇒报77（不是旧代码的比值）", case_producer_stale_is_77),
     ("新/产出者不同源⇒报77（不是本仓的代码）", case_producer_foreign_origin_is_77),
+    ("新/产出者无CMakeCache⇒报77（三项不可核验⇒判不了）", case_no_cmake_cache_is_77),
     ("新/测量方法指纹双向可判（相同不得说不同）", case_fingerprint_bidirectional),
 ]
 
