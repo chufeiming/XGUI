@@ -30,7 +30,8 @@
  *        （同名重复注册 ⇒ 判红并点名），否则清单里会出现两条同名项、无法逐条对账。
  *------------------------------------------------------------------------------
  *  依赖:   无（测试框架自包含）
- *  导出:   namespace xgtest { Register, RunAll, RunManifest, ListRegistered, TestCase }
+ *  导出:   namespace xgtest { Register, RunAll, RunManifest, ListRegistered,
+ *                        DuplicateCount, TestCase }
  *  不变量: 每个用例至少执行一条断言（由 lint L008 辅助保证）
  *  线程:   单线程
  *------------------------------------------------------------------------------
@@ -44,6 +45,8 @@
  *                       出的符号是 static ⇒ 跨 TU 重名**链接期不报**；唯一兜底是
  *                       **注册期唯一性校验**）＋ Register() 加注册位置（file/line）
  *                       参数、TestCase 增列注册现场
+ *      2026-10-24  rev5  加 **DuplicateCount()**（只读暴露注册期那份重名计数 ⇒
+ *                       `--list` 能对"用例重名"判红，且与执行路径**同源同口径**）
  *============================================================================*/
 #ifndef XGUI_TESTS_FRAMEWORK_RUNNER_H
 #define XGUI_TESTS_FRAMEWORK_RUNNER_H
@@ -107,6 +110,15 @@ int RunManifest(TestGroup group);
 /// **只读**枚举注册表：打印 `CASE <分组> <套件>.<用例>`，**不执行任何用例**。
 /// 返回枚举到的用例数。groupName 为 nullptr 或 "all" 时枚举全部。
 int ListRegistered(const char* groupName);
+
+/// 注册表里的**重名条数**（"套件.用例名"重复注册的次数；0 = 无重名）。
+///
+/// ⚠ **与注册期校验同源同口径**：读的就是 `Register()` 记下的那一份 ⇒ 只读路径
+///   （`--list`）与执行路径（`RunAll`）对"重名"的结论**必然一致**（不会出现
+///   "一个模式报红、另一个模式不报"）。
+/// ⚠ **全局口径**（不随分组过滤）：注册表本身就是坏的 ⇒ 无论枚举哪个分组都
+///   必须判红（与 RunAll 的 "duplicated" 计数同口径，见 Runner.cpp）。
+int DuplicateCount();
 
 /// 分组名 → 枚举；未知名返回 false（out 不被改写）。
 bool ParseGroup(const char* name, TestGroup& out);

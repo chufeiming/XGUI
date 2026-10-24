@@ -20,6 +20,8 @@
  *      ⇒ 在 Register()（唯一入口）里做唯一性校验：同名重复注册 ⇒ 点名（用例名 ＋
  *      两次注册的 file:line）并计入失败。⚠ 失败走**既有通道**（打印 ＋ 计入失败数
  *      ⇒ 退出码非 0），**不抛异常、不 abort**——框架自身失败不得让整轮测试崩掉。
+ *      ⇒ 同一份计数经 **DuplicateCount()** 只读暴露 ⇒ 只读路径（`--list`）与
+ *      执行路径对"重名"的结论**同源同口径**（不会"一个模式报红、另一个不报"）。
  *------------------------------------------------------------------------------
  *  依赖:   tests/framework/assert、tests/framework/runner
  *  导出:   namespace xgtest 的实现
@@ -31,6 +33,8 @@
  *      2026-10-22  rev2  加分组执行/只读枚举/逐用例断言数清单（拆分对账用）
  *      2026-10-24  rev3  **注册期用例名唯一性校验**（唯一入口 Register）：同名重复
  *                       注册 ⇒ 打印「用例重名」并计入失败数 ⇒ 退出码非 0（判红）
+ *      2026-10-24  rev4  加 **DuplicateCount()**（只读暴露同一份重名计数 ⇒ 只读
+ *                       枚举路径 `--list` 能对"用例重名"判红，结论与执行路径一致）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -259,6 +263,10 @@ int ListRegistered(const char* groupName) {
         ++count;
     }
     return count;
+}
+
+int DuplicateCount() {
+    return static_cast<int>(duplicates().size());
 }
 
 bool ParseGroup(const char* name, TestGroup& out) {
