@@ -28,15 +28,25 @@
  *      **后端指针是 borrowed**：注册方须保证结构体与 user 上下文在注销前有效。
  *      **注册表受 `XgI_Shell_ResetAll()` 复位**：复位后所有后端与嵌套循环
  *      驱动者注册均为空（测试复位不留残根 ⇒ 用例之间不串味）。
+ *      **公共注入面转调本注册表**（`XgMenu_SetPresenter` /
+ *      `XgMenu_SetNestedLoopProvider`，公共头 `XGUI/Shell/Backend.h`）：层内类型
+ *      **别名**到公共面的同型定义 ⇒ 注册项转调即可 ⇒ **不并存两套状态**
+ *      （复制状态 = 多一份生命周期与失效风险）。
+ *      **作用域引擎接线位**（`XgI_ShellScope_SetFns`）：未绑定 ⇒ 走**公共面**
+ *      `XgScope_Push/Pop`（L0 的作用域引擎只有那一个 ⇒ 唯一事实源）。
  *------------------------------------------------------------------------------
- *  依赖:   shell/menu、shell/notify（仅本层可见）
+ *  依赖:   shell/menu、shell/notify、shell/backend（公共面）、core/scope
+ *          （公共面）（仅本层可见）
  *  导出:   XgShellTrayBackend、XgShellNotifyBackend、XgShellMenuPresenterFn、
  *          XgShellDecorProviderFn、XgShellPopupRequest、XgShellNestedLoopFn、
  *          XgI_Shell_Set*、XgI_Shell_ResetBackends、XgI_Shell_Ask*Backend、
- *          XgI_Shell_AskNestedLoopProvider
+ *          XgI_Shell_AskNestedLoopProvider、XgI_ShellScope_SetFns、
+ *          XgI_ShellScope_Push、XgI_ShellScope_Pop、
+ *          XgMenu_SetPresenter、XgMenu_SetNestedLoopProvider
  *  不变量: 同一时刻每类后端至多注册一个；注销后相关能力查询立即变为 false；
- *          `XgI_Shell_ResetAll()` 之后嵌套循环驱动者注册表为空
- *  线程:   注册表加锁（进程级共享）
+ *          `XgI_Shell_ResetAll()` 之后嵌套循环驱动者注册表为空；
+ *          作用域接线位复位后回到**公共面**默认接线
+ *  线程:   注册表加锁（进程级共享）；作用域接线位为原子读写（写一次后只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L8 窗口外壳真实实现：可选服务后端注册）
@@ -44,6 +54,11 @@
  *      2026-10-24  rev3  **嵌套循环驱动者注册表迁入本注册表**（由
  *                      ShellMenuModel.h 迁来 ⇒ 纳入 `XgI_Shell_ResetAll()`
  *                      复位范围，闭掉"复位后注册表仍残留"的遗留缺口）
+ *      2026-10-24  rev4  **公共注入面接线**（批次 7）：① 层内呈现者/嵌套循环
+ *                      类型**别名**到公共面（不并存两套状态）；② 实现公共导出
+ *                      `XgMenu_SetPresenter` / `XgMenu_SetNestedLoopProvider`
+ *                      （转调本注册表）；③ 新增**作用域引擎接线位**（未绑定 ⇒
+ *                      走公共面 `XgScope_Push/Pop`）
  *============================================================================*/
 #ifndef XGUI_SHELL_INTERNAL_SHELLBACKEND_H
 #define XGUI_SHELL_INTERNAL_SHELLBACKEND_H
@@ -52,7 +67,9 @@
 #include <stdint.h>
 
 #include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Scope.h"
 #include "XGUI/Core/Status.h"
+#include "XGUI/Shell/Backend.h"
 #include "XGUI/Shell/Menu.h"
 #include "XGUI/Shell/Notify.h"
 
@@ -85,8 +102,11 @@ typedef struct XgShellNotifyBackend {
 } XgShellNotifyBackend;
 
 /// 菜单呈现者（把菜单模型交给宿主呈现：内核弹出窗口或平台原生菜单）。[INTERNAL]
-typedef XgStatus (*XgShellMenuPresenterFn)(void* user, XgMenu menu, XgWindow parent,
-                                           int32_t x, int32_t y);
+///
+/// @note **别名到公共面的类型**（`XGUI/Shell/Backend.h` 的 `XgMenuPresenterFn`）
+///       ⇒ 公共注册面与层内注册表共用**同一**类型 ⇒ 公共实现**转调**层内注册表
+///       即可（无类型适配器 ⇒ 也就没有"两套状态"）。
+typedef XgMenuPresenterFn XgShellMenuPresenterFn;
 
 /// 装饰能力提供者：返回 true 表示平台允许客户端自绘标题栏。[INTERNAL]
 typedef bool (*XgShellDecorProviderFn)(void* user);
@@ -94,13 +114,12 @@ typedef bool (*XgShellDecorProviderFn)(void* user);
 /* ── 弹出与嵌套事件循环（25 篇 §4.4 / 10 篇 §4.2） ───────────────────────── */
 
 /// 弹出请求（呈现 + 嵌套循环的输入）。[INTERNAL]
-typedef struct XgShellPopupRequest {
-    XgMenu   menu;    ///< 待弹出的菜单模型
-    XgWindow parent;  ///< 父窗口
-    int32_t  x;       ///< 弹出位置 x（父窗口逻辑坐标）
-    int32_t  y;       ///< 弹出位置 y（父窗口逻辑坐标）
-    uint32_t depth;   ///< 弹出嵌套深度（1 = 最外层弹出）
-} XgShellPopupRequest;
+///
+/// @note **别名到公共面的类型**（`XGUI/Shell/Backend.h` 的 `XgMenuPopupRequest`）
+///       ⇒ 公共驱动者与层内驱动者共用**同一结构** ⇒ 调用点无需布局转换。
+/// @note 公共结构以 `structSize` **打头**且按**范围**判定 ⇒ 由**内核**填
+///       `structSize`（宿主只读 `[0, structSize)`）。
+typedef XgMenuPopupRequest XgShellPopupRequest;
 
 /// 嵌套事件循环驱动者：进入**一层**嵌套事件循环，直到弹出被关闭。[INTERNAL]
 ///
@@ -111,7 +130,9 @@ typedef struct XgShellPopupRequest {
 ///       **依赖只允许向下**（L8 不能向上依赖 L9）⇒ 只能注入，不能直连。
 /// @note 驱动者**不负责呈现**：呈现由呈现者（`XgI_Shell_SetMenuPresenter`）
 ///       负责；未注册驱动者时由呈现者自带嵌套循环（原生菜单的平台消息循环）。
-typedef XgStatus (*XgShellNestedLoopFn)(void* user, XgShellPopupRequest* request);
+/// @note **别名到公共面的类型**（`XgMenuNestedLoopFn`）⇒ 公共注册项可直接转调
+///       层内注册表（无适配器 ⇒ 无两套状态）。
+typedef XgMenuNestedLoopFn XgShellNestedLoopFn;
 
 /**
  * @brief 注册托盘后端（**borrowed**：结构体与 user 须在注销前有效）。[INTERNAL]
@@ -188,8 +209,44 @@ void XgI_Shell_AskNestedLoopProvider(XgShellNestedLoopFn* provider, void** user)
 /**
  * @brief 注销全部后端与嵌套循环驱动者（测试复位用）。[INTERNAL]
  * @note `XgI_Shell_ResetAll()` 会调用本函数 ⇒ 复位后注册表**全空**。
+ * @note 复位同时把**作用域接线位**恢复到**公共面**默认接线（未绑定）。
  */
 void XgI_Shell_ResetBackends(void);
+
+/* ── 作用域引擎接线位（跨层失效凭据；10 篇 §4.2） ────────────────────────── */
+
+/// 作用域压入回调（与公共面 `XgScope_Push` 同签名）。[INTERNAL]
+typedef XgStatus (*XgShellScopePushFn)(XgScopeEpoch* out);
+
+/// 作用域弹出回调（与公共面 `XgScope_Pop` 同签名）。[INTERNAL]
+typedef XgStatus (*XgShellScopePopFn)(void);
+
+/**
+ * @brief 绑定作用域引擎（**接线位**：进程级；写一次后只读）。[INTERNAL]
+ * @param[in] push 压入回调（可空；NULL ⇒ 回到**公共面** `XgScope_Push`）。
+ * @param[in] pop  弹出回调（可空；NULL ⇒ 回到**公共面** `XgScope_Pop`）。
+ * @note **未绑定 ⇒ 走公共面**：公共面（`XGUI/Core/Scope.h`）是 L8 唯一合法的
+ *       跨层接缝（Core 私有头只在本层可见）⇒ Core 侧公共面落地后**自动生效**，
+ *       本层不需要再改一行。
+ * @note 绑定用于**白盒验收**（把层内接线接到真实的 L0 引擎上验证 epoch 语义）。
+ */
+void XgI_ShellScope_SetFns(XgShellScopePushFn push, XgShellScopePopFn pop);
+
+/**
+ * @brief 压入一层作用域（未绑定 ⇒ 走公共面 `XgScope_Push`）。[INTERNAL]
+ * @param[out] out 新作用域的代号（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK；失败码**原样上抛**（不吞、不改写）。
+ * @note **失败不写出参**（AGENTS §3.2）：失败时 `out` 保持调用方原样。
+ */
+XgStatus XgI_ShellScope_Push(XgScopeEpoch* out);
+
+/**
+ * @brief 弹出一层作用域（未绑定 ⇒ 走公共面 `XgScope_Pop`）。[INTERNAL]
+ * @return XgStatus 成功返回 XG_OK；失败码**原样上抛**。
+ * @note ⚠ **必须在 L8 互斥量之外调用**：弹出作用域会回调各层的销毁函数 ⇒
+ *       回调里若再取 L8 锁 ⇒ 自死锁。
+ */
+XgStatus XgI_ShellScope_Pop(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

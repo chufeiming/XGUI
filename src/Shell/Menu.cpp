@@ -23,6 +23,11 @@
  *      ShellBackend.h 一族）进入嵌套循环——**L8 不能向上依赖 L9**（依赖只允许
  *      向下）⇒ 只能注入；作用域退出时**弹出期间创建的临时对象全部失效**
  *      （菜单 / 菜单项 / **托盘图标**；世代号推进 ⇒ 句柄悬空）。
+ *      **弹出另接一层跨层作用域代号**（`XgScope_Push`/`XgScope_Pop`；公共面
+ *      `XGUI/Core/Scope.h`，接线位在 ShellBackend.h 一族）：弹出期间在**别的层**
+ *      创建并登记进作用域的对象，也在弹出结束时失效 ⇒ 跨层失效与层内失效走同一条
+ *      通道。**压入失败 ⇒ 弹出不开始**（如实上抛）；**弹出必须在 L8 互斥量之外**
+ *      （销毁回调会取层内锁 ⇒ 持锁即自死锁）。
  *
  *      **状态用回调而不是字段**：原生菜单由平台在**显示时**实时拉取状态，
  *      内核无法推送 ⇒ 菜单项存 `XgMenuStateFn` 回调。
@@ -35,7 +40,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   shell/menu、shell/internal/shellstore、shell/internal/shellpolicy、
  *          shell/internal/shellbackend、shell/internal/shellmenumodel、
- *          core/mem、core/thread
+ *          core/mem、core/scope、core/thread
  *  导出:   XgMenu_Create/Destroy/AddItem/SetLabel/SetShortcut/
  *          SetStateCallback/ShowContext/FindById、
  *          XgI_ShellMenu_CheckPopupRoom/RegisterPopupCreated/AskHandleValid
@@ -54,6 +59,9 @@
  *      2026-10-24  rev4  **驱动者注册表迁往 ShellBackend.h**（后端注册表一族 ⇒
  *                      纳入 `XgI_Shell_ResetAll()` 复位范围）；**托盘图标纳入
  *                      弹出作用域的失效登记**（后端图标在**锁外**销毁）
+ *      2026-10-24  rev5  **弹出接跨层作用域代号**（`XgScope_Push`/`XgScope_Pop`）：
+ *                      弹出前压入、返回期弹出（RAII ⇒ 任何返回路径都配平）、
+ *                      **弹出在 L8 互斥量之外**（销毁回调会取层内锁）
  *============================================================================*/
 #include <string.h>
 
@@ -63,6 +71,7 @@
 #include "Shell/Internal/ShellStore.h"
 
 #include "XGUI/Core/Mem.h"
+#include "XGUI/Core/Scope.h"
 #include "XGUI/Core/Thread.h"
 #include "XGUI/Shell/Menu.h"
 
@@ -463,6 +472,35 @@ void popPopupScopeLocked(void* trayIcons[], uint32_t* trayCount) {
     state.createdCount = keep;
 }
 
+/* ── 跨层作用域代号（epoch）的配平守卫 ───────────────────────────────────── */
+
+/**
+ * 弹出作用域（**跨层** epoch）的配平守卫：压入了就**必定**弹出。
+ *
+ *  @note **为什么用 RAII 而不是"单出口"**：压入之后还有一条失败路径（层内弹出
+ *        作用域超限 ⇒ 响亮失败）⇒ 单出口会漏掉那条路径的配平 ⇒ 作用域栈泄漏。
+ *        RAII ⇒ **任何返回路径都配平**。
+ *
+ *  @note ⚠ **弹出必须在 L8 互斥量之外**：`XgScope_Pop` 会回调各层的作用域销毁
+ *        函数 ⇒ 回调里若再取 L8 锁 ⇒ **自死锁**（层内销毁路径会取本层锁）。
+ *        ⇒ 本守卫在 `XgMenu_ShowContext` 的**返回期**析构，而该函数的所有加锁
+ *        区段都在返回前释放 ⇒ 析构时**不持 L8 锁**。
+ */
+struct PopupEpochGuard {
+    XgScopeEpoch epoch;  ///< 已压入的作用域代号（XG_SCOPE_NO_EPOCH = 未压入）
+
+    explicit PopupEpochGuard(XgScopeEpoch value) : epoch(value) {}
+
+    ~PopupEpochGuard() {
+        if (epoch != XG_SCOPE_NO_EPOCH) {
+            (void)XgI_ShellScope_Pop();
+        }
+    }
+
+    PopupEpochGuard(const PopupEpochGuard&) = delete;
+    PopupEpochGuard& operator=(const PopupEpochGuard&) = delete;
+};
+
 } // namespace
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -726,16 +764,35 @@ XgStatus XgMenu_ShowContext(XgMenu menu, XgWindow parent, int32_t x, int32_t y) 
     void* driverUser = nullptr;
     XgI_Shell_AskNestedLoopProvider(&driver, &driverUser);
 
+    /* 弹出**前**压入一层作用域（跨层失效凭据）：作用域代号由 L0 发放 ⇒ 弹出
+       期间在**别的层**创建并登记进作用域的对象，也在弹出结束时失效（10 篇 §4.2 /
+       F-17）⇒ 宿主"嵌套结束后重新校验"自然失败（句柄解析返回 XG_STALE_HANDLE）。
+       ⚠ **失败 ⇒ 弹出不开始**（如实上抛错误码，不假装弹出）：此刻还没压入任何
+         作用域 ⇒ 无需回滚。 */
+    XgScopeEpoch epoch = XG_SCOPE_NO_EPOCH;
+    const XgStatus scopeSt = XgI_ShellScope_Push(&epoch);
+    if (scopeSt != XG_OK && scopeSt != XG_NOT_IMPLEMENTED) {
+        return scopeSt;
+    }
+    /* XG_NOT_IMPLEMENTED 是 **MILD 级 = "能力缺失"**（公共头 Status.h：调用方
+       的正确反应是**跳过该路径**）⇒ 跳过"压入作用域"这一步，弹出照常（弹出期
+       对象的失效仍由 L8 自有的弹出作用域保证，见 popPopupScopeLocked）。
+       ⚠ **本分支是防御性路径**：真实引擎已实现（`XgScope_Push` 只返回
+         `XG_OK`/`XG_BAD_PARAM`/`XG_BUSY`/`XG_OVERFLOW`，**从不**返回
+         `XG_NOT_IMPLEMENTED`）⇒ 该分支覆盖的是『作用域引擎缺失/被摘桩』的构建。 */
+    const PopupEpochGuard scopeGuard(epoch);
+
     /* 压入弹出作用域：嵌套深度上限 8 ⇒ 超限**响亮失败**（不静默降级） */
     XgI_Shell_Lock();
     uint32_t depth = 0u;
     const XgStatus pushSt = pushPopupScopeLocked(&depth);
     XgI_Shell_Unlock();
     if (pushSt != XG_OK) {
-        return pushSt;
+        return pushSt;  /* 守卫析构 ⇒ 跨层作用域配平（且在 L8 锁外） */
     }
 
     XgShellPopupRequest request;
+    request.structSize = static_cast<uint32_t>(sizeof(XgMenuPopupRequest));
     request.menu = menu;
     request.parent = parent;
     request.x = x;
