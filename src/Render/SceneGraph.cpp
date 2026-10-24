@@ -97,7 +97,6 @@ struct SceneRegistry {
 };
 
 SceneRegistry gRegistry;
-std::mutex    gRegistryMutex;
 
 /// 进程退出时释放注册表内存（避免把泄漏引入宿主的内存看板）。
 struct SceneRegistryCleanup {

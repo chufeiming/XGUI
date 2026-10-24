@@ -10,7 +10,10 @@
  *      **CPU 光栅不是降级方案，而是三件事**：保底（无 GPU 环境必须能画）、
  *      基准（bench_raster_cpu 的对标对象）、对照（GPU 后端的正确性参考）。
  *      更关键的是它与 GPU 后端**消费同一份命令流**——这正是"同一控件可在
- *      两个后端间切换"的落地（07 篇 §1、§5）。
+ *      两个后端间切换"的落地（07 篇 §1、§5）。**重放前先过批处理阶段**
+ *      （层次 1「同状态合并」，Internal/Batch.h）⇒ 本文件消费的是 **draw call
+ *      序列**而不是原始命令流：状态栈与合成层栈的解析在批处理阶段完成，
+ *      绘制状态由**批**携带（批内条目状态一致 ⇒ 像素产出与逐条重放相同）。
  *      **覆盖率用整数累加，保证逐位可复现**：每条子扫描线把 X 方向的解析
  *      覆盖率（1/256 单位）累加进整数累加器，4 条子扫描线合计上限 1024，
  *      最终 alpha = catchOverflow(cov >> 2)。全程无浮点参与"是否覆盖"的
@@ -50,12 +53,15 @@
  *                    与公共头承诺相反）。"不限"在层栈求交中是**单位元**（不施加
  *                    约束），**不是**"清空裁剪"——内层不限不得放开外层裁剪
  *      2026-10-23  rev5  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev6  重放路径改走批处理阶段（层次 1 同状态合并）：状态栈
+ *                    与合成层栈的解析移到 Internal/Batch.cpp，绘制状态由批携带
  *============================================================================*/
 #include "XGUI/Render/CPURaster.h"
 
 #include <math.h>
 #include <string.h>
 
+#include "Render/Internal/Batch.h"
 #include "Render/Internal/Rasterizer.h"
 
 #include "XGUI/Core/Diag.h"
@@ -620,6 +626,24 @@ XgRasterScratch* threadScratch() {
     return &gThreadScratch.scratch;
 }
 
+/// 线程局部批处理缓冲持有者（析构时释放 ⇒ ASan/LSan 无泄漏）。
+struct ThreadBatchHolder {
+    XgBatchScratch scratch;
+    ThreadBatchHolder() {
+        memset(&scratch, 0, sizeof(scratch));
+    }
+    ~ThreadBatchHolder() {
+        XgBatchScratch_Release(&scratch);
+    }
+};
+
+thread_local ThreadBatchHolder gThreadBatch;
+
+/// 取当前线程的批处理缓冲（批数组与条目数组 ⇒ 稳态零分配）。
+XgBatchScratch* threadBatchScratch() {
+    return &gThreadBatch.scratch;
+}
+
 /* ── 画刷 → 内部填充源 ────────────────────────────────────────────────────── */
 
 /// 默认实色（空画刷时的取值）：不透明黑。
@@ -699,19 +723,6 @@ XgStatus buildLinearGradient(const XgLinearGradient* grad, const XgMatrix3* toDe
     s->gradient.stopPos = s->gradStopPos;
     s->gradient.stopColor = s->gradStopColor;
     return XG_OK;
-}
-
-/// 取当前状态的变换（用户→设备）；无状态栈时为恒等。
-///
-/// ⚠ 几何在录制期已烘焙到设备空间，但**画刷是按引用携带的**⇒ 渐变轴必须在
-///   光栅期用当前变换映到设备空间（否则带变换的渐变画歪）。
-XgMatrix3 currentTransform(const XgPaintState* states, uint32_t depth) {
-    XgMatrix3 m;
-    (void)XgMatrix3_InitIdentity(&m);
-    if (depth > 0u) {
-        m = states[depth - 1u].transform;
-    }
-    return m;
 }
 
 /// 由公共画刷构造内部填充源。
@@ -1666,12 +1677,6 @@ XgStatus buildPathFromXPath(const XgPath* path, XgRasterPathBuilder* builder) {
     return XG_OK;
 }
 
-/// 状态栈深度上限（与 PaintSink 的状态栈语义一致）。
-constexpr uint32_t kMaxStateDepth = 32u;
-
-/// 合成层栈深度上限。
-constexpr uint32_t kMaxLayerDepth = XG_PAINT_MAX_LAYERS;
-
 /// 把全局不透明度折算进一个**预乘**颜色（不透明度是**乘法**语义：
 /// opacity=0 ⇒ 完全透明，opacity=1 ⇒ 不变）。
 ///
@@ -1706,39 +1711,6 @@ void applyStateOpacity(XgRasterPaint* paint, const XgPaintState* state) {
         return;
     }
     applyOpacityToColor(&paint->color, state->opacity);
-}
-
-/// 合成层包围盒是否"不限"（**公共面契约**：宽高为 0 表示不限——PaintCmd.h 的
-/// `XgPaintLayer.bounds` 与 PaintSink.h 的 `XgPaintSink_BeginLayer` 的 @param）。
-///
-/// ⚠ **"不限"是交集的单位元，不是"空矩形"**：它表示该层**不施加任何裁剪约束**。
-///   若把它当成空矩形（宽高为 0 的矩形在几何上为空）⇒ 整棵子树的像素会被
-///   **全部裁掉** ⇒ 公共面承诺与实现行为**相反**（任何按公共头写的调用方都会
-///   拿到与承诺相反的结果）。这正是本函数存在的原因。
-///
-/// ⚠ **只在宽高**同时**为 0 时判为不限**：只有一维为 0 是**退化矩形**（几何上
-///   为空）⇒ 仍按"空裁剪"处理（裁掉一切），这是几何上正确的行为。
-bool layerBoundsUnlimited(const XgRectI& bounds) {
-    return (bounds.size.width == 0 && bounds.size.height == 0);
-}
-
-/// 取当前生效的合成层裁剪（无层、或该层"不限"时返回 false ⇒ 不裁剪）。
-/// 合成层在 CPU 后端没有离屏目标，其包围盒退化为**裁剪**（同一份命令流在
-/// GPU 后端则会走离屏 + 合成两条 pass）。
-bool layerClipEntry(uint32_t layerDepth, const XgRectI* layerClips, const bool* layerUnlimited,
-                    XgClipEntry* out) {
-    if (layerDepth == 0u || out == nullptr) {
-        return false;
-    }
-    if (layerUnlimited[layerDepth - 1u]) {
-        /* "不限" ⇒ 无裁剪（公共面承诺：宽高为 0 表示不限）。 */
-        return false;
-    }
-    out->kind = XG_CLIP_RECT;
-    out->reserved = 0u;
-    out->rect = layerClips[layerDepth - 1u];
-    out->refId = 0u;
-    return true;
 }
 
 /* ── 图像绘制（DRAW_IMAGE） ──────────────────────────────────────────────────
@@ -1937,6 +1909,69 @@ void modulateImageColor(XgRasterColor* color, const XgRasterColor* mod) {
     color->b = clampByte((static_cast<int32_t>(color->b) * mod->b + 127) / 255);
 }
 
+/// 解析并校验图像资源引用（**句柄世代 + 版本**；07 篇 §2.4）。
+///
+/// @param[in]  ref     命令携带的资源引用。
+/// @param[out] data    已解析的图像数据（失败时**不写出参**）。
+/// @param[out] version 资源的当前版本（失败时**不写出参**）。
+/// @return XG_OK 表示引用有效；非 OK 表示**已失效**（诊断已记 ⇒ 调用方把
+///         该命令**整条跳过**，不画半张图）。
+XgStatus resolveImageRef(const XgPaintRef* ref, const XgImageData** data, uint32_t* version) {
+    if (ref == nullptr || data == nullptr || version == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    /* ── 句柄解析：悬垂/跨线程/跨分区 ⇒ 整条命令跳过 ── */
+    if (XgHandle_IsNull(ref->handle)) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image command carries a null image handle",
+                          __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    const XgImageData* resolved = nullptr;
+    uint32_t resolvedVersion = 0u;
+    const XgStatus st = XgImage_AskData(ref->handle, &resolved, &resolvedVersion);
+    if (st != XG_OK) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, st,
+                          "raster: image handle cannot be resolved (stale, foreign or wrong partition)",
+                          __FILE__, __LINE__);
+        return st;
+    }
+    if (resolved == nullptr) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
+                          "raster: image handle resolved to no pixel data", __FILE__, __LINE__);
+        return XG_BAD_PARAM;
+    }
+    /* ── 版本校验：命令钉住的是**录制期**的版本，内容已变 ⇒ 跳过该命令 ── */
+    if (ref->version != resolvedVersion) {
+        (void)XgDiag_Emit(XG_DIAG_WARN, XG_STALE_HANDLE,
+                          "raster: image resource version mismatch (the command pins an outdated version)",
+                          __FILE__, __LINE__);
+        return XG_STALE_HANDLE;
+    }
+    *data = resolved;
+    *version = resolvedVersion;
+    return XG_OK;
+}
+
+/// 批处理阶段的资源校验回调（CPU 后端）：世代 + 版本校验。
+///
+/// ⚠ **诊断在这里记**：它就是**拒绝该命令的那一层**（07 篇 §2.4）⇒ 重放期
+///   对被标记的命令整条跳过，不再重复解析 ⇒ 每条失效命令**只记一次诊断**。
+/// ⚠ **只校验 CPU 侧资源**：GPU 纹理/字形图集在 CPU 后端无从解析 ⇒ 判为
+///   "有效"，真正的拒绝发生在该资源的拥有者那里（不越权下结论）。
+XgStatus checkImageRef(const XgPaintRef* ref, void* user) {
+    (void)user;
+    if (ref == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (ref->kind != XG_RESOURCE_IMAGE) {
+        return XG_OK;
+    }
+    const XgImageData* data = nullptr;
+    uint32_t version = 0u;
+    return resolveImageRef(ref, &data, &version);
+}
+
 /// 绘制一条 DRAW_IMAGE 命令（解析 → 采样 → 调制 → 混合）。
 ///
 /// @param[in,out] target  目标位图。
@@ -1971,33 +2006,12 @@ XgStatus drawImageCommand(XgPixmap* target, const XgPaintCmdDrawImage* image, Xg
         return XG_OK;
     }
 
-    /* ── 句柄解析：悬垂/跨线程/跨分区 ⇒ 整条命令跳过 ── */
-    if (XgHandle_IsNull(image->ref.handle)) {
-        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
-                          "raster: image command carries a null image handle",
-                          __FILE__, __LINE__);
-        return XG_BAD_PARAM;
-    }
+    /* ── 句柄解析与世代/版本校验（失败 ⇒ 整条命令跳过） ── */
     const XgImageData* data = nullptr;
     uint32_t version = 0u;
-    XgStatus st = XgImage_AskData(image->ref.handle, &data, &version);
+    XgStatus st = resolveImageRef(&image->ref, &data, &version);
     if (st != XG_OK) {
-        (void)XgDiag_Emit(XG_DIAG_WARN, st,
-                          "raster: image handle cannot be resolved (stale, foreign or wrong partition)",
-                          __FILE__, __LINE__);
         return st;
-    }
-    if (data == nullptr) {
-        (void)XgDiag_Emit(XG_DIAG_WARN, XG_BAD_PARAM,
-                          "raster: image handle resolved to no pixel data", __FILE__, __LINE__);
-        return XG_BAD_PARAM;
-    }
-    /* ── 版本校验：命令钉住的是**录制期**的版本，内容已变 ⇒ 跳过该命令 ── */
-    if (image->ref.version != version) {
-        (void)XgDiag_Emit(XG_DIAG_WARN, XG_STALE_HANDLE,
-                          "raster: image resource version mismatch (the command pins an outdated version)",
-                          __FILE__, __LINE__);
-        return XG_STALE_HANDLE;
     }
 
     XgImageInfo info;
@@ -2266,211 +2280,120 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
     }
     XgRasterScratch* scratch = threadScratch();
 
-    XgPaintState states[kMaxStateDepth];
-    bool clipUnresolvedStack[kMaxStateDepth];
-    uint32_t depth = 0u;
-    XgRectI layerClips[kMaxLayerDepth];
-    /* 每层是否"不限"（公共面：宽高为 0 表示不限）。⚠ 必须**单独用标志位**跟踪，
-     * 不能靠"矩形宽高为 0"反推：两层求交后的**空矩形**（交集为空）是"被裁掉
-     * 一切"，与"不限"（不施加约束）**语义相反**。 */
-    bool layerUnlimited[kMaxLayerDepth];
-    uint32_t layerDepth = 0u;
-    bool clipUnresolved = false;
-    XgClipEntry clipEntry;
-    memset(&clipEntry, 0, sizeof(clipEntry));
+    /* ── 批处理（层次 1）：相邻同状态命令合并为一次 draw call ────────────
+     * 状态栈与合成层栈的解析在批处理阶段完成（Internal/Batch.cpp）⇒ 本处
+     * 只消费**批**：批内条目共享同一份绘制状态（transform/blend/clip/
+     * opacity）⇒ 逐条光栅的结果与"逐条重放"逐位相同。 */
+    XgBatchList batches;
+    XG_PROPAGATE(XgBatch_Build(stream, threadBatchScratch(), checkImageRef, nullptr, &batches));
 
-    for (uint32_t i = 0u; i < stream->count; ++i) {
-        const XgPaintCmd* cmd = &stream->cmds[i];
-        switch (cmd->type) {
-        case XG_PAINT_CMD_PUSH_STATE: {
-            if (depth >= kMaxStateDepth) {
-                return XG_RENDER_COMMAND_LIMIT;
-            }
-            clipUnresolvedStack[depth] = clipUnresolved;
-            states[depth] = cmd->payload.state;
-            ++depth;
-            /* 当前状态的裁剪不可解析 ⇒ 受其约束的命令一律跳过（宁可少画，
-             * 不可画到裁剪之外——"裁剪是视觉效果"，画错比不画更糟）。 */
-            clipUnresolved = (states[depth - 1u].clipId != 0u);
-            if (clipUnresolved) {
-                (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                                  "raster: clip id cannot be resolved without a clip table",
-                                  __FILE__, __LINE__);
-            }
-            break;
+    for (uint32_t b = 0u; b < batches.batchCount; ++b) {
+        const XgBatch* batch = &batches.batches[b];
+        const XgPaintState* state = &batch->state;
+        /* 当前状态的裁剪不可解析 ⇒ 受其约束的命令一律跳过（宁可少画，
+         * 不可画到裁剪之外——"裁剪是视觉效果"，画错比不画更糟）。 */
+        const bool clipUnresolved = (state->clipId != 0u);
+        const XgBlendMode blend = static_cast<XgBlendMode>(state->blend);
+        const float opacity = state->opacity;
+        const XgMatrix3 toDevice = state->transform;
+        /* 合成层在 CPU 后端没有离屏目标，其包围盒退化为**裁剪**（同一份命令
+         * 流在 GPU 后端则会走离屏 + 合成两条 pass）。 */
+        XgClipEntry clipEntry;
+        memset(&clipEntry, 0, sizeof(clipEntry));
+        const XgClipEntry* clip = nullptr;
+        if (batch->hasClip != 0u) {
+            clipEntry.kind = XG_CLIP_RECT;
+            clipEntry.reserved = 0u;
+            clipEntry.rect = batch->clipRect;
+            clipEntry.refId = 0u;
+            clip = &clipEntry;
         }
-        case XG_PAINT_CMD_POP_STATE: {
-            if (depth == 0u) {
-                return XG_RANGE;
+
+        for (uint32_t k = 0u; k < batch->itemCount; ++k) {
+            const XgBatchItem* item = &batches.items[batch->firstItem + k];
+            if (item->skip != 0u) {
+                /* 世代校验失败 ⇒ 该命令被拒绝（07 篇 §2.4「跳过而非失败」）：
+                 * 诊断已由校验回调记录 ⇒ 此处整条跳过，不画半张图。 */
+                continue;
             }
-            --depth;
-            clipUnresolved = clipUnresolvedStack[depth];
-            break;
-        }
-        case XG_PAINT_CMD_SET_BLEND:
-        case XG_PAINT_CMD_SET_CLIP:
-        case XG_PAINT_CMD_SET_TRANSFORM: {
-            if (depth > 0u) {
-                /* 状态增量作用于当前状态；变换已在录制期烘焙进几何，
-                 * 故 transform 在光栅期不参与计算（07 篇 §2.3）。 */
-                states[depth - 1u] = cmd->payload.state;
-                clipUnresolved = (states[depth - 1u].clipId != 0u);
-                if (cmd->type == XG_PAINT_CMD_SET_CLIP && clipUnresolved) {
-                    (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                                      "raster: clip id cannot be resolved without a clip table",
-                                      __FILE__, __LINE__);
+            const XgPaintCmd* cmd = &item->cmd;
+            switch (cmd->type) {
+            case XG_PAINT_CMD_FILL_RECT: {
+                if (clipUnresolved) {
+                    break;
                 }
+                XgRasterPaint paint;
+                memset(&paint, 0, sizeof(paint));
+                XG_PROPAGATE(brushToPaint(cmd->payload.fillRect.brush, &paint, scratch, &toDevice));
+                applyStateOpacity(&paint, state);
+                XG_PROPAGATE(XgRaster_FillRect(target, &cmd->payload.fillRect.rect, &paint, blend,
+                                               clip, scratch, stats));
+                break;
             }
-            break;
-        }
-        case XG_PAINT_CMD_PUSH_LAYER: {
-            if (layerDepth < kMaxLayerDepth) {
-                const XgRectI bounds = cmd->payload.layer.bounds;
-                const bool unlimited = layerBoundsUnlimited(bounds);
-                if (layerDepth == 0u) {
-                    layerClips[0] = bounds;
-                    layerUnlimited[0] = unlimited;
+            case XG_PAINT_CMD_FILL_PATH:
+            case XG_PAINT_CMD_STROKE_PATH: {
+                if (clipUnresolved) {
+                    break;
+                }
+                const XgPath* path = (cmd->type == XG_PAINT_CMD_FILL_PATH)
+                                         ? cmd->payload.fillPath.path
+                                         : cmd->payload.strokePath.path;
+                if (path == nullptr) {
+                    break;
+                }
+                XgRasterPathBuilder builder;
+                XG_PROPAGATE(XgRasterPathBuilder_Init(&builder, scratch, 64u));
+                XG_PROPAGATE(buildPathFromXPath(path, &builder));
+                XgRasterPathView view;
+                XG_PROPAGATE(XgRasterPathBuilder_Finish(&builder, &view));
+                XgRasterPaint paint;
+                memset(&paint, 0, sizeof(paint));
+                if (cmd->type == XG_PAINT_CMD_FILL_PATH) {
+                    XG_PROPAGATE(brushToPaint(cmd->payload.fillPath.brush, &paint, scratch, &toDevice));
+                    applyStateOpacity(&paint, state);
+                    XG_PROPAGATE(XgRaster_FillPath(target, &view, &paint, blend, clip, scratch, stats));
                 } else {
-                    const bool prevUnlimited = layerUnlimited[layerDepth - 1u];
-                    if (unlimited) {
-                        /* 本层"不限" ⇒ **继承**外层约束。"不限"是交集的**单位元**
-                         * （不施加约束），**不是**"清空裁剪"——若清空，内层不限会
-                         * **放开**外层的裁剪（越界像素被画出去）。 */
-                        layerClips[layerDepth] = layerClips[layerDepth - 1u];
-                        layerUnlimited[layerDepth] = prevUnlimited;
-                    } else if (prevUnlimited) {
-                        /* 外层"不限" ⇒ 本层是唯一的约束。 */
-                        layerClips[layerDepth] = bounds;
-                        layerUnlimited[layerDepth] = false;
-                    } else {
-                        /* 两层都有约束 ⇒ 求交（交集为空 ⇒ 空矩形 ⇒ 裁掉一切）。 */
-                        const XgRectI prev = layerClips[layerDepth - 1u];
-                        const int32_t x0 = (prev.origin.x > bounds.origin.x) ? prev.origin.x
-                                                                              : bounds.origin.x;
-                        const int32_t y0 = (prev.origin.y > bounds.origin.y) ? prev.origin.y
-                                                                              : bounds.origin.y;
-                        const int32_t px1 = prev.origin.x + prev.size.width;
-                        const int32_t py1 = prev.origin.y + prev.size.height;
-                        const int32_t bx1 = bounds.origin.x + bounds.size.width;
-                        const int32_t by1 = bounds.origin.y + bounds.size.height;
-                        const int32_t x1 = (px1 < bx1) ? px1 : bx1;
-                        const int32_t y1 = (py1 < by1) ? py1 : by1;
-                        layerClips[layerDepth] = XgRectI_Make(x0, y0, (x1 > x0) ? (x1 - x0) : 0,
-                                                              (y1 > y0) ? (y1 - y0) : 0);
-                        layerUnlimited[layerDepth] = false;
+                    XG_PROPAGATE(brushToPaint(cmd->payload.strokePath.brush, &paint, scratch, &toDevice));
+                    applyStateOpacity(&paint, state);
+                    float width = 1.0f;
+                    const XgPen* pen = cmd->payload.strokePath.pen;
+                    if (pen != nullptr) {
+                        XG_PROPAGATE(XgPen_AskWidth(pen, &width));
                     }
+                    XG_PROPAGATE(XgRaster_StrokePath(target, &view, width, &paint, blend, clip,
+                                                     scratch, stats));
                 }
-                ++layerDepth;
-            }
-            break;
-        }
-        case XG_PAINT_CMD_POP_LAYER: {
-            if (layerDepth > 0u) {
-                --layerDepth;
-            }
-            break;
-        }
-        case XG_PAINT_CMD_FILL_RECT: {
-            if (clipUnresolved) {
                 break;
             }
-            XgRasterPaint paint;
-            memset(&paint, 0, sizeof(paint));
-            XgMatrix3 toDevice = currentTransform(states, depth);
-            XG_PROPAGATE(brushToPaint(cmd->payload.fillRect.brush, &paint, scratch, &toDevice));
-            applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
-            const XgBlendMode blend = (depth > 0u)
-                                          ? static_cast<XgBlendMode>(states[depth - 1u].blend)
-                                          : XG_BLEND_SOURCE_OVER;
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
-                                                    &clipEntry)
-                                         ? &clipEntry
-                                         : nullptr;
-            XG_PROPAGATE(XgRaster_FillRect(target, &cmd->payload.fillRect.rect, &paint, blend,
-                                           clip, scratch, stats));
-            break;
-        }
-        case XG_PAINT_CMD_FILL_PATH:
-        case XG_PAINT_CMD_STROKE_PATH: {
-            if (clipUnresolved) {
-                break;
-            }
-            const XgPath* path = (cmd->type == XG_PAINT_CMD_FILL_PATH)
-                                     ? cmd->payload.fillPath.path
-                                     : cmd->payload.strokePath.path;
-            if (path == nullptr) {
-                break;
-            }
-            XgRasterPathBuilder builder;
-            XG_PROPAGATE(XgRasterPathBuilder_Init(&builder, scratch, 64u));
-            XG_PROPAGATE(buildPathFromXPath(path, &builder));
-            XgRasterPathView view;
-            XG_PROPAGATE(XgRasterPathBuilder_Finish(&builder, &view));
-            const XgBlendMode blend = (depth > 0u)
-                                          ? static_cast<XgBlendMode>(states[depth - 1u].blend)
-                                          : XG_BLEND_SOURCE_OVER;
-            XgRasterPaint paint;
-            memset(&paint, 0, sizeof(paint));
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
-                                                    &clipEntry)
-                                         ? &clipEntry
-                                         : nullptr;
-            if (cmd->type == XG_PAINT_CMD_FILL_PATH) {
-                XgMatrix3 toDevice = currentTransform(states, depth);
-                XG_PROPAGATE(brushToPaint(cmd->payload.fillPath.brush, &paint, scratch, &toDevice));
-                applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
-                XG_PROPAGATE(XgRaster_FillPath(target, &view, &paint, blend, clip, scratch, stats));
-            } else {
-                XgMatrix3 toDevice = currentTransform(states, depth);
-                XG_PROPAGATE(brushToPaint(cmd->payload.strokePath.brush, &paint, scratch, &toDevice));
-                applyStateOpacity(&paint, depth > 0u ? &states[depth - 1u] : nullptr);
-                float width = 1.0f;
-                const XgPen* pen = cmd->payload.strokePath.pen;
-                if (pen != nullptr) {
-                    XG_PROPAGATE(XgPen_AskWidth(pen, &width));
+            case XG_PAINT_CMD_DRAW_IMAGE: {
+                if (clipUnresolved) {
+                    break;
                 }
-                XG_PROPAGATE(XgRaster_StrokePath(target, &view, width, &paint, blend, clip,
-                                                 scratch, stats));
-            }
-            break;
-        }
-        case XG_PAINT_CMD_DRAW_IMAGE: {
-            if (clipUnresolved) {
+                /* 解析失败 ⇒ 已记诊断并**整条跳过**（不画半张图），帧继续
+                 * （07 篇 §2.4：整帧失败是灾难性的）。 */
+                (void)drawImageCommand(target, &cmd->payload.drawImage, blend, clip, opacity,
+                                       &toDevice, scratch, stats);
                 break;
             }
-            const XgBlendMode blend = (depth > 0u)
-                                          ? static_cast<XgBlendMode>(states[depth - 1u].blend)
-                                          : XG_BLEND_SOURCE_OVER;
-            const XgClipEntry* clip = layerClipEntry(layerDepth, layerClips, layerUnlimited,
-                                                    &clipEntry)
-                                         ? &clipEntry
-                                         : nullptr;
-            const XgMatrix3 toDevice = currentTransform(states, depth);
-            const float opacity = (depth > 0u) ? states[depth - 1u].opacity : 1.0f;
-            /* 解析失败 ⇒ 已记诊断并**整条跳过**（不画半张图），帧继续
-             * （07 篇 §2.4：整帧失败是灾难性的）。 */
-            (void)drawImageCommand(target, &cmd->payload.drawImage, blend, clip, opacity,
-                                   &toDevice, scratch, stats);
-            break;
-        }
-        case XG_PAINT_CMD_DRAW_IMAGE_N: {
-            /* 九宫格：命令载荷里**没有边距字段**（公共面已冻结）⇒ 无法实现，
-             * 明确降级并记诊断（**不静默当成普通拉伸**——那会画出错误的边）。 */
-            (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                              "raster: nine-patch image commands carry no margin payload and are skipped",
-                              __FILE__, __LINE__);
-            break;
-        }
-        case XG_PAINT_CMD_DRAW_GLYPHS: {
-            /* 字形图集是 GPU 侧资源，CPU 后端没有"句柄 → 像素"的入口 ⇒
-             * 记诊断并跳过（07 篇 §2.4）。 */
-            (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
-                              "raster: glyph resource cannot be resolved in the render layer",
-                              __FILE__, __LINE__);
-            break;
-        }
-        default:
-            break;
+            case XG_PAINT_CMD_DRAW_IMAGE_N: {
+                /* 九宫格：命令载荷里**没有边距字段**（公共面已冻结）⇒ 无法实现，
+                 * 明确降级并记诊断（**不静默当成普通拉伸**——那会画出错误的边）。 */
+                (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                                  "raster: nine-patch image commands carry no margin payload and are skipped",
+                                  __FILE__, __LINE__);
+                break;
+            }
+            case XG_PAINT_CMD_DRAW_GLYPHS: {
+                /* 字形图集是 GPU 侧资源，CPU 后端没有"句柄 → 像素"的入口 ⇒
+                 * 记诊断并跳过（07 篇 §2.4）。 */
+                (void)XgDiag_Emit(XG_DIAG_WARN, XG_UNSUPPORTED,
+                                  "raster: glyph resource cannot be resolved in the render layer",
+                                  __FILE__, __LINE__);
+                break;
+            }
+            default:
+                break;
+            }
         }
     }
     return XG_OK;
