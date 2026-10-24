@@ -7,47 +7,81 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **登记通道用"注入"而非直连**：作用域引擎住在 L0 Core，而 L0 的对象表与引擎都是
- *      **Core 私有头**（门禁 G4：Internal 私有头只在本层内可见）⇒ L9 引用不到 ⇒ 直连
- *      只能走公共头 `include/XGUI/Core/Scope.h`（批次 6 公共面冻结窗口再落）。
- *      ⇒ 在冻结窗口内，本层用**函数指针**留一个接线位（与 Shell 的"嵌套循环驱动者
- *      注入"同一手法）：未绑定 ⇒ 登记是空操作（行为与今天完全一致，不引入半成品路径）。
+ *      **登记通道的类型统一到公共契约**：销毁回调用**公共** `XgScopeDestroyFn`
+ *      （`include/XGUI/Core/Scope.h`，批次 7 已冻结），通道类型与公共面 `XgScope_Register`
+ *      **逐字同签名** ⇒ 绑定 `&XgScope_Register` 时**零转型、零手写原型**；层内不再自带
+ *      第二份回调类型声明 ⇒ 两份声明不会各自漂移。
  *
- *      **L9 的失效靠"销毁槽位"兑现**：L9 槽位被销毁 ⇒ `live=false` ⇒ 句柄解析返回
- *      `XG_STALE_HANDLE` ⇒ 宿主"嵌套结束后重新校验"（10 篇 §4.2 / F-17）自然失败 ⇒
- *      **不另造一套"失效标记"，也不新增错误码**。
+ *      **绑定点显式，生产路径已接上**：`XgI_AppScope_BindPublicScope()` 把通道绑到公共面
+ *      `XgScope_Register`（**零转型**）；L9 的**生产初始化路径**（`XgApplication_Create`，
+ *      见 `src/App/Application.cpp`）在应用实例建成**之后**调用它 ⇒ 此后由应用创建的 L9
+ *      对象在**活动作用域**内创建时参与作用域失效（作用域退出 ⇒ 对象被销毁 ⇒ 句柄解析
+ *      返回 `XG_STALE_HANDLE`）。**未绑定时登记是空操作**（对象不受任何作用域约束）。
+ *
+ *      **本进程内首次创建**的应用实例是根对象，不参与作用域失效；此后创建的实例若在
+ *      活动作用域内创建，**参与**作用域失效（残差已登记：作用域退出时其槽位与事件
+ *      循环一并释放，宿主句柄随即悬空 ⇒ 宿主**不得**在活动作用域内创建第二个应用实例）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle
- *  导出:   XgAppScopeDestroyFn、XgAppScopeRegisterFn、XgI_AppScope_*
+ *  依赖:   core/status、core/handle、core/scope（公共面）
+ *  导出:   XgAppScopeChannelFn、XgI_AppScope_*
  *  不变量: 绑定前登记为空操作（不改变任何对象的有效性）；绑定后创建的每个 L9 对象
- *          都恰好登记一次（登记失败 ⇒ 对象被销毁且错误上抛）
+ *          都恰好登记一次（登记失败 ⇒ 对象被销毁且错误上抛）；通道**默认未绑定**
  *  线程:   接线位是**进程级**（写入一次后只读）；登记调用发生在对象的创建线程上
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev1  初版（批次 8-A：L9 作用域登记接线）
+ *      2026-10-24  rev2  **类型统一到公共契约**（批次 8-C 同构）：删掉层内自带的销毁
+ *                      回调类型与通道类型声明 ⇒ 改用公共 `XgScopeDestroyFn` ＋ 与公共面
+ *                      `XgScope_Register` 同签名的通道类型；新增显式绑定面
+ *                      `XgI_AppScope_BindPublicScope()` 与查询面
+ *                      `XgI_AppScope_AskRegisterFn()`
+ *      2026-10-24  rev3  **措辞限定**（T4 整改 C2）："根对象不参与作用域失效"改成
+ *                      **有条件**陈述——只对**本进程内首次创建**的实例成立；此后创建
+ *                      的实例若在活动作用域内创建则**参与**作用域失效（残差已登记：
+ *                      作用域退出时其槽位与事件循环一并释放 ⇒ 宿主句柄随即悬空）。
+ *                      ⚠ **仅注释**；逻辑未动。
  *============================================================================*/
 #ifndef XGUI_APP_INTERNAL_APPSCOPE_H
 #define XGUI_APP_INTERNAL_APPSCOPE_H
 
 #include "XGUI/Core/Handle.h"
+#include "XGUI/Core/Scope.h"
 #include "XGUI/Core/Status.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/// 作用域内对象的销毁回调（L9 侧：销毁槽位）
-typedef void (*XgAppScopeDestroyFn)(XgHandle h, void* user);
-
-/// 作用域登记通道（与 L0 引擎的 `XgScope_Register` 同签名）
-typedef XgStatus (*XgAppScopeRegisterFn)(XgHandle h, XgAppScopeDestroyFn destroy, void* user);
+/**
+ * @brief 作用域登记通道的类型（与公共面 `XgScope_Register` **逐字同签名**）。[INTERNAL]
+ * @note 销毁回调用**公共** `XgScopeDestroyFn` ⇒ 与公共面**类型同一**
+ *       ⇒ 绑定 `&XgScope_Register` 时**零转型、零手写原型**。
+ */
+typedef XgStatus (*XgAppScopeChannelFn)(XgHandle h, XgScopeDestroyFn destroy, void* user);
 
 /**
  * @brief 绑定作用域登记通道（接线位）。[INTERNAL]
  * @param[in] fn 登记通道（可空 ⇒ 解除绑定；解除后登记为空操作）。
- * @note 批次 6 公共面 `XgScope_Register` 落地后，由 L9 的初始化路径绑定它。
  */
-void XgI_AppScope_SetRegisterFn(XgAppScopeRegisterFn fn);
+void XgI_AppScope_SetRegisterFn(XgAppScopeChannelFn fn);
+
+/**
+ * @brief 把作用域登记通道绑到**公共面** `XgScope_Register`（接公共契约的显式绑定点）。[INTERNAL]
+ * @note 本函数是 L9 侧"接到公共作用域面"的**唯一**绑定入口：通道类型与公共面同签名
+ *       ⇒ 绑定处**零转型**（层内不再手写一份回调原型）。
+ * @note **默认不绑**：未调用本函数时登记是空操作（对象不受任何作用域约束）。
+ * @note **生产调用点**：L9 的初始化路径 `XgApplication_Create`（`src/App/Application.cpp`）
+ *       在应用实例建成之后调用它 ⇒ 绑定一旦发生，L9 对象即参与作用域失效
+ *       （作用域退出 ⇒ 对象被销毁 ⇒ 句柄解析返回 `XG_STALE_HANDLE`）。
+ */
+void XgI_AppScope_BindPublicScope(void);
+
+/**
+ * @brief 取当前绑定的登记通道（可空 ＝ 未绑定）。[INTERNAL]
+ * @return 当前通道；未绑定时返回空指针。
+ * @note 供宿主/测试**读出**绑定结果（"绑定点显式"必须**可核对**，不能只写在注释里）。
+ */
+XgAppScopeChannelFn XgI_AppScope_AskRegisterFn(void);
 
 /**
  * @brief 把一个 L9 对象登记进当前作用域。[INTERNAL]

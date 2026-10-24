@@ -13,15 +13,24 @@
  *      不在了"的规定 ⇒ 不算失败、也不上报。
  *
  *      **未绑定 ⇒ 空操作**：登记通道未绑定时，登记既不失败也不登记 ⇒ L9 的行为与今天
- *      完全一致（冻结窗口内不引入半成品的失效路径）。
+ *      完全一致（公共面引擎本体的层内导出已改名为公共名 ⇒ 绑定面一旦被调用，绑到的
+ *      就是**真实引擎**；生产绑定调用点见 `src/App/Application.cpp` 的初始化路径）。
+ *
+ *      **通道类型用公共契约**：登记通道的类型与公共面 `XgScope_Register` **逐字同
+ *      签名**（销毁回调用公共 `XgScopeDestroyFn`）⇒ 绑定 `&XgScope_Register` 时
+ *      **零转型**、层内不再手写第二份回调原型。
  *------------------------------------------------------------------------------
- *  依赖:   app/internal/appscope、app/internal/appstore
+ *  依赖:   app/internal/appscope、app/internal/appstore、core/scope（公共面）
  *  导出:   XgI_AppScope_*
  *  不变量: 见 AppScope.h 的不变量行
  *  线程:   接线位进程级（写入一次后只读）；登记发生在创建线程上
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev1  初版（批次 8-A：L9 作用域登记接线）
+ *      2026-10-24  rev2  **类型统一到公共契约**（批次 8-C 同构）：通道改用公共
+ *                      `XgScopeDestroyFn` ＋ 与公共面 `XgScope_Register` 同签名的通道
+ *                      类型；新增显式绑定面 `XgI_AppScope_BindPublicScope()` 与查询面
+ *                      `XgI_AppScope_AskRegisterFn()`
  *============================================================================*/
 #include "App/Internal/AppScope.h"
 
@@ -32,8 +41,8 @@
 namespace {
 
 /// 登记通道（接线位；未绑定 = 空指针 = 空操作）。
-std::atomic<XgAppScopeRegisterFn>& registerFn() {
-    static std::atomic<XgAppScopeRegisterFn> fn{nullptr};
+std::atomic<XgAppScopeChannelFn>& registerFn() {
+    static std::atomic<XgAppScopeChannelFn> fn{nullptr};
     return fn;
 }
 
@@ -42,6 +51,9 @@ std::atomic<XgAppScopeRegisterFn>& registerFn() {
 /// @note **自己取层内互斥量**：`XgI_AppStore_Destroy` 的前置条件是"调用方须已持有层内
 ///   互斥量"，而引擎是在**作用域退出的那一刻**回调本适配器的（此刻并不持锁）⇒ 适配器
 ///   必须自己加锁。层内锁是**递归**互斥量 ⇒ 与"调用方已持锁"的路径不冲突。
+///
+/// @note 本函数的类型就是**公共** `XgScopeDestroyFn` ⇒ 交给公共面
+///       `XgScope_Register` 的销毁回调**类型与公共契约同一**（零转型）。
 void appScopeDestroy(XgHandle h, void* user) {
     (void)user;
     XgI_App_Lock();
@@ -51,12 +63,22 @@ void appScopeDestroy(XgHandle h, void* user) {
 
 }  // namespace
 
-void XgI_AppScope_SetRegisterFn(XgAppScopeRegisterFn fn) {
+void XgI_AppScope_SetRegisterFn(XgAppScopeChannelFn fn) {
     registerFn().store(fn, std::memory_order_release);
 }
 
+void XgI_AppScope_BindPublicScope(void) {
+    /* ★ 零转型绑定：通道类型与公共面 `XgScope_Register` 逐字同签名
+     *   （销毁回调用公共 `XgScopeDestroyFn`）⇒ 绑定处不再手写一份原型。 */
+    XgI_AppScope_SetRegisterFn(&XgScope_Register);
+}
+
+XgAppScopeChannelFn XgI_AppScope_AskRegisterFn(void) {
+    return registerFn().load(std::memory_order_acquire);
+}
+
 XgStatus XgI_AppScope_Register(XgHandle h) {
-    XgAppScopeRegisterFn fn = registerFn().load(std::memory_order_acquire);
+    XgAppScopeChannelFn fn = registerFn().load(std::memory_order_acquire);
     if (fn == nullptr) {
         return XG_OK;  /* 未绑定 ⇒ 空操作（无作用域 ⇒ 不登记） */
     }

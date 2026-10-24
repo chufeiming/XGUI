@@ -12,6 +12,10 @@
  *      内部——这保证"一个应用 = 一个确定的循环"。单实例约束：同一进程内只
  *      允许一个活动应用实例。第二次创建返回 `XG_ALREADY_EXISTS` 而非默默替换
  *      ——默默替换会让旧实例的窗口全部变成悬空，而症状出现在很晚之后。
+ *      **作用域登记通道在实例建成之后绑定**（`XgI_AppScope_BindPublicScope`）：**本进程内
+ *      首次创建**的应用实例是根对象，不参与作用域失效；此后创建的实例若在活动作用域内
+ *      创建，**参与**作用域失效（残差已登记：作用域退出时其槽位与事件循环一并释放，
+ *      宿主句柄随即悬空 ⇒ 宿主**不得**在活动作用域内创建第二个应用实例）。
  *
  *      **不代劳平台初始化**：`XgApplication_Create` 的契约错误码里没有任何
  *      平台段错误码（只有 XG_BAD_PARAM / XG_ALREADY_EXISTS / XG_OOM）⇒ 平台
@@ -32,8 +36,8 @@
  *      会跑一帧（求解 → 回写 → 绘制，见 AppFrame.cpp）⇒ "布局求解 → 几何回写 →
  *      绘制"第一次有了**生产调用方**（缺口 D-16）；未挂载帧图时钩子空转。
  *------------------------------------------------------------------------------
- *  依赖:   app/internal/appstore、app/internal/apptypes、app/application、
- *          app/loop、core/handle、core/thread
+ *  依赖:   app/internal/appscope、app/internal/appstore、app/internal/apptypes、
+ *          app/application、app/loop、core/handle、core/thread
  *  导出:   XgApplication_Create/Destroy/AskLoop/AskConfig/SetConfig/ProcessEvents
  *  不变量: 进程内至多一个活动应用实例；应用实例的亲和线程恒为创建线程；
  *          应用实例持有且只持有一个事件循环
@@ -44,7 +48,15 @@
  *      2026-10-23  rev2  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
  *      2026-10-23  rev3  创建实例时给事件循环挂上层内帧钩子 ⇒ 循环空闲时驱动
  *                      应用帧循环（求解→回写→绘制；缺口 D-16 的生产调用方）
+ *      2026-10-24  rev4  **作用域登记通道的生产接线**：应用实例建成之后调用
+ *                      `XgI_AppScope_BindPublicScope()`（零转型绑公共面
+ *                      `XgScope_Register`）⇒ L9 对象参与作用域失效
+ *      2026-10-24  rev5  **措辞限定**（T4 整改 C2）：两处"根对象"表述改成**有条件**
+ *                      陈述——只对**本进程内首次创建**的实例成立；此后创建的实例若在
+ *                      活动作用域内创建则**参与**作用域失效（残差已登记）。
+ *                      ⚠ **仅注释**；逻辑未动。
  *============================================================================*/
+#include "App/Internal/AppScope.h"
 #include "App/Internal/AppStore.h"
 #include "App/Internal/AppTypes.h"
 
@@ -120,6 +132,16 @@ XgStatus XgApplication_Create(const XgAppConfig* config, XgApplication* out) {
     }
     slot->config.structSize = static_cast<int32_t>(sizeof(XgAppConfig));
     slot->config.reserved = 0;
+
+    /* ★ **生产接线**（L9 与 L7 的唯一差异）：把作用域登记通道绑到**公共面**
+     *   `XgScope_Register`（**零转型**：通道类型与公共面逐字同签名）。
+     *   绑定放在**实例建成之后** ⇒ **本进程内首次创建**的应用实例是根对象，不参与作用域
+     *   失效（否则宿主会拿到一个悬空的应用句柄且无处销账）；此后创建的实例若在**活动
+     *   作用域**内创建，则**参与**作用域失效（作用域退出 ⇒ 对象被销毁 ⇒ 句柄解析返回
+     *   `XG_STALE_HANDLE`，见 10 篇 §4.2 / F-17）。⚠ **残差已登记**：作用域退出时其槽位
+     *   与事件循环一并释放 ⇒ 宿主句柄随即悬空 ⇒ 宿主**不得**在活动作用域内创建第二个
+     *   应用实例。 */
+    XgI_AppScope_BindPublicScope();
 
     *out = handle;
     XgI_App_Unlock();
