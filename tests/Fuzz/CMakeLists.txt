@@ -116,9 +116,28 @@ endif()
 #
 #  ⚠ **每个靶子一个可执行文件**：libFuzzer 只允许**一个**
 #     `LLVMFuzzerTestOneInput` ⇒ 多靶子塞进同一个二进制会撞符号。
-#     本机无 clang ⇒ 该路径**未经实跑验证**（只交付代码）。
 # ─────────────────────────────────────────────────────────────────────────────
 if(_xgui_fuzz_libfuzzer)
+    # ⚠ **编译期闸门（说人话）**：libFuzzer 入口只认 clang 的 `-fsanitize=fuzzer`
+    #   （gcc 无此旗 ⇒ 既没有 libFuzzer 运行时也没有 `main` ⇒ 链接期只报一句
+    #   "undefined reference to main"，使用者看不懂真正的原因）。
+    #   ⇒ 在**配置期**就判编译器并把两条入口的用法一并写出来。
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+            "XGUI: libFuzzer 兼容路径需要 clang（当前 CXX 编译器 = ${CMAKE_CXX_COMPILER_ID}）\n"
+            "  两条入口任选其一：\n"
+            "    ① cmake -DCMAKE_CXX_COMPILER=clang++ -DXGUI_FUZZ_LIBFUZZER=ON ...\n"
+            "    ② cmake -DCMAKE_CXX_COMPILER=clang++ -DXGUI_SANITIZE=fuzz ...\n"
+            "  （② 会给**全局**挂上 -fsanitize=address,fuzzer ⇒ 那些自带 main 的"
+            "测试可执行文件会在链接期撞 main ⇒ 那是根 CMakeLists 的作用域问题，"
+            "本目录无权改；① 不经全局挂旗，是本目录自足的入口。）")
+    endif()
+
+    # ⚠ **每个靶子的运行次数**（-runs=）：可复算的机器读数由它决定 ⇒ 做成缓存
+    #   变量（命令行可覆盖），避免把会变的数字写死进本文件或文档。
+    set(XGUI_FUZZ_LIBFUZZER_RUNS "256" CACHE STRING
+        "libFuzzer 兼容路径每个靶子的运行次数（-runs=）")
+
     set(_xgui_fuzz_names style image text layout event font png bundle)
     set(_xgui_fuzz_files FuzzStyle FuzzImage FuzzText FuzzLayout FuzzEvent FuzzFont FuzzPng FuzzBundle)
     list(LENGTH _xgui_fuzz_names _xgui_fuzz_count)
@@ -139,11 +158,33 @@ if(_xgui_fuzz_libfuzzer)
         target_compile_definitions(xgui_fuzz_${_tgt} PRIVATE
             XGUI_FUZZ_LIBFUZZER
             XGUI_FUZZ_SEED_ROOT="${_xgui_fuzz_seed_root}")
-        # ⚠ 语料目录同时作为 libFuzzer 的初始语料目录：
-        #   ./xgui_fuzz_style <Seeds/style> ...
+        # ⚠ **本分支自足挂旗**（入口① `-DXGUI_FUZZ_LIBFUZZER=ON` 的必要条件）：
+        #   入口① **不经过**根脚本的 `-DXGUI_SANITIZE=fuzz` 分支 ⇒ 旗串不会自动
+        #   出现 ⇒ 靶子链接不到 libFuzzer 运行时（也没有 `main`）⇒ 链接期报
+        #   "undefined reference to main"。⇒ 这里**自己**挂上
+        #   `-fsanitize=address,fuzzer`（与根脚本同一口径：ASan + libFuzzer）。
+        #   ⚠ 与入口② 同时使用时旗串**重复** ⇒ 无害（clang 接受重复旗）。
+        target_compile_options(xgui_fuzz_${_tgt} PRIVATE
+            -fsanitize=address,fuzzer -fno-omit-frame-pointer)
+        target_link_options(xgui_fuzz_${_tgt} PRIVATE -fsanitize=address,fuzzer)
+
+        # ── ctest 条目：可写语料目录落在**构建树**（不是源码树）──────────────
+        #  ⚠ **为什么不能把工作目录设成源码的 Seeds 目录**：libFuzzer 会把新发现
+        #   的输入与崩溃工件写进**第一个**语料目录 ⇒ 设成源码目录 ⇒ **污染源码树**
+        #   （`crash-<hash>` / 新输入落进仓库）⇒ 必须给它一个构建树内的可写目录；
+        #   种子目录作为**附加**语料（只读）传入。
+        #  ⚠ 入口形态：`xgui_fuzz_<tgt> -runs=N <可写目录> <种子目录>`
+        #   （第一个位置参数＝主语料目录＝可写；第二个＝附加语料＝只读种子）。
+        set(_xgui_fuzz_work "${CMAKE_CURRENT_BINARY_DIR}/libfuzzer/${_tgt}")
+        file(MAKE_DIRECTORY "${_xgui_fuzz_work}")
         add_test(NAME xgui_fuzz_${_tgt}_libfuzzer
-                 COMMAND xgui_fuzz_${_tgt} -runs=1
-                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Seeds/${_tgt}")
+                 COMMAND xgui_fuzz_${_tgt}
+                         -runs=${XGUI_FUZZ_LIBFUZZER_RUNS}
+                         "${_xgui_fuzz_work}"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/Seeds/${_tgt}"
+                 WORKING_DIRECTORY "${_xgui_fuzz_work}")
+        set_tests_properties(xgui_fuzz_${_tgt}_libfuzzer
+                             PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
         math(EXPR _xgui_fuzz_index "${_xgui_fuzz_index}+1")
     endwhile()
 endif()

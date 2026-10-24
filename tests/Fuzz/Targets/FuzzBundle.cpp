@@ -32,15 +32,22 @@
  *        B6 成功 ⇒ `XgResource_ReadBytes` 的**两段式口径**正确（查询报
  *           "载荷字节数 + 1"含结尾 NUL；读回长度 == 载荷字节数；内容逐字节
  *           一致且以 NUL 结尾）——⚠ 口径反了会**越界 1 字节**（层内注释明载）；
- *        B7 卸载后 ⇒ 查不到（卸载语义生效，条目是 borrowed 不是 owned）。
+ *        B7 卸载后 ⇒ 查不到（卸载语义生效，条目是 borrowed 不是 owned）；
+ *        B8 **路径越限 ⇒ 必须被拒**（`XG_APP_MAX_PATH_BYTES` 之上限）——
+ *           ⚠ 这是**第四类限额**（前三条是条目数/条目字节/总字节）⇒ 它同样
+ *           必须在"读载荷之前"拒绝；**越限却被打开成功** ⇒ 报红。
  *------------------------------------------------------------------------------
  *  依赖:   Targets/FuzzTarget.h、Common/FuzzCorpus.h、xgui（公共头）
  *  导出:   BundleTarget()
- *  不变量: 见上（B1–B7）
+ *  不变量: 见上（B1–B8）
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（资源包靶子 + 限额前置自证 + 回归语料钉子）
+ *      2026-10-24  rev2  **第四类限额（路径长度）接线**：`kMaxPathBytes` 原为
+ *                    **死声明**（clang 的 `-Wunused-const-variable` 在 C++ 下
+ *                    才报 ⇒ gcc 构型看不见）⇒ 按其余三条限额的同形把它接进
+ *                    判定（B8）⇒ 断言数只增不减。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -100,6 +107,7 @@ struct BundleObservation {
     bool countLimitExpected = false;  ///< 声明条目数越限 ⇒ 期望限额码
     bool bytesLimitExpected = false;  ///< 某条目声明字节数越限 ⇒ 期望限额码
     bool fileLimitExpected = false;   ///< 文件本身超总字节上限 ⇒ 期望限额码
+    bool pathLimitExpected = false;   ///< 资源路径越限 ⇒ 期望被拒（B8）
     uint64_t declaredCount = 0u;      ///< 声明的条目数
     bool hasFirstEntry = false;       ///< 是否有第一条目可查
     uint32_t firstKind = 0u;          ///< 第一条目的声明种类
@@ -135,6 +143,7 @@ struct BundleScan {
     uint64_t declaredCount = 0u;      ///< 声明的条目数
     bool countLimitExpected = false;  ///< 声明条目数越限
     bool bytesLimitExpected = false;  ///< 某条目声明字节数越限
+    bool pathLimitExpected = false;   ///< 资源路径越限（第四类限额）
     std::vector<BundleEntryView> entries;  ///< 扫到的条目
 };
 
@@ -209,6 +218,13 @@ BundleScan ScanBundle(const uint8_t* data, size_t size) {
         if (!ReadLine(data, size, &pos, &view.path)) {
             break;
         }
+        if (view.path.size() > kMaxPathBytes) {
+            /* ⚠ **第四类限额：资源路径越限**（与层内 `XG_APP_MAX_PATH_BYTES`
+             *   同形）⇒ 引擎必须在"读载荷之前"就拒绝**整个包** ⇒ 这里直接停
+             *   （不再往下走），与条目数/条目字节两条限额同形。 */
+            s.pathLimitExpected = true;
+            return s;
+        }
         if (!ReadLine(data, size, &pos, &kindLine)) {
             break;
         }
@@ -270,6 +286,20 @@ bool bundleCheck(const BundleObservation& o, Violation* v) {
             }
         }
         return true;
+    }
+    /* B8：**路径越限 ⇒ 必须被拒**（第四类限额：资源路径长度）。
+     * ⚠ 走到这里说明打开**成功**了 ⇒ 若载荷里的路径越限（`kMaxPathBytes`
+     *   之上），说明这第四类限额**没有前置** ⇒ 报红。
+     * ⚠ 判据只要求"越限 ⇒ 绝不能被打开成功"，**不**要求特定错误码：层内目前
+     *   对"路径超长"给的是"内容损坏"码（`XG_APP_IO_OPEN_FAILED`），而公共头
+     *   `include/XGUI/App/Resource.h` 的 `@retval` 写的是"超出限额 ⇒
+     *   `XG_OVERFLOW`" ⇒ **该码不一致属层内缺陷（`src/App`，不在本靶子路权
+     *   内）** ⇒ 已登记待裁；此处只钉"越限 ⇒ 不得被接受"这条**可判**的不变量
+     *   ⇒ 既不放宽判据，也不越权改层内行为。 */
+    if (o.pathLimitExpected) {
+        report(v, "BUNDLE_PATH_LIMIT_NOT_ENFORCED",
+               "资源路径越限却打开成功（第四类限额未前置）", 0);
+        return false;
     }
     /* ── 成功分支 ── */
     if (!o.handleWritten) {
@@ -397,6 +427,7 @@ void bundleRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
     obs.countLimitExpected = scan.countLimitExpected;
     obs.bytesLimitExpected = scan.bytesLimitExpected;
     obs.fileLimitExpected = (static_cast<uint64_t>(size) > kMaxBundleBytes);
+    obs.pathLimitExpected = scan.pathLimitExpected;
     obs.declaredCount = scan.declaredCount;
     if (!scan.entries.empty()) {
         obs.hasFirstEntry = true;
