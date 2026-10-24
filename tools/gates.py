@@ -104,6 +104,16 @@ GATES = [
     #   另一种东西"这一族**静默损坏**（此前没有任何机器检查盯着）。
     # ⚠ **无参运行就是判红**（同 lint/coverage 的约定）⇒ 可进通用循环。
     ("G-文档结构", "doc/docstruct.py", "设计篇 Markdown 结构完整性（表格块完整性 ＋ 代码围栏 CommonMark 配对 ＋ 幻影代码块吞表格 ＋ 块引用内孤儿表格行；只读，不写仓库）"),
+    # G-盒式头「导出」字段：**两个口径都要盯**（公共面 ＋ 层内面）。
+    #   · 公共面口径：token 须**全名命中**本头正文（"头在说谎"族的正面判据）。
+    #   · 层内面口径：**只判虚构符号**（散文式「导出」字段 ⇒ 不要求全名命中；
+    #     判据见该工具文件头的六条细则）⇒ 这一族是"小存量、但会再生"，
+    #     工具的价值在**守住未来** ⇒ 必须**常驻**（否则改一次就漏一次）。
+    # ⚠ 两个口径**同一个脚本、不同参数** ⇒ 条目元组允许第 4 个元素（参数列表）。
+    ("G-盒式头", "boxexports.py", "盒式头「导出」字段（**公共面**口径：token 须在本头正文全名命中）"),
+    ("G-盒式头/层内面", "boxexports.py",
+     "盒式头「导出」字段（**层内面**口径：只判虚构符号；散文式写法不要求全名命中）",
+     ("--check", "--scope", "src")),
     ("G-分区", "partcheck.py", "句柄分区号唯一性（代码 ↔ 11 篇 §6.4 权威分配表双向对账）"),
     ("G-覆盖", "coverage.py", "覆盖矩阵统计与 14 篇 §11 统计段一致（数字由工具生成，不得手工填写）"),
     ("G-构建覆盖", "buildcover.py", "构建覆盖面：仓库里有、但任何构建目标都不编译的源文件（差集非空即红并逐个点名；读不到构建树报 77=SKIPPED，不是绿；豁免清单 tools/buildcover_exempt.txt）"),
@@ -482,13 +492,23 @@ def main() -> int:
     print("XGUI 静态门禁")
     print("=" * 68)
     print(f"编排条目：{len(GATES)} 项（口径与 ctest 门禁类条目逐条一致；核对结果见收尾摘要）")
-    for code, script, desc in GATES:
+    for entry in GATES:
+        code, script, desc = entry[0], entry[1], entry[2]
         print(f"  · [{code}] {script} —— {desc}")
     print(f"构建目录：{build_dir}")
-    for code, script, desc in GATES:
+    for entry in GATES:
+        code, script, desc = entry[0], entry[1], entry[2]
+        # ★ 条目元组的**可选第 4 个元素**＝ 该门禁的**额外参数**。
+        #   用途：同一个脚本、**不同口径**（例：`boxexports.py` 的公共面口径与
+        #   层内面口径）⇒ 没有参数就没法在编排里把两个口径都跑到。
+        #   ⚠ 编排 ⇄ ctest 的**一致性判据是集合**（脚本名集合）⇒ 同一脚本出现
+        #     两次**不破坏**该判据（两侧都按"去重后的脚本名"比对）。
+        extra = list(entry[3]) if len(entry) > 3 and entry[3] else []
         path = os.path.join(TOOLS, script)
         gate_args = [sys.executable, path]
-        if script == "abi.py":
+        if extra:
+            gate_args.extend(extra)
+        elif script == "abi.py":
             gate_args.append("--check")
         elif script == "benchgate.py":
             gate_args.append("--check")
@@ -543,7 +563,7 @@ def main() -> int:
 
     # ── 编排 ⇄ ctest 清单核对（收尾摘要必须自报条目数）────────────────────
     ctest_set, why = ctest_gate_scripts(REPO)
-    mine = {script for _code, script, _desc in GATES}
+    mine = {entry[1] for entry in GATES}
     integrity_ok = True
     if ctest_set is None:
         integrity_msg = ("编排核对：**不可判定**（%s）⇒ 不判红" % why)

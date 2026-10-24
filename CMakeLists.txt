@@ -104,8 +104,35 @@ elseif(XGUI_SANITIZE STREQUAL "thread")
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -fPIE)
     add_link_options(-fsanitize=thread -pie)
 elseif(XGUI_SANITIZE STREQUAL "fuzz")
-    add_compile_options(-fsanitize=address,fuzzer -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,fuzzer)
+    # ★ **本分支不挂全局 `-fsanitize=fuzzer`** —— 旗串的作用域见下方
+    #   「libFuzzer 旗串作用域」块。理由：libFuzzer 运行时**自带 `main`**
+    #   ⇒ 全局挂 ⇒ 凡是自带 `main` 的目标在**链接期**报
+    #   `multiple definition of 'main'` ⇒ **整个构型构建失败**
+    #   ⇒ 这条入口此前一直是**构造性坏**的（只交付代码、从未构建成功）。
+endif()
+
+# ─────────────────────────────────────────────────────────────────────────────
+# libFuzzer 旗串的**作用域**（负责人裁定 2026-10-24）
+#
+#   ⚠ **根因**：libFuzzer 运行时**自带 `main`** ⇒ 把 `-fsanitize=fuzzer` **全局**
+#     挂上 ⇒ 凡是自带 `main` 的目标（本仓的测试 / 示例 / 工具共 14 个）在
+#     **链接期**报 `multiple definition of 'main'` ⇒ 整个构型构建失败
+#     ⇒ `-DXGUI_SANITIZE=fuzz` 这条入口一直是**构造性坏**的。
+#
+#   ⇒ **拆成两段**：
+#     · **ASan 部分全局挂** —— ASan **不提供 `main`** ⇒ 不与任何自带 `main` 的
+#       目标冲突；且**库代码也被插桩** ⇒ ASan 看得见**库内**的越界/泄漏
+#       （只插桩靶子的话 ⇒ 靶子里调用库的那段是干净的 ⇒ 漏检）。
+#     · **fuzzer 部分只挂 fuzz 靶子** —— 由 `tests/Fuzz/CMakeLists.txt` 用
+#       `target_compile_options` / `target_link_options` **精确落位**
+#       ⇒ **不污染**其它目标。
+#
+#   ★ 判定依据（负责人实跑）：在**全局**挂 fuzzer 旗的构型里，14 个自带 `main`
+#     的目标全部链接失败；把旗串收窄到 fuzz 靶子后 ⇒ 整棵树构建通过。
+# ─────────────────────────────────────────────────────────────────────────────
+if(XGUI_SANITIZE STREQUAL "fuzz" OR XGUI_FUZZ_LIBFUZZER)
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address)
 endif()
 
 # C++20
@@ -510,6 +537,21 @@ if(Python3_FOUND)
     # ⚠ 它用 **CommonMark 口径**的围栏状态机（带 info 串的围栏行是块内普通文本，
     #   不改状态）⇒ 不会把代码块里的 EBNF `|` 行误判成表格（朴素开关会）。
     list(APPEND XGUI_GATE_SCRIPTS doc/docstruct.py)
+    # G-盒式头「导出」字段：**必须进 ctest 列表**——"头在说谎"那一族（盒式头
+    # 「导出」字段列了不存在的符号）此前**没有常驻检查**⇒ 会再生。
+    # ⚠ tools/boxexports.py 的**默认行为就是判红**（无参运行 = 公共面口径）⇒
+    #   通用循环不传参数也成立 ⇒ 可进 ctest 通用列表。
+    list(APPEND XGUI_GATE_SCRIPTS boxexports.py)
+    # ⚠ **层内面口径必须显式注册**（通用循环**不传参数** ⇒ 只能跑公共面口径）：
+    #   层内盒式头的「导出」字段是**散文式**的 ⇒ 不要求"全名命中"，只判**虚构符号**
+    #   （口径见该工具文件头的六条细则）⇒ 这一族"小存量、但会再生"⇒ 工具的价值
+    #   在**守住未来** ⇒ 必须**常驻**（否则改一次就漏一次）。
+    if(EXISTS "${XGUI_TOOLS_DIR}/boxexports.py")
+        add_test(NAME xgui_gate_boxexports_src
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/boxexports.py"
+                         --check --scope src
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # G-覆盖：**必须进 ctest 列表**——14 篇是覆盖进度的**唯一事实源**，它的统计
     # 数字若与表内状态列漂移，排兵/里程碑/对外汇报都建在错事实上。
     # ⚠ coverage.py 的**默认行为就是判红**（同 lint/ghostapi/abi 的约定）⇒ 通用

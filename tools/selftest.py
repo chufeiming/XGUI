@@ -1372,7 +1372,9 @@ def reg_gates_ctest_consistency(root: str) -> tuple[bool, str]:
     ctest: set[str] = set()
     for text in texts.values():
         ctest |= ctest_gate_scripts(text)
-    mine = {script for _code, script, _desc in gates.GATES}
+    # ★ 条目元组允许**可选第 4 个元素**（该门禁的额外参数）⇒ 这里按**下标**取
+    #   脚本名 ⇒ 两种形状都容忍（改动前是三元组解包，加参数后是四元组）。
+    mine = {entry[1] for entry in gates.GATES}
     only_mine = sorted(mine - ctest)
     only_ctest = sorted(ctest - mine)
     # 自证会咬：抽掉一个门禁的 ctest 登记 ⇒ 必须被抓出来
