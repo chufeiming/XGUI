@@ -67,9 +67,14 @@
  *                       Flex 主轴按逻辑起边量距、Grid 列轨道在 RTL 下镜像 ⇒ 行内
  *                       排列从右到左；垂直轴不变；绝对定位仍不翻转
  *      2026-10-23  rev5  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev6  **Flex 换行落地**（`XG_FLEX_WRAP_*`）：切分规则抽到
+ *                       Layout/Internal/FlexWrap.h（度量与布置共用一份；只在 LTR 生效）
+ *      2026-10-24  rev7  **折行两阶段同源**（P1 整改）：布置后按容器自身尺寸重新
+ *                       度量 ⇒ 度量盒装得下实际内容；订正「不漂移」这一未兑现保证
  *============================================================================*/
 #include "Layout/Internal/AnchorRules.h"
 #include "Layout/Internal/ConstraintStore.h"
+#include "Layout/Internal/FlexWrap.h"
 #include "Layout/Internal/Geometry.h"
 #include "Layout/Internal/LayoutStore.h"
 #include "Layout/Internal/Solver.h"
@@ -582,7 +587,16 @@ int32_t flexAlignOf(const FlexItemMap& items, const LayoutObject& obj, XgHandle 
 
 namespace {
 
-/// Flex 的子项摆放（主轴分配 + justify + 交叉轴 align）。
+/// Flex 的子项摆放（主轴分配 + justify + 交叉轴 align ＋ **折行**）。
+///
+/// ⚠ **折行（`XG_FLEX_WRAP_*`）**：主轴放不下就换行，切分规则见
+///   `Layout/Internal/FlexWrap.h`（度量与布置**共用同一份**）。
+///   · **只在 LTR 生效**：08 篇 §13.3.2 明写「RTL 下的折行点未定义」⇒ RTL
+///     **不折行**（未闭合项）⇒ 本函数**不自行定义** RTL 的折行点。
+///   · **折行点在逻辑主轴上判定**：行盒切分用"距逻辑起边"的距离（与摆放用的
+///     `d` 同一空间）⇒ 镜像只作用在**结果坐标**上 ⇒ 不会**双镜像**。
+///   · **单行时逐位沿用既有语义**（交叉轴尺寸 = 容器交叉轴尺寸 ⇒ 子项拉伸填满
+///     容器）：折行**只在真的折出第二行时**才改变行为。
 void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
                const XgRectF& rect, const std::vector<XgHandle>& children,
                std::vector<XgRectF>& outRects) {
@@ -610,8 +624,6 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
     std::vector<float> growW(count, 0.0f);
     std::vector<float> shrinkW(count, 0.0f);
     float total = 0.0f;
-    float growSum = 0.0f;
-    float shrinkSum = 0.0f;
     for (size_t i = 0u; i < count; ++i) {
         XgFlexItem item = flexItemOf(items, seq[i]);
         float base = item.basis;
@@ -622,64 +634,48 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
         growW[i] = item.grow;
         shrinkW[i] = item.shrink;
         total += base;
-        growSum += item.grow;
-        shrinkSum += item.shrink;
     }
     const float gaps = (count > 1u) ? obj.gap * static_cast<float>(count - 1u) : 0.0f;
     total += gaps;
 
-    /* 剩余空间：先按 grow 伸展，不足则按 shrink 压缩。 */
-    float freeSpace = mainSize - total;
-    if (freeSpace > 0.0f && growSum > 0.0f) {
+    /* ── 折行：行盒切分 ────────────────────────────────────────────────── */
+    const bool wrapOn = (obj.wrap != XG_FLEX_WRAP_NONE) && !isRtlLayout(obj);
+    std::vector<FlexLine> lines;
+    if (wrapOn && mainSize > 0.0f) {
+        std::vector<float> base(count);
+        std::vector<float> crossOf(count);
         for (size_t i = 0u; i < count; ++i) {
-            sizes[i] += freeSpace * (growW[i] / growSum);
+            base[i] = sizes[i];
+            crossOf[i] = knownSizeOf(reg, seq[i], cross);
         }
-        freeSpace = 0.0f;
-    } else if (freeSpace < 0.0f && shrinkSum > 0.0f) {
-        const float need = -freeSpace;
-        for (size_t i = 0u; i < count; ++i) {
-            const float take = need * (shrinkW[i] / shrinkSum);
-            sizes[i] = (sizes[i] > take) ? (sizes[i] - take) : 0.0f;
-        }
-        /* 重新汇总（压缩后各子项尺寸之和 + 间隙）。 */
-        total = gaps;
-        for (size_t i = 0u; i < count; ++i) {
-            total += sizes[i];
-        }
-        freeSpace = mainSize - total;
+        flexBreakLines(base, crossOf, obj.gap, mainSize, lines);
+    }
+    if (lines.size() <= 1u) {
+        /* 单行：主轴内容 = Σ 基准 + 间隙；交叉轴尺寸 = 容器的交叉轴尺寸
+         * （子项拉伸填满容器 ⇒ 与折行落地前的语义**逐位一致**）。 */
+        FlexLine one;
+        one.begin = 0u;
+        one.count = count;
+        one.main = total;
+        one.cross = crossSize;
+        lines.assign(1u, one);
     }
 
-    /* justify：决定起始偏移与额外的项间间距。
-     * ⚠ 偏移量从**逻辑起边**量起（不是物理左边）⇒ RTL 下 JUSTIFY_START 即"贴右"
-     *   （08 篇 §8：START / END 是**逻辑边**，只随方向改变而解释不同）。 */
-    float offset = 0.0f;
-    float extra = 0.0f;
-    const float space = freeSpace;
-    switch (obj.justify) {
-        case XG_FLEX_JUSTIFY_START:
-            offset = 0.0f;
-            break;
-        case XG_FLEX_JUSTIFY_END:
-            offset = space;
-            break;
-        case XG_FLEX_JUSTIFY_CENTER:
-            offset = space * 0.5f;
-            break;
-        case XG_FLEX_JUSTIFY_SPACE_BETWEEN:
-            if (count > 1u) {
-                extra = space / static_cast<float>(count - 1u);
-            }
-            break;
-        case XG_FLEX_JUSTIFY_SPACE_AROUND:
-            extra = space / static_cast<float>(count);
-            offset = extra * 0.5f;
-            break;
-        case XG_FLEX_JUSTIFY_SPACE_EVENLY:
-            extra = space / static_cast<float>(count + 1u);
-            offset = extra;
-            break;
-        default:
-            break;
+    /* 行盒的交叉轴起点：沿交叉轴依次排布；**反向换行**（`XG_FLEX_WRAP_REVERSE`）
+     * 从交叉轴**止边**起排（首行贴止边）⇒ 与 CSS `flex-wrap: wrap-reverse` 同形。 */
+    std::vector<float> lineCrossStart(lines.size(), crossStart);
+    if (obj.wrap == XG_FLEX_WRAP_REVERSE) {
+        float acc = crossStart + crossSize;
+        for (size_t li = 0u; li < lines.size(); ++li) {
+            acc -= lines[li].cross;
+            lineCrossStart[li] = acc;
+        }
+    } else {
+        float acc = crossStart;
+        for (size_t li = 0u; li < lines.size(); ++li) {
+            lineCrossStart[li] = acc;
+            acc += lines[li].cross;
+        }
     }
 
     /* 交叉轴：基线对齐需要所有子项的基线，故先取最大基线。 */
@@ -706,59 +702,140 @@ void placeFlex(const LayoutRegistry& reg, const LayoutObject& obj,
      * 镜像是**精确**的：LTR 下 [x, x+w) 的项在 RTL 下落在 [2c−x−w, 2c−x)（c = 容器
      * 水平中心）⇒ 宽度 / 高度逐位不变，只有位置与顺序翻转。 */
     const bool rtlMain = (main == 0) && isRtlLayout(obj);
-    float d = offset;
-    for (size_t i = 0u; i < count; ++i) {
-        const float mainExtent = sizes[i];
-        const float childCross = knownSizeOf(reg, seq[i], cross);
-        int32_t align = flexAlignOf(items, obj, seq[i]);
-        /* 交叉轴若是**水平轴**（主轴垂直）⇒ 交叉轴对齐是**逻辑**的（与 08 篇
-         * §13.2 的 Stack 口径同款）：RTL 下"起始边"= 右、"终止边"= 左。 */
-        if (cross == 0 && isRtlLayout(obj)) {
-            if (align == kStackAlignStart) {
-                align = kStackAlignEnd;
-            } else if (align == kStackAlignEnd) {
-                align = kStackAlignStart;
+
+    /* 逐**行盒**摆放：剩余空间（grow / shrink）与 justify 都是**行内**的
+     * ⇒ 折行后的每一行各自对齐（CSS 同形）。 */
+    for (size_t li = 0u; li < lines.size(); ++li) {
+        const FlexLine& line = lines[li];
+        const size_t first = line.begin;
+        const size_t n = line.count;
+        if (n == 0u) {
+            continue;
+        }
+        float lineMain = 0.0f;
+        float lineGrow = 0.0f;
+        float lineShrink = 0.0f;
+        for (size_t k = 0u; k < n; ++k) {
+            const size_t i = first + k;
+            lineMain += sizes[i];
+            lineGrow += growW[i];
+            lineShrink += shrinkW[i];
+        }
+        if (n > 1u) {
+            lineMain += obj.gap * static_cast<float>(n - 1u);
+        }
+
+        /* 剩余空间：先按 grow 伸展，不足则按 shrink 压缩（**行内**分配）。 */
+        float freeSpace = mainSize - lineMain;
+        if (freeSpace > 0.0f && lineGrow > 0.0f) {
+            for (size_t k = 0u; k < n; ++k) {
+                const size_t i = first + k;
+                sizes[i] += freeSpace * (growW[i] / lineGrow);
             }
-        }
-        float childCrossStart = crossStart;
-        float childCrossExtent = childCross;
-        if (align == kStackAlignStretch) {
-            childCrossExtent = crossSize;
-        } else if (align == kStackAlignCenter) {
-            childCrossStart = crossStart + (crossSize - childCross) * 0.5f;
-        } else if (align == kStackAlignEnd) {
-            childCrossStart = crossStart + (crossSize - childCross);
-        }
-        /* 基线对齐：把子项的基线对齐到共同基线。 */
-        if (obj.align == XG_FLEX_ALIGN_BASELINE && anyBaseline) {
-            auto it = reg.widgets.find(seq[i]);
-            const float b = (it != reg.widgets.end() && it->second.hasMeasured
-                             && it->second.measured.baseline >= 0.0f)
-                                ? it->second.measured.baseline
-                                : 0.0f;
-            childCrossStart = crossStart + (maxBaseline - b);
-            childCrossExtent = childCross;
+            freeSpace = 0.0f;
+        } else if (freeSpace < 0.0f && lineShrink > 0.0f) {
+            const float need = -freeSpace;
+            for (size_t k = 0u; k < n; ++k) {
+                const size_t i = first + k;
+                const float take = need * (shrinkW[i] / lineShrink);
+                sizes[i] = (sizes[i] > take) ? (sizes[i] - take) : 0.0f;
+            }
+            /* 重新汇总（压缩后各子项尺寸之和 + 间隙）。 */
+            lineMain = (n > 1u) ? obj.gap * static_cast<float>(n - 1u) : 0.0f;
+            for (size_t k = 0u; k < n; ++k) {
+                lineMain += sizes[first + k];
+            }
+            freeSpace = mainSize - lineMain;
         }
 
-        XgRectF out = rect;
-        if (main == 0) {
-            out.origin.x = rtlMain ? (mainStart + mainSize - d - mainExtent) : (mainStart + d);
-            out.origin.y = childCrossStart;
-            out.size.width = mainExtent;
-            out.size.height = childCrossExtent;
-        } else {
-            out.origin.x = childCrossStart;
-            out.origin.y = mainStart + d;
-            out.size.width = childCrossExtent;
-            out.size.height = mainExtent;
+        /* justify：决定起始偏移与额外的项间间距。
+         * ⚠ 偏移量从**逻辑起边**量起（不是物理左边）⇒ RTL 下 JUSTIFY_START 即"贴右"
+         *   （08 篇 §8：START / END 是**逻辑边**，只随方向改变而解释不同）。 */
+        float offset = 0.0f;
+        float extra = 0.0f;
+        const float space = freeSpace;
+        switch (obj.justify) {
+            case XG_FLEX_JUSTIFY_START:
+                offset = 0.0f;
+                break;
+            case XG_FLEX_JUSTIFY_END:
+                offset = space;
+                break;
+            case XG_FLEX_JUSTIFY_CENTER:
+                offset = space * 0.5f;
+                break;
+            case XG_FLEX_JUSTIFY_SPACE_BETWEEN:
+                if (n > 1u) {
+                    extra = space / static_cast<float>(n - 1u);
+                }
+                break;
+            case XG_FLEX_JUSTIFY_SPACE_AROUND:
+                extra = space / static_cast<float>(n);
+                offset = extra * 0.5f;
+                break;
+            case XG_FLEX_JUSTIFY_SPACE_EVENLY:
+                extra = space / static_cast<float>(n + 1u);
+                offset = extra;
+                break;
+            default:
+                break;
         }
-        out.size.width = (out.size.width > 0.0f) ? out.size.width : 0.0f;
-        out.size.height = (out.size.height > 0.0f) ? out.size.height : 0.0f;
 
-        /* 反方向：写回到原序号。 */
-        const size_t slot = flexIsReversed(obj) ? (count - 1u - i) : i;
-        outRects[slot] = out;
-        d += mainExtent + obj.gap + extra;
+        float d = offset;
+        for (size_t k = 0u; k < n; ++k) {
+            const size_t i = first + k;
+            const float mainExtent = sizes[i];
+            const float childCross = knownSizeOf(reg, seq[i], cross);
+            int32_t align = flexAlignOf(items, obj, seq[i]);
+            /* 交叉轴若是**水平轴**（主轴垂直）⇒ 交叉轴对齐是**逻辑**的（与 08 篇
+             * §13.2 的 Stack 口径同款）：RTL 下"起始边"= 右、"终止边"= 左。 */
+            if (cross == 0 && isRtlLayout(obj)) {
+                if (align == kStackAlignStart) {
+                    align = kStackAlignEnd;
+                } else if (align == kStackAlignEnd) {
+                    align = kStackAlignStart;
+                }
+            }
+            float childCrossStart = lineCrossStart[li];
+            float childCrossExtent = childCross;
+            if (align == kStackAlignStretch) {
+                childCrossExtent = line.cross;  /* 拉伸填满**本行**的交叉轴 */
+            } else if (align == kStackAlignCenter) {
+                childCrossStart = lineCrossStart[li] + (line.cross - childCross) * 0.5f;
+            } else if (align == kStackAlignEnd) {
+                childCrossStart = lineCrossStart[li] + (line.cross - childCross);
+            }
+            /* 基线对齐：把子项的基线对齐到共同基线。 */
+            if (obj.align == XG_FLEX_ALIGN_BASELINE && anyBaseline) {
+                auto it = reg.widgets.find(seq[i]);
+                const float b = (it != reg.widgets.end() && it->second.hasMeasured
+                                 && it->second.measured.baseline >= 0.0f)
+                                    ? it->second.measured.baseline
+                                    : 0.0f;
+                childCrossStart = lineCrossStart[li] + (maxBaseline - b);
+                childCrossExtent = childCross;
+            }
+
+            XgRectF out = rect;
+            if (main == 0) {
+                out.origin.x = rtlMain ? (mainStart + mainSize - d - mainExtent) : (mainStart + d);
+                out.origin.y = childCrossStart;
+                out.size.width = mainExtent;
+                out.size.height = childCrossExtent;
+            } else {
+                out.origin.x = childCrossStart;
+                out.origin.y = mainStart + d;
+                out.size.width = childCrossExtent;
+                out.size.height = mainExtent;
+            }
+            out.size.width = (out.size.width > 0.0f) ? out.size.width : 0.0f;
+            out.size.height = (out.size.height > 0.0f) ? out.size.height : 0.0f;
+
+            /* 反方向：写回到原序号。 */
+            const size_t slot = flexIsReversed(obj) ? (count - 1u - i) : i;
+            outRects[slot] = out;
+            d += mainExtent + obj.gap + extra;
+        }
     }
 }
 
@@ -1021,7 +1098,10 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
         float crossMax = 0.0f;
         float growSum = 0.0f;
         float shrinkSum = 0.0f;
-        for (XgHandle child : kids) {
+        std::vector<float> baseMain(kids.size(), 0.0f);
+        std::vector<float> crossOf(kids.size(), 0.0f);
+        for (size_t i = 0u; i < kids.size(); ++i) {
+            const XgHandle child = kids[i];
             const XgFlexItem item = flexItemOf(items, child);
             auto it = childResults.find(child);
             const XgMeasureResult cr = (it != childResults.end())
@@ -1035,6 +1115,8 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
             } else if (base <= 0.0f) {
                 base = childMain;
             }
+            baseMain[i] = base;
+            crossOf[i] = childCross;
             mainTotal += base;
             if (childCross > crossMax) {
                 crossMax = childCross;
@@ -1046,7 +1128,40 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
                                ? obj->gap * static_cast<float>(kids.size() - 1u)
                                : 0.0f;
         mainTotal += gaps;
-        if (availMain >= 0.0f && mainTotal > availMain && shrinkSum > 0.0f
+        /* ── 折行：溢出换行 ⇒ 首选主轴尺寸取"**最宽的一行**"（折行替代表溢出的
+         * 首选宽度），首选交叉轴尺寸取"**各行交叉尺寸之和**"（容器随行数增长）。
+         * 切分规则与布置阶段**共用同一份**（Layout/Internal/FlexWrap.h）——
+         * ⚠ **规则共享只是必要条件**：两阶段还必须收到**同一个可用主轴尺寸**
+         * （此处按**调用方给的可用尺寸**、布置阶段按**容器自身尺寸** ⇒ 两者不等
+         * 时"有几行"仍会漂）⇒ 布置完成后由 `refreshWrapMeasureBox` 按容器自身
+         * 尺寸**重新度量**（同源 ⇒ 同一行盒切分）⇒ 度量盒必然装得下实际内容。
+         * ⚠ **只在 LTR 生效**（RTL 折行点未定义）。 */
+        const bool wrapOn = (obj->wrap != XG_FLEX_WRAP_NONE) && !isRtlLayout(*obj);
+        bool folded = false;
+        if (wrapOn && availMain > 0.0f) {
+            /* 反向主轴（`ROW_REVERSE` / `COLUMN_REVERSE`）下布置阶段摆的是**倒序
+             * 序列** ⇒ 折行也必须按同一序列切分，否则两阶段的"行数"会漂移。 */
+            if (flexIsReversed(*obj)) {
+                std::reverse(baseMain.begin(), baseMain.end());
+                std::reverse(crossOf.begin(), crossOf.end());
+            }
+            std::vector<FlexLine> lines;
+            flexBreakLines(baseMain, crossOf, obj->gap, availMain, lines);
+            if (lines.size() > 1u) {
+                folded = true;
+                float widest = 0.0f;
+                float crossTotal = 0.0f;
+                for (const FlexLine& line : lines) {
+                    if (line.main > widest) {
+                        widest = line.main;
+                    }
+                    crossTotal += line.cross;
+                }
+                mainTotal = widest;
+                crossMax = crossTotal;
+            }
+        }
+        if (!folded && availMain >= 0.0f && mainTotal > availMain && shrinkSum > 0.0f
             && mode == XG_MEASURE_PREFERRED) {
             /* 空间不足且可压缩 ⇒ 按 shrink 权重压缩（首选尺寸的上界）。 */
             const float need = mainTotal - availMain;
@@ -1126,6 +1241,61 @@ XgMeasureResult measureNode(const LayoutRegistry& reg,
     result.width = width;
     result.height = height;
     return result;
+}
+
+/// 折行容器：**用容器自身的主轴尺寸**重新度量一次，令容器自报的度量盒
+/// 装得下实际摆出的内容。
+///
+/// @param[in,out] reg   句柄表（写入容器的度量结果）。
+/// @param[in,out] node  容器节点（写入其度量盒）。
+/// @param[in]     rect  容器本次的布置矩形（容器自身主轴尺寸的来源）。
+///
+/// @note **为什么需要**：度量阶段按**调用方给的可用尺寸**切行、布置阶段按
+///       **容器自身尺寸**切行 ⇒ 两者不等时（先无界度量、再赋确定尺寸）"有几行"
+///       会漂 ⇒ 容器自报 20 高、实际摆出 40 高 ⇒ 第二行溢出容器自身的度量盒。
+/// @note **同源**：此处用**容器自身的主轴尺寸**重新度量 —— 与布置阶段**同一
+///       约束**、**同一份折行规则**（Layout/Internal/FlexWrap.h）⇒ **同一行盒
+///       切分** ⇒ 度量盒必然装得下实际内容。
+/// @note **只许长大**：仅当新的交叉尺寸**大于**既有交叉尺寸时才采纳 ⇒ 既有
+///       首选尺寸语义不动；单行时新值不大于既有值 ⇒ 不触发 ⇒ 08 篇 §13.3.4
+///       「单行逐位沿用既有语义」不受影响。
+void refreshWrapMeasureBox(LayoutRegistry& reg, WidgetNode& node, const XgRectF& rect) {
+    const LayoutObject* obj = boundLayoutOf(reg, node);
+    if (obj == nullptr || !isFlexKind(obj->kind)) {
+        return;  /* 非 Flex 容器 ⇒ 无折行可言 */
+    }
+    if (obj->wrap == XG_FLEX_WRAP_NONE || isRtlLayout(*obj)) {
+        return;  /* 不折行 / RTL（折行点未定义）⇒ 行为不变 */
+    }
+    if (!node.hasMeasured) {
+        return;  /* 从未度量过 ⇒ 没有"自报的度量盒"可对齐 */
+    }
+    const int32_t main = flexMainAxis(*obj);
+    const float ownMain = (main == 0) ? rect.size.width : rect.size.height;
+    if (ownMain <= 0.0f) {
+        return;  /* 容器自身的主轴尺寸未知 ⇒ 无从同源 */
+    }
+    /* 子项的已度量尺寸（与度量阶段同一来源：子项自身的度量结果）。 */
+    std::vector<XgHandle> kids;
+    collectOrderedChildren(reg, *obj, kids);
+    std::unordered_map<XgHandle, XgMeasureResult> childResults;
+    childResults.reserve(kids.size() * 2u);
+    for (XgHandle child : kids) {
+        childResults[child] = XgMeasureResult{knownSizeOf(reg, child, 0),
+                                              knownSizeOf(reg, child, 1), -1.0f};
+    }
+    /* 主轴按**容器自身尺寸**（= 布置阶段的约束），交叉轴按**无界**（容器比内容
+     * 矮时不得截断 ⇒ 度量盒要装得下内容）。 */
+    const float availWidth = (main == 0) ? ownMain : -1.0f;
+    const float availHeight = (main == 1) ? ownMain : -1.0f;
+    const XgMeasureResult fresh =
+        measureNode(reg, childResults, node.handle, availWidth, availHeight,
+                    XG_MEASURE_PREFERRED);
+    const float freshCross = (main == 0) ? fresh.height : fresh.width;
+    float& oldCross = (main == 0) ? node.measured.height : node.measured.width;
+    if (freshCross > oldCross) {
+        oldCross = freshCross;  /* 度量盒只许长大，不许缩水 */
+    }
 }
 
 /// 收集子树（显式栈；深度超限返回 XG_LAYOUT_DEPTH_LIMIT）。
@@ -1386,6 +1556,23 @@ XgStatus arrangeSubtree(LayoutRegistry& reg, XgHandle widget,
             }
             rects[kids[i]] = kidRects[i];
         }
+    }
+
+    /* ── 折行容器：把"自报的度量盒"与"实际摆出的内容"对齐（同源） ──────────────
+     * ⚠ **自下而上**（反向遍历）：父容器的重新度量要用子容器**已对齐**的度量盒
+     * ⇒ 逐层向上 ⇒ 每层容器的度量盒都装得下自己的实际内容。
+     */
+    for (size_t i = visits.size(); i > 0u; --i) {
+        const Visit& v = visits[i - 1u];
+        auto nodeIt = reg.widgets.find(v.widget);
+        if (nodeIt == reg.widgets.end()) {
+            continue;
+        }
+        auto rectIt = rects.find(v.widget);
+        if (rectIt == rects.end()) {
+            continue;
+        }
+        refreshWrapMeasureBox(reg, nodeIt->second, rectIt->second);
     }
     return XG_OK;
 }
