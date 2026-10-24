@@ -23,13 +23,19 @@
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/handle、core/thread、core/mem
  *  导出:   XgSurface_Create/Destroy/AskFormat/AskNativeHandle/AskPixelBuffer/
-*          Present/AskLost
+ *          Present/AskLost/AskGeometry/Resize
  *  不变量: 句柄世代号单调递增不复用；表面记录与后端记录一一对应
  *  线程:   ctx-confined（表面属创建它的线程；跨线程访问返回 XG_WRONG_THREAD）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：表面层）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **新增公共导出** `XgSurface_AskGeometry` / `XgSurface_Resize`
+ *                      （批次 9b · 议题三）：**薄转发**层内 `XgI_SurfaceAskGeometry` /
+ *                      `XgI_SurfaceResize`（不复制逻辑、不改既有语义）⇒ 尺寸查询与
+ *                      尺寸变更首次有了**公共入口**（此前只能走私有接口）；
+ *                      几何类型 `XgSurfaceGeometry` 同批**迁入公共面**
+ *                      （`XGUI/Platform/Surface.h`）⇒ 公共面是**唯一定义处**。
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -468,4 +474,24 @@ XgStatus XgSurface_AskLost(XgHandle surface, bool* lost) {
         return XG_BAD_PARAM;
     }
     return XgI_SurfaceAskLost(surface, lost);
+}
+
+XgStatus XgSurface_AskGeometry(XgHandle surface, XgSurfaceGeometry* out) {
+    /* **薄转发**：层内 `XgI_SurfaceAskGeometry`（本文件上方）已含完整语义
+     *   （out 空 ⇒ XG_BAD_PARAM；句柄悬空 ⇒ XG_STALE_HANDLE；跨线程 ⇒
+     *   XG_WRONG_THREAD；**成功才写** out）⇒ 此处**不复制逻辑**、不改语义。 */
+    return XgI_SurfaceAskGeometry(surface, out);
+}
+
+XgStatus XgSurface_Resize(XgHandle surface, uint32_t width, uint32_t height,
+                           XgSurfaceGeometry* out) {
+    /* **薄转发**：层内 `XgI_SurfaceResize`（本文件上方）已含完整语义
+     *   （尺寸为 0 ⇒ XG_RANGE；句柄悬空 ⇒ XG_STALE_HANDLE；跨线程 ⇒
+     *   XG_WRONG_THREAD；无后端 ⇒ XG_PLATFORM_NO_BACKEND；后端负责重建缓冲
+     *   并回报新几何）⇒ 此处**只补一条公共面契约**：**out 不可空**
+     *   （尺寸变更必须"明确报告"新几何，否则调用方拿到的是一个悄悄变样的表面）。 */
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    return XgI_SurfaceResize(surface, width, height, out);
 }

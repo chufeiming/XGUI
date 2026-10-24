@@ -63,6 +63,14 @@
  *                      `XG_ROLE_TABS_DEFAULT`（`XGUI/Widget/Tabs.h`），
  *                      **不改任何既有签名/枚举值/结构体字段** ⇒ 随之重拍快照
  *                      （旧基线不留：同版本名只对应一套 ABI）。
+ *      2026-10-24  rev9  **升 minor 0.12.0 → 0.13.0**（批次 9b 公共面冻结落地 · 议题三）：
+ *                      `XGUI/Platform/Surface.h` **纯追加**——几何类型 `XgSurfaceGeometry`
+ *                      由**层内私有头迁入**（公共面是**唯一定义处** ⇒ 不造"同名两份
+ *                      真相"；字段名/顺序/类型**逐字不变** ⇒ 布局不变）＋ 像素序宏
+ *                      `XG_PIXEL_ORDER_*` 一并迁入（通道序代码已是公共 ABI）＋ 两个
+ *                      新导出 `XgSurface_AskGeometry` / `XgSurface_Resize`（薄转发，
+ *                      **不落桩**），**不改任何既有签名/枚举值/字段** ⇒ 随之重拍快照
+ *                      （旧基线不留：同版本名只对应一套 ABI）。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H
@@ -78,7 +86,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 12
+#define XGUI_VERSION_MINOR 13
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

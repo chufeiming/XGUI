@@ -8,7 +8,7 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **为什么要有这个私有头**：公共头是冻结的 C ABI 面，而"像素缓冲归谁"、
- *      "尺寸变更怎么报告"、"窗口的设备变换从哪来"这三件事在公共头里没有表达位置。
+ *      "窗口的设备变换从哪来"这两件事在公共头里没有表达位置。
  *      塞进公共头会破坏冻结面，故由 L1 内部承载；守住一条底线：**公共 API 能
  *      问出的事实，公共 API 一律能问**，私有面只承载公共面表达不了的部分。
  *      **后端操作表已独立成 `Backend.h`**：vtable（04 篇 §4.2 的形态）、后端条目
@@ -24,6 +24,8 @@
  *      **尺寸变更 = 重建 + 明确报告**：不原地扩容（旧缓冲的内容与新尺寸错配），
  *      而是另建缓冲、释放旧缓冲，递增重建计数并回报新尺寸/步长/格式，
  *      调用方据此知道"像素内容已被重置"，而不是拿到一个悄悄变样的表面。
+ *      （**公共面已有对应导出** `XgSurface_AskGeometry` / `XgSurface_Resize`
+ *      ⇒ 本文件只承载其实现；几何类型 `XgSurfaceGeometry` 已迁入公共面）
  *
  *      **后端发现不做静默降级**：显式指定的后端不可用即返回
  *      `XG_PLATFORM_NO_BACKEND` 并给出原因；自动探测链走完同样返回该码。
@@ -41,6 +43,11 @@
  *      2026-10-22  rev2  后端操作表/条目/原始事件通道迁出至 `Internal/Backend.h`
  *                      （公共面零改动；不触发 ABI 冻结）
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  批次 9b · 议题三：几何类型 `XgSurfaceGeometry` **迁入公共面**
+ *                      （`XGUI/Platform/Surface.h`）⇒ 本文件经 `Backend.h` 间接
+ *                      include 公共面那一份；本文件声明的两个私有函数成为公共面
+ *                      `XgSurface_AskGeometry` / `XgSurface_Resize` 的**转发目标**
+ *                      ⇒ 「公共头无对应 API」的旧注释与说明同步订正。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_INTERNAL_SURFACEIMPL_H
 #define XGUI_PLATFORM_INTERNAL_SURFACEIMPL_H
@@ -93,7 +100,8 @@ XgStatus XgI_SurfaceAskNative(XgHandle surface, const void** out);
 XgStatus XgI_SurfacePresent(XgHandle surface, uint32_t flags);
 XgStatus XgI_SurfaceAskLost(XgHandle surface, bool* lost);
 
-/** 尺寸变更：重建缓冲并明确回报新几何（私有；公共头无对应 API，见契约缺口） */
+/** 尺寸变更：重建缓冲并明确回报新几何（层内实现；公共面 `XgSurface_Resize`
+ *  **薄转发**到此 ⇒ 类型 `XgSurfaceGeometry` 已迁入公共面 `XGUI/Platform/Surface.h`） */
 XgStatus XgI_SurfaceResize(XgHandle surface, uint32_t width, uint32_t height,
                             XgSurfaceGeometry* out);
 XgStatus XgI_SurfaceAskGeometry(XgHandle surface, XgSurfaceGeometry* out);

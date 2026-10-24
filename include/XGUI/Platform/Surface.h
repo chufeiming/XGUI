@@ -20,8 +20,9 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
  *  导出:   XgSurfaceDesc、XG_SURFACE_FORMAT_*、XG_SURFACE_USAGE_*、
- *          XG_SURFACE_PRESENT_*、XgSurface_Create/Destroy/
- *          AskFormat/AskNativeHandle/AskPixelBuffer/Present/AskLost
+ *          XG_SURFACE_PRESENT_*、XG_PIXEL_ORDER_*、XgSurfaceGeometry、
+ *          XgSurface_Create/Destroy/AskFormat/AskNativeHandle/AskPixelBuffer/
+ *          Present/AskLost/AskGeometry/Resize
  *  不变量: 表面尺寸（物理像素）> 0；Present 失败不改变表面有效状态；
  *          同一表面不得并发 Present
  *  线程:   ctx-confined（表面属其创建线程；呈现为同线程同步操作）
@@ -37,10 +38,20 @@
  *      2026-10-24  rev3  「导出」字段订正：删除冗余虚构类型 `XgSurfaceFormat`、
  *                      `XgSurfaceUsage`（真实宏族 `XG_SURFACE_FORMAT_*` /
  *                      `XG_SURFACE_USAGE_*` 已在列）
+ *      2026-10-24  rev4  **追加**（批次 9b 公共面冻结 · 议题三）：
+ *                      `XgSurfaceGeometry` 由**层内私有头迁入本头** —— 公共面是
+ *                      **唯一定义处**（私有头另写一份即成"同名两份真相"：两处漂移
+ *                      时编译期不报错、运行期行为不一致）；像素序宏 `XG_PIXEL_ORDER_*`
+ *                      一并迁入（通道序代码**已是公共 ABI** ⇒ 值域必须**可公开
+ *                      解读**，否则公共面就带上一个宿主读不懂的字段）。
+ *                      另**纯追加**两个导出 `XgSurface_AskGeometry` /
+ *                      `XgSurface_Resize`（薄转发层内既有实现，**不落桩**）。
+ *                      **不改任何既有签名/字段/枚举值** ⇒ 结构体字段布局逐字不变。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_SURFACE_H
 #define XGUI_PLATFORM_SURFACE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "XGUI/Core/Handle.h"
@@ -182,6 +193,76 @@ XgStatus XgSurface_Present(XgHandle surface, uint32_t flags);
  *       **设备/交换链重建**（表面句柄仍有效但后备缓冲失效，须重建表面）。
  */
 XgStatus XgSurface_AskLost(XgHandle surface, bool* lost);
+
+/* ── 表面像素序（通道序；值即 ABI，只追加不复用） ──────────────────────────
+ * ★ 本族宏**由层内私有头迁入**（批次 9b）：迁移前住在
+ *   `src/Platform/Internal/Backend.h` ⇒ 与公共面另写一份即成"同名两份真相"。
+ *   迁移后公共面是**唯一定义处**，私有头只 include 本头。
+ * ---------------------------------------------------------------------- */
+#define XG_PIXEL_ORDER_RGBA 1u  ///< 字节序 R,G,B,A
+#define XG_PIXEL_ORDER_BGRA 2u  ///< 字节序 B,G,R,A（蓝绿红 alpha）
+
+/**
+ * 表面几何快照（尺寸与缓冲布局的一次性读出）。
+ * @note ★ **由层内私有头迁入公共面**（批次 9b · 议题三）：迁移前定义在
+ *       `src/Platform/Internal/Backend.h` ⇒ 公共面若**另写一份**同名同构的类型，
+ *       两处漂移时**编译期不报错、运行期行为不一致**（最难查的一类缺陷）⇒
+ *       公共面是**唯一定义处**，私有头只 include 本头。
+ * @note 字段名、字段顺序与类型**逐字不变** ⇒ 结构体布局不变 ⇒ 库内 ABI 不变。
+ * @note 尺寸一律是**物理像素**（与 `XgSurfaceDesc` 同口径）；逻辑尺寸须由调用方
+ *       按 scaleFactor 换算（04 篇 §6.1）。
+ */
+typedef struct XgSurfaceGeometry {
+    uint32_t width;         ///< 宽（物理像素）
+    uint32_t height;        ///< 高（物理像素）
+    uint32_t bytesPerPixel;  ///< 每像素字节数
+    uint32_t stride;        ///< 行跨度（字节）
+    uint32_t format;        ///< 实际格式位（XG_SURFACE_FORMAT_* 位掩码）
+    uint32_t pixelOrder;    ///< 像素序（XG_PIXEL_ORDER_*）—— **由 format 推导**：
+                            ///<   颜色格式位 R8G8B8A8 ⇒ RGBA、B8G8R8A8 ⇒ BGRA
+                            ///<   ⇒ 与 format **保持一致**，不是可独立写的量
+    uint32_t rebuildCount;  ///< 缓冲重建次数（尺寸变更计数）
+    size_t   byteSize;      ///< 缓冲总字节数
+} XgSurfaceGeometry;
+
+/**
+ * @brief 查询表面几何快照。[STABLE]
+ * @param[in]  surface 表面句柄。
+ * @param[out] out     几何快照（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM    out 为空。
+ * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD 跨线程访问。
+ * @note **失败不写出参**（失败契约默认档 E0）：失败时 `out` 的内容保持调用方原样
+ *       ⇒ 调用方拿不到"半写状态"。
+ * @note 读出的是**当前**几何：尺寸变更后旧缓冲被重建 ⇒ 旧像素指针同时失效
+ *       （同 `XgSurface_AskPixelBuffer` 的 borrowed 约定）。
+ * @see XgSurface_Resize()
+ */
+XgStatus XgSurface_AskGeometry(XgHandle surface, XgSurfaceGeometry* out);
+
+/**
+ * @brief 变更表面尺寸（**重建 ＋ 明确报告**）。[STABLE]
+ * @param[in]  surface 表面句柄。
+ * @param[in]  width   新宽（物理像素；必须 > 0）。
+ * @param[in]  height  新高（物理像素；必须 > 0）。
+ * @param[out] out     新几何快照（**不可空**；失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM            out 为空。
+ * @retval XG_RANGE                width 或 height 为 0。
+ * @retval XG_STALE_HANDLE         句柄悬空（世代号不匹配）。
+ * @retval XG_WRONG_THREAD         跨线程访问。
+ * @retval XG_PLATFORM_NO_BACKEND  平台未初始化/无后端。
+ * @note **失败不写出参**（失败契约默认档 E0）：失败时 `out` 的内容保持调用方原样。
+ * @note **尺寸变更 ＝ 重建 ＋ 明确报告**：不原地扩容（旧缓冲内容与新尺寸错配）
+ *       ⇒ 旧像素缓冲被释放并重建 ⇒ `rebuildCount` 递增 ⇒ 持有旧缓冲指针者失效。
+ * @note `out` **不可空**：尺寸变更必须把新几何**明确报告**给调用方，否则它拿到
+ *       的是一个"悄悄变样"的表面（`XG_BAD_PARAM`）。
+ * @warning 表面属创建它的线程；跨线程使用返回 XG_WRONG_THREAD。
+ * @see XgSurface_AskGeometry()
+ */
+XgStatus XgSurface_Resize(XgHandle surface, uint32_t width, uint32_t height,
+                           XgSurfaceGeometry* out);
 
 #ifdef __cplusplus
 } /* extern "C" */

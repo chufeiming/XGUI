@@ -50,6 +50,11 @@
  *      2026-10-22  rev1  初版（L1 离屏后端落地：内部 vtable 按 04 篇 §4.2 补齐
  *                      窗口/主题/光标/剪贴板/设备/事件源，并立原始事件通道）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **类型迁出**（批次 9b · 议题三）：`XgSurfaceGeometry`
+ *                      与像素序宏 `XG_PIXEL_ORDER_*` **迁入公共面**
+ *                      （`XGUI/Platform/Surface.h`）⇒ 本文件**删除**原定义、
+ *                      改为 include 公共面那一份 ⇒ 避免"同名两份真相"
+ *                      （两处漂移时编译期不报错、运行期行为不一致）；**字段布局不变**。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_INTERNAL_BACKEND_H
 #define XGUI_PLATFORM_INTERNAL_BACKEND_H
@@ -72,9 +77,13 @@
 extern "C" {
 #endif
 
-/* ── 表面像素序（私有；公共面以格式位表达，见 XG_SURFACE_FORMAT_*） ──────── */
-#define XG_PIXEL_ORDER_RGBA 1u  ///< 字节序 R,G,B,A
-#define XG_PIXEL_ORDER_BGRA 2u  ///< 字节序 B,G,R,A（蓝绿红 alpha）
+/* ── 表面像素序（XG_PIXEL_ORDER_*）与表面几何（XgSurfaceGeometry）**已迁入公共面**
+ * ⇒ 本文件**不再定义**它们，只 include 公共面那一份
+ * （`XGUI/Platform/Surface.h`，本文件已 include）——
+ * ★ 理由（批次 9b · 议题三）：公共面若**另写一份**同名同构的定义 ⇒ "同名两份
+ *   真相"（两处漂移时**编译期不报错、运行期行为不一致** ⇒ 极难查）⇒
+ *   **公共面是唯一定义处**，层内私有头只做 include。
+ * ---------------------------------------------------------------------- */
 
 /* ── 平台原始事件（私有；L1 → L5 通道的载体） ──────────────────────────────
  * 平台层**只**产生这类原始事件；把它们翻译成 `XgEvent` 是 L5 的事（04 篇 §4.2：
@@ -106,18 +115,6 @@ typedef struct XgRawEvent {
  * @note 注册入口的线程与调用 `pumpEvents` 的线程相同（ctx-confined）。
  */
 typedef XgStatus (*XgI_RawEventFn)(const XgRawEvent* raw, void* user);
-
-/* ── 表面几何快照（私有；后端与内核之间的缓冲契约） ─────────────────────── */
-typedef struct XgSurfaceGeometry {
-    uint32_t width;         ///< 宽（物理像素）
-    uint32_t height;        ///< 高（物理像素）
-    uint32_t bytesPerPixel;  ///< 每像素字节数
-    uint32_t stride;        ///< 行跨度（字节）
-    uint32_t format;        ///< 实际格式位（像素序在格式位里）
-    uint32_t pixelOrder;    ///< 像素序（XG_PIXEL_ORDER_*）
-    uint32_t rebuildCount;  ///< 缓冲重建次数（尺寸变更计数）
-    size_t   byteSize;      ///< 缓冲总字节数
-} XgSurfaceGeometry;
 
 /* ── 后端操作表（私有；04 篇 §4.2 的形态，公共面不暴露后端类型） ─────────── */
 typedef struct XgBackendOps {

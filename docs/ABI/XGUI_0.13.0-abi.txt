@@ -1317,12 +1317,16 @@ XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	platformName	const char*
 XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	structSize	int32_t
 XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	user	void*
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskFormat	XgHandle surface, uint32_t* format
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskGeometry	XgHandle surface, XgSurfaceGeometry* out
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskLost	XgHandle surface, bool* lost
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskNativeHandle	XgHandle surface, const void** out
 XGUI/Platform/Surface.h	FUNC	XgSurface_AskPixelBuffer	XgHandle surface, const void** outPixels, uint32_t* outStride
 XGUI/Platform/Surface.h	FUNC	XgSurface_Create	const XgSurfaceDesc* desc, XgHandle* out
 XGUI/Platform/Surface.h	FUNC	XgSurface_Destroy	XgHandle surface
 XGUI/Platform/Surface.h	FUNC	XgSurface_Present	XgHandle surface, uint32_t flags
+XGUI/Platform/Surface.h	FUNC	XgSurface_Resize	XgHandle surface, uint32_t width, uint32_t height, XgSurfaceGeometry* out
+XGUI/Platform/Surface.h	MACRO	XG_PIXEL_ORDER_BGRA	2u
+XGUI/Platform/Surface.h	MACRO	XG_PIXEL_ORDER_RGBA	1u
 XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_B8G8R8A8	0x0002u
 XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_DEPTH24	0x0010u
 XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_MSAA4	0x0040u
@@ -1344,6 +1348,14 @@ XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	isWindow	uint8_t
 XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	structSize	int32_t
 XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	usage	uint32_t
 XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	width	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	byteSize	size_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	bytesPerPixel	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	format	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	height	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	pixelOrder	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	rebuildCount	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	stride	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	width	uint32_t
 XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ACCENT	XG_PALETTE_ROLE_ACCENT
 XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ACCENT_TEXT	XG_PALETTE_ROLE_ACCENT_TEXT
 XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ALTERNATE_BASE	XG_PALETTE_ROLE_ALTERNATE_BASE

@@ -38,6 +38,10 @@
  *  变更:
  *      2026-10-22  rev1  初版（L1 离屏后端落地：窗口对象 ＋ 原始事件队列）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-25  rev3  **注释订正**：`pixelOrder` 字段补注"**由 format 推导**"
+ *                      （颜色格式位 `R8G8B8A8` ⇒ RGBA、`B8G8R8A8` ⇒ BGRA）
+ *                      ⇒ 原注释未说明两者关系，读者会误以为通道序可独立于格式位
+ *                      ⇒ **仅注释**，零 ABI 改动（私有头，本就不在 ABI 面上）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_INTERNAL_OFFSCREEN_H
 #define XGUI_PLATFORM_INTERNAL_OFFSCREEN_H
@@ -69,8 +73,8 @@ typedef struct XgOffscreenWindow {
     uint32_t height;        ///< 高（逻辑像素）
     uint32_t bytesPerPixel; ///< 每像素字节数（恒 4：RGBA8/BGRA8）
     uint32_t stride;        ///< 行跨度（字节）
-    uint32_t format;        ///< 实际格式位
-    uint32_t pixelOrder;    ///< 像素序（XG_PIXEL_ORDER_*）
+    uint32_t format;        ///< 实际格式位（颜色格式位决定通道序）
+    uint32_t pixelOrder;    ///< 像素序（XG_PIXEL_ORDER_*，由 format 推导）
     uint64_t rebuildCount;  ///< 缓冲重建次数
     char*    title;         ///< 平台侧标题（owned；离屏无标题栏，仅作平台侧记录）
     int32_t  titleBytes;    ///< 标题字节数（不含结尾 NUL）

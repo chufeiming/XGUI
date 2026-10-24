@@ -82,6 +82,16 @@
  *                       **天然一致**；并以「**纯参数触发的失败路径必须返回真实
  *                       错误码**」钉住"**绝不伪成功**"——本批三者的内部实现**均已
  *                       存在** ⇒ 公共面是**薄转发** ⇒ **不是**"调用必失败"型钉子。
+ *      2026-10-24  rev8  追加**批次 9b 公共面冻结（议题三）**的契约断言
+ *                       （`Batch9bSurfaceGeometryPublicSurfaceIsFrozen`）：钉住
+ *                       ① `XgSurfaceGeometry` **住在公共面**（`XGUI/Platform/Surface.h`）
+ *                       ——**字段偏移逐字钉住**（ABI 的实质是偏移；迁移 ⇒ 布局不变）；
+ *                       ② 像素序宏 `XG_PIXEL_ORDER_*` 的**值**（常量即契约，且它们
+ *                       已随几何类型迁入公共面 ⇒ 值域**可公开解读**）；
+ *                       ③ 两个新导出 `XgSurface_AskGeometry` / `XgSurface_Resize`
+ *                       的**符号存在 ＋ 签名逐字一致**；④ 以「**纯参数触发的失败
+ *                       路径必返回真实错误码**」钉住"绝不伪成功"，并以**逐字节**比对
+ *                       钉住"**失败不写出参**"（默认档 E0）。
  *============================================================================*/
 #include <stddef.h>
 #include <string.h>
@@ -104,6 +114,7 @@
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
 #include "XGUI/Platform/HiDpi.h"
+#include "XGUI/Platform/Surface.h"
 #include "XGUI/Platform/Theme.h"
 #include "XGUI/Render/PaintSink.h"
 #include "XGUI/Shell/Backend.h"
@@ -743,4 +754,71 @@ XG_CONTRACT_TEST(Headers, Batch9aPublicSurfaceAdditionsAreFrozen) {
     XgStatus (*askTransform)(XgHandle, XgDeviceTransform*) = &XgHiDpi_AskTransform;
     (void)askPalette;
     (void)askTransform;
+}
+
+/* ── 批次 9b 议题三：几何类型迁入公共面 ＋ 两个新导出 ─────────────────────── */
+
+XG_CONTRACT_TEST(Headers, Batch9bSurfaceGeometryPublicSurfaceIsFrozen) {
+    /* ① **类型归属**：`XgSurfaceGeometry` 现在**住在公共面**
+     *    （`XGUI/Platform/Surface.h`）⇒ 下面这些 `offsetof` / 赋值即编译期检查：
+     *    若它仍只存在于层内私有头（`src/Platform/Internal/Backend.h`），本用例
+     *    **编不过** ⇒ "公共面是**唯一定义处**"被机器钉住（私有头只 include 它）。 */
+    XgSurfaceGeometry geom;
+    memset(&geom, 0, sizeof(geom));
+
+    /* ② **字段布局逐字钉住**（ABI 的实质是**偏移**）：迁移 ⇒ 布局不变 ⇒
+     *    相对偏移链（与机器字长无关）＋ 末字段 `size_t` 的对齐。
+     *    ⚠ 用**相对偏移**而非绝对偏移 ⇒ 32/64 位机器都成立（绝对偏移是架构事实，
+     *    不该写进契约）。 */
+    CHECK_EQ(offsetof(XgSurfaceGeometry, width), 0);
+    CHECK_EQ(offsetof(XgSurfaceGeometry, height),
+             offsetof(XgSurfaceGeometry, width) + sizeof(uint32_t));
+    CHECK_EQ(offsetof(XgSurfaceGeometry, bytesPerPixel),
+             offsetof(XgSurfaceGeometry, height) + sizeof(uint32_t));
+    CHECK_EQ(offsetof(XgSurfaceGeometry, stride),
+             offsetof(XgSurfaceGeometry, bytesPerPixel) + sizeof(uint32_t));
+    CHECK_EQ(offsetof(XgSurfaceGeometry, format),
+             offsetof(XgSurfaceGeometry, stride) + sizeof(uint32_t));
+    CHECK_EQ(offsetof(XgSurfaceGeometry, pixelOrder),
+             offsetof(XgSurfaceGeometry, format) + sizeof(uint32_t));
+    CHECK_EQ(offsetof(XgSurfaceGeometry, rebuildCount),
+             offsetof(XgSurfaceGeometry, pixelOrder) + sizeof(uint32_t));
+    /* 末字段是 `size_t` ⇒ 整体大小 ＝ 末字段偏移 ＋ 其大小（尾随填充由对齐补齐）。 */
+    CHECK_EQ(sizeof(XgSurfaceGeometry),
+             offsetof(XgSurfaceGeometry, byteSize) + sizeof(size_t));
+    CHECK(offsetof(XgSurfaceGeometry, byteSize) >=
+          offsetof(XgSurfaceGeometry, rebuildCount) + sizeof(uint32_t));
+
+    /* ③ 像素序宏的**值**（常量即契约）：它们随几何类型一并迁入公共面 ⇒
+     *    通道序代码是**公共 ABI** ⇒ 值域**可公开解读**（不留在层内私有面）。 */
+    CHECK_EQ(XG_PIXEL_ORDER_RGBA, 1u);
+    CHECK_EQ(XG_PIXEL_ORDER_BGRA, 2u);
+
+    /* ④ 两个新导出的**符号存在 ＋ 签名逐字一致**（赋值即编译期类型检查：
+     *    签名一变就编不过）。 */
+    XgStatus (*askGeometry)(XgHandle, XgSurfaceGeometry*) = &XgSurface_AskGeometry;
+    XgStatus (*resize)(XgHandle, uint32_t, uint32_t, XgSurfaceGeometry*) = &XgSurface_Resize;
+
+    /* ⑤ ⚠ **绝不伪成功**：两个导出的内部实现**均已存在** ⇒ 公共面是**薄转发**
+     *    ⇒ **不是**"调用必失败"型钉子。改为钉「**纯参数/纯句柄触发的失败路径
+     *    必返回真实错误码**」：下面三条**不依赖任何平台前置状态**（无后端/有后端
+     *    都是同一码）⇒ 实现若伪成功（返 XG_OK）即红。 */
+    CHECK_EQ(askGeometry(XG_HANDLE_NULL, nullptr), static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(askGeometry(XG_HANDLE_NULL, &geom), static_cast<long long>(XG_STALE_HANDLE));
+    CHECK_EQ(resize(XG_HANDLE_NULL, 0u, 0u, nullptr), static_cast<long long>(XG_BAD_PARAM));
+
+    /* ⑥ **失败不写出参**（AGENTS §3.2 默认档 E0）：**逐字节**比对（不是"值没变
+     *    就算"）⇒ 缺陷实现"失败时置零/填垃圾"必红。 */
+    unsigned char expect[sizeof(XgSurfaceGeometry)];
+    memset(expect, 0xA5, sizeof(expect));
+    memset(&geom, 0xA5, sizeof(geom));
+    CHECK(!XG_SUCCEEDED(askGeometry(XG_HANDLE_NULL, &geom)));
+    CHECK_EQ(memcmp(&geom, expect, sizeof(expect)), 0);
+
+    /* ⑦ **既有导出未变**（本批是**纯追加** ＋ **纯迁移**）：既有表面导出**仍是原
+     *    签名**（赋值即编译期类型检查）⇒ 既有 ABI 零破坏。 */
+    XgStatus (*askFormat)(XgHandle, uint32_t*) = &XgSurface_AskFormat;
+    XgStatus (*askPixelBuffer)(XgHandle, const void**, uint32_t*) = &XgSurface_AskPixelBuffer;
+    (void)askFormat;
+    (void)askPixelBuffer;
 }
