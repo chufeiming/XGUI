@@ -27,7 +27,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、core/diag、
  *          widget/interaction、widget/widget、widget/internal/interactionstate
- *  导出:   XgState_*、XG_PRESSED_HOLD_MS、XgInteractionStats、
+ *  导出:   XG_STATE_*、XG_PRESSED_HOLD_MS、XgInteractionStats、
  *          XgGestureBinding、XgDropTarget、XgDropCallbackFn、XgInteraction_*、
  *          XgDropTarget_*
  *  不变量: DISABLED 置位时 HOVERED/ACTIVE/FOCUS_VISIBLE 均未置位；
@@ -42,6 +42,10 @@
  *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *      2026-10-24  rev4  E0 补漏（W-P0）：`AskState` 的入口哨兵写下沉到
  *                       `XG_PROPAGATE` **之后**（写在之前＝写在失败路径上）。
+ *      2026-10-24  rev5  「导出」字段订正：`XgState_*` → `XG_STATE_*`
+ *                       （公共头 Interaction.h rev3 已订正（大小写笔误）⇒ 本 TU
+ *                        的层内字段同步；旧名在全仓**代码**里不存在 ⇒ 层内面
+ *                        「虚构符号」判据命中；**只改注释，逻辑逐字节未变**）
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 

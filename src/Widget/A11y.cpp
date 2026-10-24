@@ -33,7 +33,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、core/diag、
  *          widget/a11y、widget/widget、widget/internal/interactionstate
- *  导出:   XgA11yRole、XgA11yState、XgA11yDescribeFn、XgA11yTreeIssue、
+ *  导出:   XgA11yRole、XG_A11Y_STATE_*、XgA11yDescribeFn、XgA11yTreeIssue、
  *          XgA11yStats、XgA11y_*、XG_ROLE_*_DEFAULT
  *  不变量: 角色创建后不可变（装饰性节点在进入朗读序列前可改）；
  *          a11y 树每个节点至多一个父、父子链接双向一致、无环、id 唯一；
@@ -54,6 +54,10 @@
  *      2026-10-24  rev5  E0 补漏（W-P0）：`AskRole`/`AskState` 的入口哨兵写
  *                       下沉到 `XG_PROPAGATE` **之后**（写在之前＝写在失败路径上
  *                       ⇒ 句柄无效时出参已被改写）；成功路径语义不变。
+ *      2026-10-24  rev6  「导出」字段订正：`XgA11yState` → `XG_A11Y_STATE_*`
+ *                       （公共头 A11y.h rev7 已订正为 `XG_A11Y_STATE_*` ⇒ 本 TU
+ *                        的层内字段同步；旧名在全仓**代码**里不存在 ⇒ 层内面
+ *                        「虚构符号」判据命中；**只改注释，逻辑逐字节未变**）
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/InteractionState.h"
