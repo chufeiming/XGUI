@@ -596,11 +596,36 @@ def _compile_probe(cxx: str, flags: list[str], src: str, exe: str) -> tuple[bool
     return (True, "编译旗 %s" % " ".join(flags))
 
 
+def _probe_env() -> dict:
+    """探针运行用的**净化环境**（屏蔽会改变探针退出码语义的运行时选项）。
+
+    ⚠ **为什么必须净化**（2026-10-25 负责人裁定；组员 W-ASANFULL 实测触发）：
+      本门禁的 L0 判别力自检有**两个**探针：
+        · **转硬版**（`-fno-sanitize-recover=undefined`）⇒ 遇错即止 ⇒ 退出码非 0；
+        · **对照组**（只带 `-fsanitize=undefined`，**可恢复**）⇒ 遇错继续 ⇒ 退出码 0。
+      而 UBSan 的"遇错是否即止"**也可以**由**运行时**选项 `UBSAN_OPTIONS=halt_on_error=1`
+      决定 ⇒ 若**继承**了调用者的这个选项，对照组会被打断（退出码非 0）
+      ⇒ 门禁把"环境差异"读成"旗串没起作用" ⇒ **假红**。
+      （实测：组员导出 `UBSAN_OPTIONS=halt_on_error=1` 后 `xgui_gate_ubsan_gate.py`
+        判红；清空环境后同一构型即 PASS ⇒ 非被测物缺陷。）
+
+    ⇒ **处置**：探针运行时把 `UBSAN_OPTIONS` 里的 `halt_on_error=1` **改写为 0**
+      （其余选项原样保留；未设置则不设置 ⇒ 保持默认值）。
+      ⇒ 于是"转硬/可恢复"的差异**只由编译期旗串决定** ⇒ 门禁测的正是它声称要测的东西。
+    """
+    env = dict(os.environ)
+    raw = env.get("UBSAN_OPTIONS")
+    if raw:
+        env["UBSAN_OPTIONS"] = re.sub(r"halt_on_error\s*=\s*1", "halt_on_error=0", raw)
+    return env
+
+
 def _run_probe(exe: str) -> tuple[int | None, str]:
     """运行探针。返回 (退出码, 输出)。"""
     try:
         proc = subprocess.run([exe], capture_output=True, text=True,
-                              errors="replace", timeout=SELFCHECK_TIMEOUT)
+                              errors="replace", timeout=SELFCHECK_TIMEOUT,
+                              env=_probe_env())
     except subprocess.TimeoutExpired:
         return (None, "探针运行超时（>%ds）" % SELFCHECK_TIMEOUT)
     except OSError as exc:
