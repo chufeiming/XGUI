@@ -24,14 +24,17 @@
  *      可精确表示的步长对齐（1/2、1/4 步进在二进制里是精确值）。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/thread、core/mem
- *  导出:   XgHiDpi_AskScaleFactor/AskPixelRatio/MapToPhysical/MapToLogical/
- *          AskTransform/RoundScale
+ *  导出:   XgHiDpi_Bind、XgHiDpi_AskScaleFactor/AskPixelRatio/MapToPhysical/
+ *          MapToLogical/AskTransform/RoundScale
  *  不变量: 变换快照内 scale > 0；同一窗口至多一个绑定项；映射互为逆运算
  *  线程:   ctx-confined（变换快照属绑定它的线程；查询为只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：HiDPI 层）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **新增公共导出** `XgHiDpi_Bind`：**薄转发**层内
+ *                      `XgI_HiDpiBind`（不复制逻辑、不改既有语义）⇒ 设备变换
+ *                      首次有了**公共绑定入口**（批次 9a 议题二）。
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -161,6 +164,13 @@ void XgI_HiDpiShutdown(void) {
 /* ───────────────────────────────────────────────────────────────────────────
  * 公共 API
  * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgHiDpi_Bind(XgHandle window, const XgDeviceTransform* transform) {
+    /* **薄转发**：层内 `XgI_HiDpiBind`（本文件上方）已含完整语义
+     *   （窗口空/变换空/scale <= 0 ⇒ XG_BAD_PARAM；否则登记或覆盖该窗口的
+     *   变换绑定项）⇒ 此处**不复制逻辑**、不改语义。 */
+    return XgI_HiDpiBind(window, transform);
+}
+
 XgStatus XgHiDpi_AskScaleFactor(XgHandle window, float* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;

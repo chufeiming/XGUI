@@ -36,6 +36,13 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 选项卡控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  **注释订正**（批次 9a 议题四连带项）：`XgITabs_AskRole`
+ *                      的 @note **逐字**改写为——
+ *                      「恒返回 `XG_A11Y_ROLE_TAB_LIST`（≡ 页签栏的 TAB_LIST 角色）
+ *                      ——该宏 `XG_ROLE_TABS_DEFAULT` **曾**缺失（契约缺陷已登记），
+ *                      现由冻结头 `Tabs.h` 以该宏表达 ⇒ 此处直接取枚举值与取宏
+ *                      **等价**（宏体即该枚举值）。」
+ *                      （**只改注释、逻辑不动**：返回值仍是 `XG_A11Y_ROLE_TAB_LIST`）。
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERNAL_CONTROLS_CHROME_TABSIMPL_H
 #define XGUI_WIDGET_INTERNAL_CONTROLS_CHROME_TABSIMPL_H
@@ -96,10 +103,9 @@ XgStatus XgITabs_Measure(XgWidget w, float availWidth, float availHeight,
  * @retval XG_BAD_PARAM out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_WRONG_THREAD 对象不属于当前线程。
- * @note 恒返回 `XG_A11Y_ROLE_TAB_LIST`（≡ 页签栏的 TAB_LIST 角色）——冻结头
- *       `Tabs.h` 的「导出」段列出了 `XG_ROLE_TABS_DEFAULT` 却**未定义**该宏
- *       （其余五个控件头都有），故此处按其说明书的语义直接取枚举值；
- *       补上该宏后二者等价（契约缺陷已登记，冻结面未改）。
+ * @note 恒返回 `XG_A11Y_ROLE_TAB_LIST`（≡ 页签栏的 TAB_LIST 角色）——该宏
+ *       `XG_ROLE_TABS_DEFAULT` **曾**缺失（契约缺陷已登记），现由冻结头
+ *       `Tabs.h` 以该宏表达 ⇒ 此处直接取枚举值与取宏**等价**（宏体即该枚举值）。
  * @note 单个页签的角色是 TAB，但页签在本实现里不是控件（无独立句柄），
  *       故不进 a11y 树（契约缺口，已登记）。
  */

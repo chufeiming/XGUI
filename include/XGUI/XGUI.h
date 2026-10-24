@@ -57,6 +57,12 @@
  *      2026-10-24  rev7  **升 minor 0.10.0 → 0.11.0**（批次 7 公共面落地）：**纯追加**
  *                      `XGUI/Core/Scope.h` ＋ `XGUI/Shell/Backend.h`；**不改既有签名**。
  *                      minor 并重拍快照（旧基线不留）。
+ *      2026-10-24  rev8  **升 minor 0.11.0 → 0.12.0**（批次 9a 公共面冻结落地）：
+ *                      **纯追加**三条——`XgPlatform_AskTheme`（`XGUI/Platform/Theme.h`）、
+ *                      `XgHiDpi_Bind`（`XGUI/Platform/HiDpi.h`）、
+ *                      `XG_ROLE_TABS_DEFAULT`（`XGUI/Widget/Tabs.h`），
+ *                      **不改任何既有签名/枚举值/结构体字段** ⇒ 随之重拍快照
+ *                      （旧基线不留：同版本名只对应一套 ABI）。
  *============================================================================*/
 #ifndef XGUI_XGUI_H
 #define XGUI_XGUI_H
@@ -72,7 +78,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 11
+#define XGUI_VERSION_MINOR 12
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

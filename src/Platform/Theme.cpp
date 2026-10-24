@@ -22,7 +22,8 @@
  *      "无图标"路径，而不是把一个空图当成真图标画出来。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status
- *  导出:   XgPlatformTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/AskGeneration/Refresh
+ *  导出:   XgPlatform_AskTheme、XgPlatformTheme_AskPalette/AskFont/AskIcon/
+ *          AskPixelMetric/AskGeneration/Refresh
  *  不变量: 调色板下标即 XgPaletteRole 值；角色数恒为 24；代次单调不减
  *  线程:   ctx-confined（主题属平台线程；查询为只读快照）
  *------------------------------------------------------------------------------
@@ -30,6 +31,9 @@
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：主题层）
  *      2026-10-24  rev2  XgPlatformTheme_AskIcon 的失败路径**不再写出参**
  *                      （AGENTS §3.2「失败不写出参」/ 01 篇 §6 出参语义表）
+ *      2026-10-24  rev3  **新增公共导出** `XgPlatform_AskTheme`：**薄转发**层内
+ *                      `XgI_ThemeHandle`（不复制逻辑、不改既有语义）⇒ 主题句柄
+ *                      首次有了**公共取得入口**（批次 9a 议题一）。
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -106,6 +110,13 @@ XgStatus resolveTheme(XgHandle theme) {
 /* ───────────────────────────────────────────────────────────────────────────
  * 公共 API
  * ──────────────────────────────────────────────────────────────────────── */
+XgStatus XgPlatform_AskTheme(XgHandle* out) {
+    /* **薄转发**：层内 `XgI_ThemeHandle`（本文件下方）已含完整语义
+     *   （out 空 ⇒ XG_BAD_PARAM；无后端 ⇒ XG_PLATFORM_NO_BACKEND；否则写出
+     *   XG_PARTITION_THEME 分区的主题句柄）⇒ 此处**不复制逻辑**、不改语义。 */
+    return XgI_ThemeHandle(out);
+}
+
 XgStatus XgPlatformTheme_AskPalette(XgHandle theme, XgPalette* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;

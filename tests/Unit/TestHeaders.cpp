@@ -73,6 +73,15 @@
  *                          注入各写一段）⇒ 违反互斥路权 ⇒ 已**收归负责人独占**
  *                          （AGENTS §3.5）⇒ 收口时按名核对三条钉子**并存、无重复
  *                          include、互不覆盖**。
+ *      2026-10-24  rev7  追加**批次 9a 公共面冻结**的契约断言
+ *                       （`Batch9aPublicSurfaceAdditionsAreFrozen`）：钉住
+ *                       ① `XgPlatform_AskTheme`（主题句柄的**公共取得入口**）的
+ *                       **符号存在 ＋ 签名逐字一致**；② `XgHiDpi_Bind`（设备变换的
+ *                       **公共绑定入口**）同上；③ `XG_ROLE_TABS_DEFAULT` 的**值**
+ *                       （常量即契约）⇒ 与实现侧本就取的 `XG_A11Y_ROLE_TAB_LIST`
+ *                       **天然一致**；并以「**纯参数触发的失败路径必须返回真实
+ *                       错误码**」钉住"**绝不伪成功**"——本批三者的内部实现**均已
+ *                       存在** ⇒ 公共面是**薄转发** ⇒ **不是**"调用必失败"型钉子。
  *============================================================================*/
 #include <stddef.h>
 #include <string.h>
@@ -94,6 +103,8 @@
 #include "XGUI/Layout/Anchor.h"
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
+#include "XGUI/Platform/HiDpi.h"
+#include "XGUI/Platform/Theme.h"
 #include "XGUI/Render/PaintSink.h"
 #include "XGUI/Shell/Backend.h"
 #include "XGUI/Shell/Menu.h"
@@ -103,6 +114,7 @@
 #include "XGUI/Shell/Tray.h"
 #include "XGUI/Text/Font.h"
 #include "XGUI/Text/FontDb.h"
+#include "XGUI/Widget/Tabs.h"
 #include "XGUI/Widget/Widget.h"
 
 #ifdef __cplusplus
@@ -685,4 +697,50 @@ XG_CONTRACT_TEST(Headers, Batch7PopupInjectionPublicSurfaceIsFrozen) {
      *    没有把呈现者/驱动者塞进旧签名）；其 `XG_UNSUPPORTED` 档未变。 */
     XgStatus (*showContext)(XgMenu, XgWindow, int32_t, int32_t) = &XgMenu_ShowContext;
     CHECK(!XG_SUCCEEDED(showContext(XG_HANDLE_NULL, XG_HANDLE_NULL, 0, 0)));
+}
+
+/* ── 批次 9a 议题一/二/四：三条纯追加公共面的契约 ─────────────────────────── */
+
+XG_CONTRACT_TEST(Headers, Batch9aPublicSurfaceAdditionsAreFrozen) {
+    /* ① 新增导出的**符号存在 ＋ 签名逐字一致**被钉住（赋值即编译期类型检查：
+     *    签名一变就编不过）。
+     *   议题一 `XgPlatform_AskTheme`（`XGUI/Platform/Theme.h`）：主题句柄的**公共
+     *    取得入口**（此前主题链对宿主"是死的"——六个 `XgPlatformTheme_*` 查询都要
+     *    先有主题句柄，而公共面**取不到**它）。
+     *   议题二 `XgHiDpi_Bind`（`XGUI/Platform/HiDpi.h`）：设备变换的**公共绑定入口**
+     *    （此前窗口实现方必须调层内私有的 `XgI_HiDpiBind` ⇒ HiDPI 全线不可用）。 */
+    XgStatus (*askTheme)(XgHandle*) = &XgPlatform_AskTheme;
+    XgStatus (*bind)(XgHandle, const XgDeviceTransform*) = &XgHiDpi_Bind;
+
+    /* ② 议题四 `XG_ROLE_TABS_DEFAULT`：**常量即契约** ⇒ 断言其**值**
+     *    （宏体即 `XG_A11Y_ROLE_TAB_LIST` ⇒ 与实现侧本就取的值**天然一致**；
+     *    宏体亦进 ABI 快照 ⇒ 值被机械钉住）。 */
+    CHECK_EQ(XG_ROLE_TABS_DEFAULT, XG_A11Y_ROLE_TAB_LIST);
+
+    /* ③ ⚠ **绝不伪成功**：本批三者的内部实现**均已存在** ⇒ 公共面是**薄转发**
+     *    ⇒ **不是**"调用必失败"型钉子（那会与真实实现直接矛盾）。改为钉
+     *    「**失败路径必返回真实错误码**」：下面两条**纯参数触发**、**不依赖任何
+     *    平台前置状态**（无后端/有后端都是同一码）⇒ 实现若伪成功（返 XG_OK）即红。 */
+    CHECK_EQ(askTheme(nullptr), static_cast<long long>(XG_BAD_PARAM));
+    CHECK_EQ(bind(XG_HANDLE_NULL, nullptr), static_cast<long long>(XG_BAD_PARAM));
+
+    /* ④ **失败不写出参**（AGENTS §3.2）：**状态无关**写法（桩态/实现态/有无后端
+     *    都成立）：成功 ⇒ 出参必被写；失败 ⇒ 出参**逐位**未被改写
+     *    （缺陷实现"失败时置零/置 NULL"必红）。 */
+    const XgHandle sentinel = XgHandle_Make(0x5A5Au, 0x5Au, 0x5A5A5Au);
+    XgHandle themeOut = sentinel;
+    const XgStatus themeStatus = askTheme(&themeOut);
+    if (XG_SUCCEEDED(themeStatus)) {
+        CHECK_NE(themeOut, sentinel);   /* 成功 ⇒ 出参必被写 */
+    } else {
+        CHECK_EQ(themeOut, sentinel);   /* 失败 ⇒ 出参逐位未变 */
+    }
+
+    /* ⑤ **既有导出未变**（本批是**纯追加**，不是改既有签名）：既有主题查询与
+     *    变换查询**仍是原签名**（赋值即编译期类型检查）。
+     *    ⚠ 此处**不断言**其返回值（既有查询的失败码属各自契约，由行为测试覆盖）。 */
+    XgStatus (*askPalette)(XgHandle, XgPalette*) = &XgPlatformTheme_AskPalette;
+    XgStatus (*askTransform)(XgHandle, XgDeviceTransform*) = &XgHiDpi_AskTransform;
+    (void)askPalette;
+    (void)askTransform;
 }

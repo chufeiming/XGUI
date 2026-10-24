@@ -1241,6 +1241,7 @@ XGUI/Platform/HiDpi.h	ENUM	XgHiDpiRoundMode	XG_ROUND_QUARTER	XG_HIDI_ROUND_QUART
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskPixelRatio	XgHandle window, float* out
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskScaleFactor	XgHandle window, float* out
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskTransform	XgHandle window, XgDeviceTransform* out
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_Bind	XgHandle window, const XgDeviceTransform* transform
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_MapToLogical	XgHandle window, float inX, float inY, float* outX, float* outY
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_MapToPhysical	XgHandle window, float inX, float inY, float* outX, float* outY
 XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_RoundScale	float raw, uint32_t mode, float* out
@@ -1405,6 +1406,7 @@ XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskIcon	XgHandle theme, uint32_t icon
 XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskPalette	XgHandle theme, XgPalette* out
 XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskPixelMetric	XgHandle theme, uint32_t metric, int32_t* out
 XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_Refresh	XgHandle theme
+XGUI/Platform/Theme.h	FUNC	XgPlatform_AskTheme	XgHandle* out
 XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ACCENT	21u
 XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ACCENT_TEXT	22u
 XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ALTERNATE_BASE	17u
@@ -2571,6 +2573,7 @@ XGUI/Widget/Tabs.h	FUNC	XgTabs_RemoveTab	XgTabs tabs, int32_t index
 XGUI/Widget/Tabs.h	FUNC	XgTabs_SetCurrentIndex	XgTabs tabs, int32_t index
 XGUI/Widget/Tabs.h	FUNC	XgTabs_SetPlacement	XgTabs tabs, XgTabPlacement placement
 XGUI/Widget/Tabs.h	FUNC	XgTabs_SetTabLabel	XgTabs tabs, int32_t index, const char* label
+XGUI/Widget/Tabs.h	MACRO	XG_ROLE_TABS_DEFAULT	XG_A11Y_ROLE_TAB_LIST
 XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	flags	uint32_t
 XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	label	const char*
 XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	page	XgWidget

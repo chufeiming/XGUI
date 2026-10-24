@@ -49,6 +49,15 @@
  *      2026-10-20  rev1  初版（L7 选项卡控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
+ *      2026-10-24  rev4  **注释订正**（批次 9a 议题四连带项）：`ensureSemantics`
+ *                      的文档注释**逐字**改写为——
+ *                      「**默认角色宏已补齐**：`XG_ROLE_TABS_DEFAULT` **曾**缺失
+ *                      （契约缺陷已登记），现由冻结头 `Tabs.h` 以该宏表达 ⇒ 此处
+ *                      直接取枚举值 `XG_A11Y_ROLE_TAB_LIST` 与取宏**等价**
+ *                      （宏体即该枚举值）。」
+ *                      同理订正 `XgITabs_AskRole` 的行内注释为——
+ *                      「≡ XG_ROLE_TABS_DEFAULT（该宏曾缺失，现已补齐）」
+ *                      （**只改注释、逻辑不动**：取值仍是 `XG_A11Y_ROLE_TAB_LIST`）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Chrome/TabsImpl.h"
 
@@ -335,10 +344,9 @@ void purgeStaleLocked(TabsRegistry& reg) {
 
 /// 注册控件的可访问影子（幂等；应用已显式指定角色时不覆盖）。
 ///
-/// ⚠ **冻结头的 `XG_ROLE_TABS_DEFAULT` 宏缺失**：`Tabs.h` 的「导出」段列出了
-/// `XG_ROLE_TABS_DEFAULT`，但正文**没有定义**它（其余五个控件头都有）。冻结面
-/// 不可改，故此处按该头说明书的语义「页签栏 TAB_LIST」直接取
-/// `XG_A11Y_ROLE_TAB_LIST`——补上该宏后二者等价（契约缺陷已登记）。
+/// **默认角色宏已补齐**：`XG_ROLE_TABS_DEFAULT` **曾**缺失（契约缺陷已登记），
+/// 现由冻结头 `Tabs.h` 以该宏表达 ⇒ 此处直接取枚举值 `XG_A11Y_ROLE_TAB_LIST`
+/// 与取宏**等价**（宏体即该枚举值）。
 void ensureSemantics(XgWidget w) {
     XgStatus st = XgA11y_Register(w, XG_A11Y_ROLE_TAB_LIST);
     (void)st;  /* 角色被占用（XG_A11Y_ROLE_LOCKED）或平台映射缺失时不覆盖 */
@@ -889,7 +897,7 @@ XgStatus XgITabs_AskRole(XgWidget w, XgA11yRole* out) {
     if (st != XG_OK) {
         return st;
     }
-    *out = XG_A11Y_ROLE_TAB_LIST;  /* ≡ XG_ROLE_TABS_DEFAULT（该宏在冻结头中缺失） */
+    *out = XG_A11Y_ROLE_TAB_LIST;  /* ≡ XG_ROLE_TABS_DEFAULT（该宏曾缺失，现已补齐） */
     return XG_OK;
 }
 

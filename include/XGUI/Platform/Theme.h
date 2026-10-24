@@ -23,7 +23,8 @@
  *  依赖:   core/status、core/handle
  *  导出:   XgPalette、XgPaletteRole、XG_PALETTE_ROLE_*、XgThemeFont、XgThemeIcon、
  *          XG_THEME_ICON_*、XgPixelMetric、XG_PIXEL_METRIC_*、XgThemeIconInfo、
- *          XgPlatformTheme、XgPlatformTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/
+ *          XgPlatformTheme、XgPlatform_AskTheme、
+ *          XgPlatformTheme_AskPalette/AskFont/AskIcon/AskPixelMetric/
  *          AskGeneration/Refresh
  *  不变量: XgPalette::colors 的下标即 XgPaletteRole 值；角色数恒为 24；
  *          AskGeneration 单调不减
@@ -36,6 +37,10 @@
  *                    且不写出参（清偿「头在承诺、实现是空壳」一族缺陷）
  *      2026-10-24  rev3  XG_OVERFLOW 一行补注「**当前实现不可达**」⇒ 契约面不再留
  *                    一条永不触发的分支（独立验收 W-V-C1 的 P2-2）
+ *      2026-10-24  rev4  **纯追加** `XgPlatform_AskTheme(XgHandle* out)`：主题句柄的
+ *                    **公共取得入口**（此前主题链对宿主"是死的"——`XgPlatformTheme_*`
+ *                    六个查询都要先有主题句柄，而公共面**取不到**它；层内早有
+ *                    `XgI_ThemeHandle`，只是私有面）⇒ **不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_THEME_H
 #define XGUI_PLATFORM_THEME_H
@@ -209,6 +214,18 @@ typedef struct XgThemeIconInfo {
 
 /// 主题句柄（类型化别名；底层为 XgHandle，误传由运行期类校验拦截）
 typedef XgHandle XgPlatformTheme;
+
+/**
+ * @brief 取得平台主题句柄。[STABLE]
+ * @param[out] out 主题句柄（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM            out 为空。
+ * @retval XG_PLATFORM_NO_BACKEND  当前无平台后端（主题无处安放）。
+ * @note 取得句柄后用 XgPlatformTheme_AskPalette() 等查询其内容；**本入口只负责
+ *       "取句柄"**，内容由那六个查询各自报告（含各自的失败码）。
+ * @see XgPlatformTheme_AskPalette()
+ */
+XgStatus XgPlatform_AskTheme(XgHandle* out);
 
 /**
  * @brief 查询主题调色板快照。[STABLE]

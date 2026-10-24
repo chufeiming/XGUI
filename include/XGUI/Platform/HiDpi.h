@@ -24,13 +24,17 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
  *  导出:   XgDeviceTransform、XgHiDpiRoundMode、XG_HIDI_ROUND_*、
- *          XgHiDpi_AskScaleFactor/AskPixelRatio/MapToPhysical/MapToLogical/
+ *          XgHiDpi_Bind/AskScaleFactor/AskPixelRatio/MapToPhysical/MapToLogical/
  *          AskTransform/RoundScale
  *  不变量: XgDeviceTransform::scale > 0；MapToPhysical 与 MapToLogical 互逆
  *  线程:   ctx-confined（变换快照属平台线程；查询为只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-24  rev2  **纯追加** `XgHiDpi_Bind(XgHandle, const XgDeviceTransform*)`：
+ *                    设备变换的**公共绑定入口**（此前窗口实现方必须调层内私有的
+ *                    `XgI_HiDpiBind` ⇒ HiDPI 全线对宿主不可用；绑定后
+ *                    `XgHiDpi_AskTransform()` 等查询才有数据）⇒ **不改任何既有签名**。
  *============================================================================*/
 #ifndef XGUI_PLATFORM_HIDPI_H
 #define XGUI_PLATFORM_HIDPI_H
@@ -66,6 +70,18 @@ typedef struct XgDeviceTransform {
     uint32_t physicalWidth;   ///< 后备缓冲宽（物理像素）
     uint32_t physicalHeight;  ///< 后备缓冲高（物理像素）
 } XgDeviceTransform;
+
+/**
+ * @brief 绑定窗口的设备变换。[STABLE]
+ * @param[in] window    窗口句柄。
+ * @param[in] transform 设备变换（scale > 0；绑定失败时不改动既有绑定）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM window 为空、transform 为空，或 transform->scale <= 0。
+ * @note 绑定是**覆盖式**的：同一窗口再次绑定即替换旧变换（至多一个绑定项）。
+ * @note 绑定后用 XgHiDpi_AskTransform() 读回该快照。
+ * @see XgHiDpi_AskTransform()
+ */
+XgStatus XgHiDpi_Bind(XgHandle window, const XgDeviceTransform* transform);
 
 /**
  * @brief 查询窗口所在显示器的缩放因子。[STABLE]

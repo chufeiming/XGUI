@@ -26,7 +26,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、draw/rect、widget/a11y、widget/widget
  *          （仅允许向下依赖）
- *  导出:   XgTabs、XgTabPlacement、XgTabFlags、XgTabOpts、
+ *  导出:   XgTabs、XG_ROLE_TABS_DEFAULT、XgTabPlacement、XgTabFlags、XgTabOpts、
  *          XgTabs_*
  *  不变量: 页签数非负；当前页号在 [-1, 页签数-1] 内；页签栏矩形恒包含于
  *          控件矩形
@@ -38,6 +38,12 @@
  *      2026-10-24  rev3  「导出」字段订正：删除不存在的 `XG_ROLE_TABS_DEFAULT`
  *                      （本头不提供默认角色宏；页签栏的默认可访问角色是
  *                      `XG_A11Y_ROLE_TAB_LIST`（见 `Widget/A11y.h`））
+ *      2026-10-24  rev4  **纯追加** `#define XG_ROLE_TABS_DEFAULT XG_A11Y_ROLE_TAB_LIST`
+ *                      （批次 9a 议题四）：**补上**标签页控件的默认可访问角色宏
+ *                      （仓内二十余个控件头都有，唯独本头缺 ⇒ 真实缺口）⇒ 宏体即
+ *                      `XG_A11Y_ROLE_TAB_LIST`，与实现侧本就取的值**天然一致**
+ *                      ⇒ **零实现改动**；「导出」字段同步**加回**该 token
+ *                      （rev3 清掉它，是因为当时正文**没有定义**它 ⇒ 头在说谎）。
  *============================================================================*/
 #ifndef XGUI_WIDGET_TABS_H
 #define XGUI_WIDGET_TABS_H
@@ -61,6 +67,9 @@ extern "C" {
 /// `XgWidget_Create(XG_WIDGET_KIND_TABS, parent, &w)` 创建后直接当作 `XgTabs`
 /// 使用。不另设一套创建路径。
 typedef XgHandle XgTabs;
+
+/// 标签页控件的默认可访问角色 [STABLE]
+#define XG_ROLE_TABS_DEFAULT XG_A11Y_ROLE_TAB_LIST
 
 /// 页签栏位置（枚举值即 ABI，只追加不复用）[STABLE]
 typedef enum XgTabPlacement {
