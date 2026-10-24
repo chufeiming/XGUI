@@ -495,6 +495,12 @@ if(Python3_FOUND)
                          # （"门禁在跑"与"门禁每次提交都被跑"是两件事；E4 收口复核时发现
                          # 该缺口复发 ⇒ 补齐）。
                          ifacecheck.py exportcount.py)
+    # G-E0 失败契约门禁：**必须进 ctest 列表**——E0（失败路径不得写出参）是
+    # AGENTS §3.2 / 01 篇 §6 的**通则**，此前仓内**没有任何机器检查**盯着它
+    # ⇒ 这类缺陷会再生（"没人报警"不等于"没有"）。
+    # ⚠ tools/e0scan.py 的**默认行为就是只读扫描**（无参运行 = 扫全仓，不写
+    #   仓库任何文件）⇒ 通用循环不传参数也成立 ⇒ 可进 ctest 通用列表。
+    list(APPEND XGUI_GATE_SCRIPTS e0scan.py)
     # G-覆盖：**必须进 ctest 列表**——14 篇是覆盖进度的**唯一事实源**，它的统计
     # 数字若与表内状态列漂移，排兵/里程碑/对外汇报都建在错事实上。
     # ⚠ coverage.py 的**默认行为就是判红**（同 lint/ghostapi/abi 的约定）⇒ 通用
@@ -605,11 +611,22 @@ if(Python3_FOUND)
     endif()
     # 门禁自检（负例验证）：每个门禁都必须**能判红**。
     # 一个坏掉的门禁比没有门禁更危险——它不报红，看起来"全绿"，实际什么都没查。
+    #
+    # ⚠ **超时按"最坏实测 × 4"定，不按"典型实测"定**（负责人裁定 2026-10-24）：
+    #   `selftest.py` 一次要跑**上百个回归子项**、每项都另起子进程 ⇒ 其**运行时长
+    #   本质上随机器负载波动**。同一棵树、同一提交的三次实测：
+    #   近空闲 **82.30s** ／ load average 23（36 核）**249.39s** ／ 更重负载 **>300s**。
+    #   ⇒ 原来的 300s 上限在**忙碌机器上会把"机器忙"变成"产品红"**
+    #   ⇒ 与 AGENTS §3.1「**判不了就跳过（77/SKIP），不得当红**」相悖
+    #   （负载导致的超时**不是**判据失败，是**环境未就绪**）。
+    #   ⇒ 取 **1200s**（＝最坏实测的 4 倍，仍是**有限**超时，不会挂死）。
+    #   ★ **这不是放宽判据**：判据本身一字未动（仍须"检查项全过、失败项 0"），
+    #   改的只是**量具的外层超时**。
     if(EXISTS "${XGUI_TOOLS_DIR}/selftest.py")
         add_test(NAME xgui_gate_selftest
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/selftest.py"
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-        set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 300)
+        set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 1200)
     endif()
     # G6 性能门禁：**必须显式传 --check**（record/check 互斥），且它走**同会话 A/B**
     # 紧邻配对测量（首次需为基线版本建独立 worktree + 独立构建目录，约 1 分钟）⇒

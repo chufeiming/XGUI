@@ -2354,6 +2354,272 @@ def reg_abi_conditional_fields(root: str) -> tuple[bool, str]:
                    "" if ok else "；问题：" + "；".join(problems)))
 
 
+# ── G-E0（失败契约 E0 扫描门禁）的判别力夹具 ───────────────────────────────
+# ⚠ **为什么用迷你树而不是改真树**：真树里注入 E0 违规会污染**其它**门禁的
+#   读数（copytree 出来的副本是整仓），而且真树当前本身就有在途 E0 修复 ⇒
+#   "干净副本 ⇒ 不误报"这条反向检查会把**别人在途的缺陷**算到本门禁头上。
+#   ⇒ 造一棵**只含一个合成导出**的迷你树（include/ + src/）⇒ 判据完全可控。
+E0_MINI_HEADER = (
+    "#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+    "#include <stdint.h>\n"
+    "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+    "/**\n * @brief 自检用合成导出。\n"
+    " * @param[out] out 合成出参（失败时不写）。\n */\n"
+    "XgStatus XgSelftest_Ask(int32_t* out);\n"
+    "#ifdef __cplusplus\n}\n#endif\n#endif\n")
+
+# ① 真违规：写出落在失败出口**之前** ⇒ 写在失败路径上（E0 违规）
+E0_MINI_BROKEN = """XgStatus XgSelftest_Ask(int32_t* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    *out = 0;                       /* SELFTEST-BREAK: 写出落在失败路径上 */
+    XgStatus st = XgSelftest_Fail();
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = 42;
+    return XG_OK;
+}
+"""
+
+# ② 成功守卫形态：写出确在 `if (st == XG_OK)` 之内 ⇒ 只在成功路径发生 ⇒ 合规
+E0_MINI_GUARDED = """XgStatus XgSelftest_Ask(int32_t* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgStatus st = XgSelftest_Fail();
+    if (st == XG_OK) {
+        *out = 42;                  /* 写出被成功守卫包住 */
+    }
+    return st;
+}
+"""
+
+# ③ 撤除：写出移到失败出口**之后** ⇒ 合规
+E0_MINI_CLEAN = """XgStatus XgSelftest_Ask(int32_t* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    XgStatus st = XgSelftest_Fail();
+    if (st != XG_OK) {
+        return st;
+    }
+    *out = 42;
+    return XG_OK;
+}
+"""
+
+# ── ④「init 型出参」档夹具（负责人裁定 2026-10-24） ────────────────────────
+# ★ 出参是「**待初始化的对象**」⇒「失败时保持调用方原值」语义**不适用**
+#   ⇒ 失败路径上写它**合法** ⇒ 门禁**不得**报 E0。
+# ★ 放行**只认契约字面串** `init 型出参`（**不靠人读散文**）⇒ 夹具分两套：
+#   · E0_MINI_HEADER_INIT  ：契约**明写字面串** ⇒ 必须**放行**（不报）；
+#   · E0_MINI_HEADER_PROSE ：契约**只有散文**（语义相同、无字面串）⇒ 必须**不放行**
+#     （仍按 E0 判）⇒ 这两条夹具合起来才证明「放行依赖契约明写」而非「无差别放过」。
+E0_MINI_INIT_STRUCT = (
+    "typedef struct XgSelftest_Obj {\n"
+    "    int32_t v;\n"
+    "    int32_t w;\n"
+    "} XgSelftest_Obj;\n")
+
+E0_MINI_HEADER_INIT = (
+    "#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+    "#include <stdint.h>\n"
+    "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+    + E0_MINI_INIT_STRUCT +
+    "/**\n * @brief 自检用合成导出。\n"
+    " * @param[out] out 合成出参（init 型出参：失败时该对象视为未初始化/不可用，"
+    "调用方不得使用）。\n */\n"
+    "XgStatus XgSelftest_Ask(XgSelftest_Obj* out);\n"
+    "#ifdef __cplusplus\n}\n#endif\n#endif\n")
+
+E0_MINI_HEADER_PROSE = (
+    "#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+    "#include <stdint.h>\n"
+    "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+    + E0_MINI_INIT_STRUCT +
+    "/**\n * @brief 自检用合成导出。\n"
+    " * @param[out] out 合成出参（失败时该对象视为未初始化/不可用，调用方不得使用）。\n"
+    " */\n"
+    "XgStatus XgSelftest_Ask(XgSelftest_Obj* out);\n"
+    "#ifdef __cplusplus\n}\n#endif\n#endif\n")
+
+# init 型出参的**真违规形态**（写落在失败路径上）：有字面串 ⇒ 放行；
+# 无字面串（散文）⇒ 仍判 E0 违规。
+E0_MINI_INIT_BROKEN = """XgStatus XgSelftest_Ask(XgSelftest_Obj* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    out->v = 0;                      /* SELFTEST-BREAK: 写出落在失败路径上 */
+    XgStatus st = XgSelftest_Fail();
+    if (st != XG_OK) {
+        return st;
+    }
+    out->v = 42;
+    return XG_OK;
+}
+"""
+
+# ★ 「是否被报成违规」的**精确**判据：只看**违规行**（`src/…:行号\t函数名\t…`），
+#   **不**看输出里有没有出现过函数名 —— 因为门禁**放行时也会点名**（"[e0scan] init
+#   放行：XgSelftest_Ask — …"）⇒ 用「有没有出现函数名」当判据会**恒假红**。
+E0_FINDING_RE = re.compile(r"^src/\S+:\d+\tXgSelftest_Ask\t", re.M)
+
+
+def _e0_mini_tree(base: str, src_text: str, header: str | None = None) -> str:
+    """造一棵**迷你树**（include/ ＋ src/）⇒ 给 E0 门禁扫描用。返回树根。
+
+    ⚠ `header` 可换契约头（默认用 `E0_MINI_HEADER`）⇒ 「init 型出参」档的两套
+      夹具（有字面串 / 只有散文）可以复用同一棵树的其余部分。
+    """
+    mini = tempfile.mkdtemp(prefix="xgui_e0_mini_", dir=base)
+    os.makedirs(os.path.join(mini, "include", "XGUI", "Core"))
+    os.makedirs(os.path.join(mini, "src"))
+    with open(os.path.join(mini, "include", "XGUI", "Core", "__Selftest.h"), "w",
+              encoding="utf-8", newline="\n") as f:
+        f.write(E0_MINI_HEADER if header is None else header)
+    with open(os.path.join(mini, "src", "__Selftest__.cpp"), "w",
+              encoding="utf-8", newline="\n") as f:
+        f.write(src_text)
+    return mini
+
+
+def reg_e0_gate_discriminates(root: str) -> tuple[bool, str]:
+    """E0 门禁**负例**：注入真违规 ⇒ 必须报红**并点名**；撤除 ⇒ 必须判绿。
+
+    ⚠ 这条必须**真能判红**：注入 ⇒ 红 ⇒ 撤除 ⇒ 绿 ⇒ 恒真的断言会被这段拆穿。
+    """
+    problems = []
+    mini = _e0_mini_tree(root, E0_MINI_BROKEN)
+    try:
+        rc, out = run("e0scan.py", root, "--root", mini)
+    finally:
+        shutil.rmtree(mini, ignore_errors=True)
+    red = rc != 0
+    named = ("XgSelftest_Ask" in out) and ("E0" in out)
+    if not red:
+        problems.append("注入真违规未报红（rc=%d）" % rc)
+    if not named:
+        problems.append("未点名（输出里没有 XgSelftest_Ask / E0 判据）")
+    mini2 = _e0_mini_tree(root, E0_MINI_CLEAN)
+    try:
+        rc2, out2 = run("e0scan.py", root, "--root", mini2)
+    finally:
+        shutil.rmtree(mini2, ignore_errors=True)
+    green = rc2 == 0 and "XgSelftest_Ask" not in out2
+    if not green:
+        problems.append("撤除后未判绿（rc=%d）" % rc2)
+    ok = not problems
+    return ok, ("注入真违规 rc=%d（点名=%s）；撤除后 rc=%d（判绿=%s）%s"
+                % (rc, named, rc2, green,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_e0_gate_guard_not_false_positive(root: str) -> tuple[bool, str]:
+    """E0 门禁**自检**：能分辨「真违规」与「**成功守卫形态**」⇒ 合规写法**必须不报**。
+
+    ⚠ 假阳性会把门禁变成噪声 ⇒ 噪声＝没人看 ⇒ 这条断言守的就是"别误报"。
+    ⚠ 还要**自证会咬**：同一棵迷你树换成真违规 ⇒ 必须被报出来（否则"不报"只是
+      因为扫描器压根没跑 ⇒ 断言恒真）。
+    """
+    problems = []
+    mini = _e0_mini_tree(root, E0_MINI_GUARDED)
+    try:
+        rc, out = run("e0scan.py", root, "--root", mini)
+    finally:
+        shutil.rmtree(mini, ignore_errors=True)
+    silent = "XgSelftest_Ask" not in out
+    green = rc == 0
+    if not silent:
+        problems.append("成功守卫形态被误报（假阳性）")
+    if not green:
+        problems.append("成功守卫形态未判绿（rc=%d）" % rc)
+    mini2 = _e0_mini_tree(root, E0_MINI_BROKEN)
+    try:
+        rc2, out2 = run("e0scan.py", root, "--root", mini2)
+    finally:
+        shutil.rmtree(mini2, ignore_errors=True)
+    bites = rc2 != 0 and "XgSelftest_Ask" in out2
+    if not bites:
+        problems.append("自证会咬失败：同树换成真违规却没被报出来（判据恒真）")
+    ok = not problems
+    return ok, ("成功守卫形态 rc=%d（不报=%s，判绿=%s）；自证会咬 rc=%d（会咬=%s）%s"
+                % (rc, silent, green, rc2, bites,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_e0_gate_init_out_released(root: str) -> tuple[bool, str]:
+    """E0 门禁**「init 型出参」档**（负责人裁定 2026-10-24）：契约**明写字面串**
+    `init 型出参` ⇒ 该出参失败路径上的写出**不判 E0**（放行）。
+
+    ⚠ **自证会咬**：同一份实现、只把契约换成**散文写法**（语义相同、**无字面串**）
+      ⇒ 必须**被报出来** ⇒ 否则"不报"可能只是因为扫描器压根没跑（断言恒真）。
+    """
+    problems = []
+    mini = _e0_mini_tree(root, E0_MINI_INIT_BROKEN, E0_MINI_HEADER_INIT)
+    try:
+        rc, out = run("e0scan.py", root, "--root", mini)
+    finally:
+        shutil.rmtree(mini, ignore_errors=True)
+    silent = not E0_FINDING_RE.search(out)
+    green = rc == 0
+    if not silent:
+        problems.append("契约已明写「init 型出参」却被误报（假阳性）")
+    if not green:
+        problems.append("契约已明写「init 型出参」却未判绿（rc=%d）" % rc)
+    # 自证会咬：换成散文写法 ⇒ 必须报红
+    mini2 = _e0_mini_tree(root, E0_MINI_INIT_BROKEN, E0_MINI_HEADER_PROSE)
+    try:
+        rc2, out2 = run("e0scan.py", root, "--root", mini2)
+    finally:
+        shutil.rmtree(mini2, ignore_errors=True)
+    bites = rc2 != 0 and bool(E0_FINDING_RE.search(out2))
+    if not bites:
+        problems.append("自证会咬失败：同一实现换成散文契约却没被报出来（判据恒真）")
+    ok = not problems
+    return ok, ("字面串契约 rc=%d（不报=%s，判绿=%s）；散文契约 rc=%d（会咬=%s）%s"
+                % (rc, silent, green, rc2, bites,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
+def reg_e0_gate_init_out_needs_literal(root: str) -> tuple[bool, str]:
+    """E0 门禁**「init 型出参」档**：**只有散文**（"失败时该对象视为未初始化/
+    不可用"）而**没有字面串** ⇒ **不放行**（仍按 E0 判）＋登记为写法待统一项。
+
+    ⚠ 裁定原文：「只认字面串 ⇒ 避免'人读散文'成为判据」⇒ 散文写法**必须报红**。
+    ⚠ **自证会咬**：换成有字面串的契约 ⇒ 必须**转绿**（否则本条恒红 ⇒ 判据无意义）。
+    """
+    problems = []
+    mini = _e0_mini_tree(root, E0_MINI_INIT_BROKEN, E0_MINI_HEADER_PROSE)
+    try:
+        rc, out = run("e0scan.py", root, "--root", mini)
+    finally:
+        shutil.rmtree(mini, ignore_errors=True)
+    red = rc != 0
+    named = bool(E0_FINDING_RE.search(out))
+    noted = "写法待统一" in out
+    if not red:
+        problems.append("散文写法被放行（rc=%d）⇒ 门禁把'人读散文'当成了判据" % rc)
+    if not named:
+        problems.append("散文写法未被点名（输出里没有 XgSelftest_Ask）")
+    if not noted:
+        problems.append("散文写法未登记为「写法待统一」项")
+    mini2 = _e0_mini_tree(root, E0_MINI_INIT_BROKEN, E0_MINI_HEADER_INIT)
+    try:
+        rc2, out2 = run("e0scan.py", root, "--root", mini2)
+    finally:
+        shutil.rmtree(mini2, ignore_errors=True)
+    green = rc2 == 0
+    if not green:
+        problems.append("自证会咬失败：换成字面串契约仍未转绿（rc=%d）" % rc2)
+    ok = not problems
+    return ok, ("散文契约 rc=%d（报红=%s，点名=%s，登记=%s）；字面串契约 rc=%d"
+                "（转绿=%s）%s"
+                % (rc, red, named, noted, rc2, green,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -2361,6 +2627,13 @@ REGRESSIONS = [
     ("回归/G6-A/B判据(真回退必红/离群不红)", reg_benchgate_ab_verdict),
     ("回归/G6零判定⇒77(判不了≠通过)", reg_benchgate_zero_verdict_rc),
     ("回归/编排⇄ctest门禁清单逐条一致", reg_gates_ctest_consistency),
+    ("回归/E0门禁判别力(注入真违规必红并点名/撤除必绿)", reg_e0_gate_discriminates),
+    ("回归/E0门禁能分辨成功守卫形态(合规不报)",
+     reg_e0_gate_guard_not_false_positive),
+    ("回归/E0门禁init型出参档(契约明写字面串⇒放行不报)",
+     reg_e0_gate_init_out_released),
+    ("回归/E0门禁init型出参档(只有散文⇒不放行必报并登记)",
+     reg_e0_gate_init_out_needs_literal),
     ("回归/G7判据本体(缺旗/被关掉必红)", reg_asan_judgments),
     ("回归/G7三档门禁/探针跑不起来⇒skip不得判红", reg_san_gate_probe_failure_is_skip),
     ("回归/G7三档门禁/L2的rmtree空指针守卫", reg_san_gate_l2_rmtree_null_guard),
