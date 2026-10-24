@@ -34,6 +34,9 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-23  rev2  「说明」段数收敛：5→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-24  rev3  E0 族失败契约清扫（w_e0_2a）：`XgRibbon_Create` 失败路径
+ *                       **不写出参**（局部建实例 → 成功才一次性交出）；规则出处：
+ *                       01 篇 §6 与 AGENTS §3.2（E0 通则）
  *============================================================================*/
 #include "Component/Ribbon/Ribbon.h"
 
@@ -321,7 +324,9 @@ XgStatus XgRibbon_Create(XgRibbon** out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    /* ⚠ **失败路径不写出参**（E0 档；Ribbon.h 明写「失败时不写」）：实例只在**成功
+     *   之后**一次性交出 ⇒ 调用方在失败时拿到的仍是自己的原值，不会读到"被悄悄
+     *   清成 nullptr"的半写状态（旧句柄也被吞掉 ⇒ 泄漏）。 */
     void* memory = nullptr;
     XgStatus st = XgMem_Alloc(sizeof(XgRibbon), &memory);
     if (st != XG_OK) {
@@ -332,7 +337,7 @@ XgStatus XgRibbon_Create(XgRibbon** out) {
     ribbon->owner = XgThread_Current();
     ribbon->activeTab = -1;
     ribbon->host = XG_HANDLE_NULL;
-    *out = ribbon;
+    *out = ribbon;  /* 成功才交出（失败路径一律不写） */
     return XG_OK;
 }
 

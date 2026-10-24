@@ -55,6 +55,11 @@
  *      2026-10-23  rev5  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev6  重放路径改走批处理阶段（层次 1 同状态合并）：状态栈
  *                    与合成层栈的解析移到 Internal/Batch.cpp，绘制状态由批携带
+ *      2026-10-24  rev7  E0 失败契约：统计改在本地累加、成功才交出（失败不留半写统计）
+ *      2026-10-24  rev8  E0 失败契约：`XgRasterPathBuilder_Init` 判为 **init 型
+ *                    出参**（出参是"待初始化的对象"⇒ 原值本无意义）⇒ 契约明写
+ *                    「失败时视为未初始化/不可用，调用方不得使用」（见
+ *                    Internal/Rasterizer.h）⇒ **实现不改**（失败路径写该对象合法）
  *============================================================================*/
 #include "XGUI/Render/CPURaster.h"
 
@@ -1186,6 +1191,9 @@ XgStatus XgRasterPathBuilder_Init(XgRasterPathBuilder* b, XgRasterScratch* scrat
     if (b == nullptr || scratch == nullptr || pointCapacity == 0u) {
         return XG_BAD_PARAM;
     }
+    /* ⚠ **init 型出参**（层内头 `Internal/Rasterizer.h` 的契约已明写）：失败时
+       本对象视为**未初始化/不可用**，调用方**不得使用** ⇒ 失败路径上写这些
+       字段是合法的（"保持调用方原值"对"待初始化的对象"本无意义）。 */
     b->scratch = scratch;
     b->ptCount = 0u;
     b->contourCount = 0u;
@@ -2275,9 +2283,13 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
     if (!formatSupported(target->format)) {
         return XG_UNSUPPORTED;
     }
-    if (stats != nullptr) {
-        memset(stats, 0, sizeof(*stats));
-    }
+    /* ⚠ **统计先在本地累加、成功之后才交出**（E0 通则）：下面的 `XG_PROPAGATE`
+       在失败时**直接 return** ⇒ 若把调用方的 `stats` 直接交给光栅核累加，失败
+       路径上调用方会拿到**半写**的统计（"调用方拿不到半写状态"）。⇒ 累加到本地
+       副本，全部命令成功后一次性写出；失败时 `*stats` 逐字节保持原样。 */
+    XgRasterStats localStats;
+    memset(&localStats, 0, sizeof(localStats));
+    XgRasterStats* statsAcc = &localStats;
     XgRasterScratch* scratch = threadScratch();
 
     /* ── 批处理（层次 1）：相邻同状态命令合并为一次 draw call ────────────
@@ -2327,7 +2339,7 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                 XG_PROPAGATE(brushToPaint(cmd->payload.fillRect.brush, &paint, scratch, &toDevice));
                 applyStateOpacity(&paint, state);
                 XG_PROPAGATE(XgRaster_FillRect(target, &cmd->payload.fillRect.rect, &paint, blend,
-                                               clip, scratch, stats));
+                                               clip, scratch, statsAcc));
                 break;
             }
             case XG_PAINT_CMD_FILL_PATH:
@@ -2351,7 +2363,7 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                 if (cmd->type == XG_PAINT_CMD_FILL_PATH) {
                     XG_PROPAGATE(brushToPaint(cmd->payload.fillPath.brush, &paint, scratch, &toDevice));
                     applyStateOpacity(&paint, state);
-                    XG_PROPAGATE(XgRaster_FillPath(target, &view, &paint, blend, clip, scratch, stats));
+                    XG_PROPAGATE(XgRaster_FillPath(target, &view, &paint, blend, clip, scratch, statsAcc));
                 } else {
                     XG_PROPAGATE(brushToPaint(cmd->payload.strokePath.brush, &paint, scratch, &toDevice));
                     applyStateOpacity(&paint, state);
@@ -2361,7 +2373,7 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                         XG_PROPAGATE(XgPen_AskWidth(pen, &width));
                     }
                     XG_PROPAGATE(XgRaster_StrokePath(target, &view, width, &paint, blend, clip,
-                                                     scratch, stats));
+                                                     scratch, statsAcc));
                 }
                 break;
             }
@@ -2372,7 +2384,7 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                 /* 解析失败 ⇒ 已记诊断并**整条跳过**（不画半张图），帧继续
                  * （07 篇 §2.4：整帧失败是灾难性的）。 */
                 (void)drawImageCommand(target, &cmd->payload.drawImage, blend, clip, opacity,
-                                       &toDevice, scratch, stats);
+                                       &toDevice, scratch, statsAcc);
                 break;
             }
             case XG_PAINT_CMD_DRAW_IMAGE_N: {
@@ -2395,6 +2407,10 @@ XgStatus XgCpuRaster_Rasterize(const XgPaintCmdStream* stream, XgPixmap* target,
                 break;
             }
         }
+    }
+    /* 全部成功 ⇒ 一次性交出统计（失败路径永不写这里）。 */
+    if (stats != nullptr) {
+        *stats = localStats;
     }
     return XG_OK;
 }

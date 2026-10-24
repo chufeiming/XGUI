@@ -33,6 +33,11 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-23  rev2  「说明」段数收敛：5→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-24  rev3  E0 族失败契约清扫（w_e0_2a）：① `XgCodeEditor_Create` 失败
+ *                       路径**不写出参**（局部建实例 → 成功才一次性交出）；②
+ *                       `XgCodeEditor_TokenizeLine` 的 `XG_NOT_IMPLEMENTED` 路径不写
+ *                       `*count`（`XG_OVERFLOW` 的"已写入需求数"档保留）；规则出处：
+ *                       01 篇 §6 与 AGENTS §3.2
  *============================================================================*/
 #include "Component/CodeEditor/CodeEditor.h"
 
@@ -307,7 +312,8 @@ XgStatus XgCodeEditor_Create(XgCodeEditor** out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    /* ⚠ **失败路径不写出参**（E0 档；CodeEditor.h 明写「失败时不写」）：实例只在
+     *   **成功之后**一次性交出 ⇒ 调用方在失败时拿到的仍是自己的原值。 */
     void* memory = nullptr;
     XgStatus st = XgMem_Alloc(sizeof(XgCodeEditor), &memory);
     if (st != XG_OK) {
@@ -339,7 +345,7 @@ XgStatus XgCodeEditor_Create(XgCodeEditor** out) {
     ed->lineOffset = static_cast<int32_t*>(offsets);
     ed->lineCount = 1;
     ed->lineOffset[0] = 0;
-    *out = ed;
+    *out = ed;  /* 成功才交出（失败路径一律不写） */
     return XG_OK;
 }
 
@@ -646,7 +652,8 @@ XgStatus XgCodeEditor_TokenizeLine(XgCodeEditor* ed, int32_t line, XgCodeToken* 
         return XG_RANGE;
     }
     if (ed->tokenizer == nullptr) {
-        *count = 0;
+        /* ⚠ **失败路径不写出参**（E0 档）：`XG_NOT_IMPLEMENTED` 不是容量档（E1）
+         *   也不是诊断载荷档（E2）⇒ `*count` 保持调用方原值。 */
         return XG_NOT_IMPLEMENTED;
     }
     return ed->tokenizer(ed->tokenizerUser, ed->text + start, length, buf, cap, count);

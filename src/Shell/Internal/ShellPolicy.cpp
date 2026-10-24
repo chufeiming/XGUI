@@ -26,6 +26,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L8 窗口外壳真实实现：窗口策略与模态栈）
+ *      2026-10-24  rev2  E0 失败契约：降级路径返回 XG_UNSUPPORTED 且**不写** `effective`
  *============================================================================*/
 #include "Shell/Internal/ShellPolicy.h"
 
@@ -177,12 +178,12 @@ XgStatus XgI_ShellPolicy_ApplyLayout(XgWindow window, const XgTitleBarLayout* la
     XgI_Shell_AskDecorProvider(&provider, &user);
     const bool allowSelfDraw = (provider == nullptr) ? true : provider(user);
     if (!allowSelfDraw) {
-        /* 平台不允许自绘标题栏 ⇒ 降级到原生（不静默忽略：返回 MILD 级错误码） */
+        /* 平台不允许自绘标题栏 ⇒ 降级到原生（不静默忽略：返回 MILD 级错误码）
+           ⚠ **失败路径不写 `*effective`**（E0 通则，且与 ShellPolicy.h 的
+           `@param[out] effective …（失败时不写）` 一致）：降级结果只落在**内部**
+           策略状态上（`effectiveDecor` / `hasLayout`），由成功出口对外报。 */
         policy->effectiveDecor = XG_SHELL_DECOR_NATIVE;
         policy->hasLayout = false;
-        if (effective != nullptr) {
-            *effective = policy->effectiveDecor;
-        }
         return XG_UNSUPPORTED;
     }
 

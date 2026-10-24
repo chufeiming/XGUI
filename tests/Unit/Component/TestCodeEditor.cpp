@@ -26,6 +26,12 @@
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-21  rev2  改为链库形态：只含公共头，实现由 xgui_component 提供
  *      2026-10-21  rev3  补宿主挂载用例（覆盖此前无直接用例的 Attach/Detach）
+ *      2026-10-24  rev4  E0 族失败契约清扫（w_e0_2a）：`TokenizeLine` 的
+ *                       `XG_NOT_IMPLEMENTED` 失败路径**不写** `*count` ⇒ 原用例里
+ *                       断言 `count == 0`（固化旧缺陷行为）改为**逐字节**比对
+ *                       "出参未变"（哨兵 0x5A5A5A5A，**非 0** ⇒ 判据有牙），
+ *                       并补**同形正例**（成功路径确实写了出参）＋**量具自检**
+ *                       （模拟缺陷写 0 ⇒ 逐字节比对必须报差异）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -200,18 +206,32 @@ XG_TEST(ComponentCodeEditor, TokenizerHook) {
     }
     CHECK_EQ(XgCodeEditor_SetText(ed, "alpha\nbeta"), XG_OK);
 
-    /* 负例：未注册着色回调 ⇒ XG_NOT_IMPLEMENTED（不伪成功） */
+    /* 负例：未注册着色回调 ⇒ XG_NOT_IMPLEMENTED（不伪成功），
+     *   且**失败路径不写出参**（E0 档：CodeEditor.h 只对 XG_OVERFLOW 声明过
+     *   "已写入需求数"，对 XG_NOT_IMPLEMENTED 没说 ⇒ 没说即不许写）⇒
+     *   `*count` 必须**逐字节未变**。
+     *   ⚠ 哨兵取 0x5A5A5A5A（**非 0**）：缺陷写的正是 0 ⇒ 哨兵若也取 0，
+     *   "未变"恒真 ⇒ 判据无牙。 */
     XgCodeToken token;
     memset(&token, 0, sizeof(token));
-    int32_t count = -1;
+    int32_t count = 0x5A5A5A5A;
+    const int32_t countBefore = count;
     CHECK_EQ(XgCodeEditor_TokenizeLine(ed, 0, &token, 1, &count), XG_NOT_IMPLEMENTED);
-    CHECK_EQ(count, 0);
+    CHECK(memcmp(&countBefore, &count, sizeof(count)) == 0);
 
-    /* 正例：注册回调 ⇒ 按行产出 token */
+    /* 量具自检：模拟缺陷（`*count = 0`）⇒ 逐字节比对**必须报差异**
+     *   ⇒ 证明上面那句"未变"不是恒真断言。 */
+    int32_t mutated = 0;
+    CHECK(memcmp(&countBefore, &mutated, sizeof(count)) != 0);
+
+    /* 正例：注册回调 ⇒ 按行产出 token（**成功路径确实写了出参**：
+     *   同样的哨兵被改写成真实条数 ⇒ 逐字节比对报差异）。 */
     CHECK_EQ(XgCodeEditor_SetTokenizer(ed, &tokenizeAll, nullptr), XG_OK);
     gTokenizedLine = -1;
     memset(&token, 0, sizeof(token));
+    count = countBefore;
     CHECK_EQ(XgCodeEditor_TokenizeLine(ed, 1, &token, 1, &count), XG_OK);
+    CHECK(memcmp(&countBefore, &count, sizeof(count)) != 0);
     CHECK_EQ(count, 1);
     CHECK_EQ(token.start, 0);
     CHECK_EQ(token.length, 4);

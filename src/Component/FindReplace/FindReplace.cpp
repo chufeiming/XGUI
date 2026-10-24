@@ -32,6 +32,12 @@
  *  变更:
  *      2026-10-21  rev1  初版（E4 Component 层：B3 批次）
  *      2026-10-23  rev2  「说明」段数收敛：5→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-24  rev3  E0 族失败契约清扫（w_e0_2a）：① `XgFindReplace_Create` 失败
+ *                       路径**不写出参**（局部建实例 → 成功才一次性交出）；②
+ *                       `XgFindReplace_FindAll` 的 `XG_NOT_FOUND` 路径不写 `*count`；
+ *                       ③ `XgFindReplace_ReplaceAll` 的失败路径不写 `*outCount`
+ *                       （`XG_OVERFLOW` 的"已写入需求数"档只属 `FindAll` 自身，
+ *                       头已明写 ⇒ 保留）；规则出处：01 篇 §6 与 AGENTS §3.2
  *============================================================================*/
 #include "Component/FindReplace/FindReplace.h"
 
@@ -319,7 +325,8 @@ XgStatus XgFindReplace_Create(XgFindReplace** out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    /* ⚠ **失败路径不写出参**（E0 档；FindReplace.h 明写「失败时不写」）：实例只在
+     *   **成功之后**一次性交出 ⇒ 调用方在失败时拿到的仍是自己的原值。 */
     void* memory = nullptr;
     XgStatus st = XgMem_Alloc(sizeof(XgFindReplace), &memory);
     if (st != XG_OK) {
@@ -338,7 +345,7 @@ XgStatus XgFindReplace_Create(XgFindReplace** out) {
     }
     fr->snapshot = static_cast<char*>(buffer);
     fr->snapshot[0] = '\0';
-    *out = fr;
+    *out = fr;  /* 成功才交出（失败路径一律不写） */
     return XG_OK;
 }
 
@@ -493,7 +500,8 @@ XgStatus XgFindReplace_FindAll(XgFindReplace* fr, XgFindReplaceMatch* buf, int32
         return XG_BAD_PARAM;
     }
     if (!fr->hasDocument) {
-        *count = 0;
+        /* ⚠ **失败路径不写出参**（E0 档）：`XG_NOT_FOUND` 不是容量档（E1）也不是
+         *   诊断载荷档（E2）⇒ `*count` 保持调用方原值。 */
         return XG_NOT_FOUND;
     }
     st = refreshSnapshot(fr);
@@ -620,7 +628,10 @@ XgStatus XgFindReplace_ReplaceAll(XgFindReplace* fr, const char* replacement,
     if (outCount == nullptr) {
         return XG_BAD_PARAM;
     }
-    *outCount = 0;
+    /* ⚠ **失败路径不写出参**（E0 档）：`XG_NOT_FOUND` / `XG_RANGE` 不属任何档位；
+     *   `XG_OVERFLOW` 虽是容量码，但这里的溢出发生在**内部分配的固定缓冲**上
+     *   （"要多少"指的是本函数内部的 64 条槽位，**不是**调用方的缓冲）⇒ 对本出参
+     *   不成立 E1 ⇒ `*outCount` 保持调用方原值；成功路径才写真实替换次数。 */
     if (!fr->hasDocument) {
         return XG_NOT_FOUND;
     }
@@ -643,7 +654,7 @@ XgStatus XgFindReplace_ReplaceAll(XgFindReplace* fr, const char* replacement,
             return st;
         }
     }
-    *outCount = count;
+    *outCount = count;  /* 成功路径：写真实替换次数 */
     return XG_OK;
 }
 

@@ -54,6 +54,11 @@
 
 namespace {
 
+/* 哨兵锚点（**非空**地址；只作哨兵，**绝不解引用**）。
+   ⚠ 哨兵必须是**指针类型**的变量：逐字节比对读的是指针对象自身的字节，
+   拿 int 当存储就会越界读（-Wstringop-overread）。 */
+const int kEntrySentinelAnchor = 0;
+
 /* ── 环境守卫：存取并在析构时复原（用例必须不污染其它用例） ───────────────── */
 class EnvGuard {
 public:
@@ -207,13 +212,17 @@ XG_TEST(X11Backend, ExplicitSelectionReportsWhyX11IsUnavailable) {
     EnvGuard guard("DISPLAY");
     unsetenv("DISPLAY");  /* 拿掉显示环境：X11 后端**必须**不可用 */
 
-    const XgBackendEntry* entry = nullptr;
+    /* ⚠ **失败不写出参**（E0 通则）：用**非空哨兵**当初值 ⇒ 断言才不是恒真
+       （若初值是 nullptr，"没被写"与"被写成 nullptr"分不开）。 */
+    const XgBackendEntry* sentinel = reinterpret_cast<const XgBackendEntry*>(&kEntrySentinelAnchor);
+    const XgBackendEntry* entry = sentinel;
     char reason[256];
     reason[0] = '\0';
     const XgStatus st = XgI_BackendSelect("x11", 0u, &entry, reason,
                                            static_cast<int32_t>(sizeof(reason)));
     CHECK_EQ(st, static_cast<long long>(XG_PLATFORM_NO_BACKEND));
-    CHECK(entry == nullptr);  /* 失败不写出参 */
+    /* 出参**逐字节未变**（memcmp 全字节，不是"值没变就算"） */
+    CHECK(memcmp(&entry, &sentinel, sizeof(entry)) == 0);
     CHECK(strlen(reason) > 0);
     /* 原因必须**可诊断**：要么是"没编进 X11"，要么是"DISPLAY 没设置" */
     CHECK(strstr(reason, "DISPLAY") != nullptr || strstr(reason, "headers") != nullptr ||

@@ -37,6 +37,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  E0 失败契约：`count` 的写落到 `XG_PROPAGATE` 之后（失败不写）
+ *      2026-10-24  rev4  E0 失败契约：子句柄只在成功路径交出（入口不再写空句柄）
  *============================================================================*/
 #include "XGUI/Render/SceneGraph.h"
 
@@ -461,7 +463,8 @@ XgStatus XgSceneGraph_AppendChild(XgHandle parent, XgSceneNodeType type, XgHandl
     if (child == nullptr) {
         return XG_BAD_PARAM;
     }
-    *child = XG_HANDLE_NULL;
+    /* ⚠ **不在入口写出参**（E0 通则）：失败时 `*child` 必须**逐字节**保持调用方
+       传入的原样 ⇒ 子句柄**只在成功路径**交出。 */
     if (type > XG_SCENE_NODE_EFFECT) {
         return XG_BAD_PARAM;
     }
@@ -600,11 +603,14 @@ XgStatus XgSceneGraph_ResolveLayers(XgHandle graph, XgLayerDesc* out, uint32_t c
     if (out == nullptr || count == nullptr) {
         return XG_BAD_PARAM;
     }
-    *count = 0u;
     std::lock_guard<std::mutex> lock(registryMutex());
     SceneNode* root = nullptr;
     XG_PROPAGATE(resolveNode(graph, &root));
     XG_PROPAGATE(checkAffinity(root));
+    /* ⚠ **出参写必须落在 `XG_PROPAGATE` 之后**（E0 通则）：`XG_PROPAGATE` 失败
+       时**直接 return** ⇒ 写在它**之前**的 `*count = 0u` 恰好落在失败路径上
+       （`XG_STALE_HANDLE` / `XG_WRONG_THREAD` ⇒ 调用方拿到半写状态）。 */
+    *count = 0u;
 
     uint32_t written = 0u;
     XgStatus status = XG_OK;

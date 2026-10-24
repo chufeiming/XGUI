@@ -33,6 +33,7 @@
  *      2026-10-24  rev1  初版（层次 1：同状态合并 ＋ 五处不可合并边界）
  *      2026-10-24  rev2  世代失效条目**独居一批**（切断 prev 状态 ＋ 边界记
  *                    GENERATION；其后继批记 GENERATION_SPLIT）＋ 机制自述改实情
+ *      2026-10-24  rev3  E0 失败契约：批列表视图**只在成功路径**交出（计数先落局部）
  *============================================================================*/
 #include "Render/Internal/Batch.h"
 
@@ -193,12 +194,11 @@ XgStatus XgBatch_Build(const XgPaintCmdStream* stream, XgBatchScratch* scratch,
     }
     scratch->batchCount = 0u;
     scratch->itemCount = 0u;
-    out->batches = scratch->batches;
-    out->items = scratch->items;
-    out->batchCount = 0u;
-    out->itemCount = 0u;
-    out->mergedCount = 0u;
-    out->skippedCount = 0u;
+    /* ⚠ **出参写全部落在成功之后**（E0 通则）：下面的循环可能失败（状态栈越界
+       ⇒ XG_RENDER_COMMAND_LIMIT / POP_STATE 失衡 ⇒ XG_RANGE）⇒ 失败时 `*out`
+       必须**逐字节**保持调用方传入的原样。⇒ 计数先落**局部**，成功才交出。 */
+    uint32_t mergedCount = 0u;
+    uint32_t skippedCount = 0u;
 
     XgPaintState states[kMaxStateDepth];
     uint32_t depth = 0u;
@@ -401,7 +401,7 @@ XgStatus XgBatch_Build(const XgPaintCmdStream* stream, XgBatchScratch* scratch,
 
         /* ── 落批：合并判定已在上一步完成 ⇒ 此处只把结论**写进**条目标志位 ─ */
         if (mergeable && scratch->batchCount > 0u) {
-            ++out->mergedCount;
+            ++mergedCount;
         } else {
             XG_PROPAGATE(growBatches(scratch, scratch->batchCount + 1u));
             XgBatch* batch = &scratch->batches[scratch->batchCount];
@@ -440,7 +440,7 @@ XgStatus XgBatch_Build(const XgPaintCmdStream* stream, XgBatchScratch* scratch,
         /* 条目已归入**最后一批**（新建批时计数从 0 变 1；合并时计数 +1）。 */
         ++scratch->batches[scratch->batchCount - 1u].itemCount;
         if (stale) {
-            ++out->skippedCount;
+            ++skippedCount;
             /* ★ **世代失效条目独居一批**：切断 prev 状态 ⇒ 下一条命令**不会**
              *   被判为「同状态同类型同材质」而并进本批（否则失效条目不再独居，
              *   而一个按「boundary == GENERATION ⇒ 整批丢弃」处理的后端会**误丢
@@ -460,5 +460,7 @@ XgStatus XgBatch_Build(const XgPaintCmdStream* stream, XgBatchScratch* scratch,
     out->items = scratch->items;
     out->batchCount = scratch->batchCount;
     out->itemCount = scratch->itemCount;
+    out->mergedCount = mergedCount;
+    out->skippedCount = skippedCount;
     return XG_OK;
 }

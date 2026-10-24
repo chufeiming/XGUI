@@ -46,6 +46,10 @@
  *                       切换方向 ⇒ 绑定子树全量失效 + 重排）与绝对定位
  *                       （Set/Ask/ClearAbsolute）
  *      2026-10-23  rev4  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev5  E0 族失败契约清扫（w_e0_2a）：`XgLayout_Solve` 的失败
+ *                       路径（`XG_LAYOUT_CYCLE` / `XG_LAYOUT_INFEASIBLE`）**不写**
+ *                       `*outUnsatisfied`（诊断载荷另有 `XgLayout_AskTrace` 的
+ *                       明确口径）；规则出处：01 篇 §6 与 AGENTS §3.2
  *============================================================================*/
 #include "Layout/Internal/Geometry.h"
 #include "Layout/Internal/LayoutStore.h"
@@ -336,9 +340,10 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         obj->trace.propagationSteps = solved.propagationSteps;
         obj->trace.droppedSoftCount = solved.unsatisfied;
         if (st != XG_OK) {
-            if (outUnsatisfied != nullptr) {
-                *outUnsatisfied = 0;
-            }
+            /* ⚠ **失败路径不写出参**（E0 档）：`XG_LAYOUT_CYCLE` /
+             *   `XG_LAYOUT_INFEASIBLE` 不是本出参的容量档（E1）也不是诊断载荷
+             *   档（E2）——诊断载荷是 `XgLayout_AskTrace`（另有明确口径）⇒
+             *   `*outUnsatisfied` 保持调用方原值。 */
             return st;
         }
         for (size_t i = 0u; i < kids.size(); ++i) {
@@ -353,7 +358,7 @@ XgStatus XgLayout_Solve(XgLayout layout, XgHandle container, int32_t* outUnsatis
         obj->stats.solveCount += 1;
         obj->stats.unsatisfiedCount += solved.unsatisfied;
         if (outUnsatisfied != nullptr) {
-            *outUnsatisfied = solved.unsatisfied;
+            *outUnsatisfied = solved.unsatisfied;  /* 成功路径：写真实未满足数 */
         }
         return XG_OK;
     });

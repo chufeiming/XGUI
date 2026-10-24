@@ -60,6 +60,7 @@
  *                       同口径；此前报载荷字节数且不补 NUL ⇒ 调用方按两段式
  *                       分配会差 1 字节，strcmp 读会越界）
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-24  rev4  E0 失败契约：翻译命中结果先落本地、成功才交出（失败不写出参）
  *============================================================================*/
 #include "App/Internal/AppStore.h"
 #include "App/Internal/AppTypes.h"
@@ -556,6 +557,11 @@ XgStatus XgI_Resource_FindTranslation(const char* language, const char* key, con
     XgI_App_Lock();
     const uint32_t mountCount = XgI_AppMount_Count();
     XgStatus result = XG_NOT_FOUND;
+    /* ⚠ **命中结果先落本地、成功才交出**（E0 通则）：失败时 `*text` / `*bytes`
+       必须**逐字节**保持调用方传入的原样 ⇒ 查找过程中不直接写调用方的出参，
+       只在确认命中（`result == XG_OK`）之后一次性交出。 */
+    const char* foundText = nullptr;
+    uint32_t foundBytes = 0u;
     for (uint32_t m = mountCount; m > 0u && result != XG_OK; --m) {
         XgHandle bundle = XG_HANDLE_NULL;
         if (XgI_AppMount_BundleAt(m - 1u, &bundle) != XG_OK) {
@@ -594,10 +600,8 @@ XgStatus XgI_Resource_FindTranslation(const char* language, const char* key, con
                     const size_t keyLen = static_cast<size_t>(eq - line);
                     if (keyLen == strlen(key) && memcmp(line, key, keyLen) == 0) {
                         const size_t valueLen = lineLen - keyLen - 1u;
-                        *text = eq + 1;
-                        if (bytes != nullptr) {
-                            *bytes = static_cast<uint32_t>(valueLen);
-                        }
+                        foundText = eq + 1;
+                        foundBytes = static_cast<uint32_t>(valueLen);
                         result = XG_OK;
                         break;
                     }
@@ -610,5 +614,12 @@ XgStatus XgI_Resource_FindTranslation(const char* language, const char* key, con
         }
     }
     XgI_App_Unlock();
-    return result;
+    if (result != XG_OK) {
+        return result;  /* 失败路径：**不写**出参（E0 通则） */
+    }
+    *text = foundText;
+    if (bytes != nullptr) {
+        *bytes = foundBytes;
+    }
+    return XG_OK;
 }

@@ -42,6 +42,7 @@
  *                      补 `XgI_PlatformHasEventSink`（区分"无人接收"与"被拒绝"）
  *                      ＋ 仅测试用的后端操作表覆盖口子
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  E0 失败契约：泵送事件失败时**不写** `handled`（出参写只在成功路径）
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -457,13 +458,13 @@ XgStatus XgI_PlatformPumpEvents(int32_t timeoutMs, int32_t* handled) {
     if (handled == nullptr) {
         return XG_BAD_PARAM;
     }
-    *handled = 0;
     if (!gPlatform.ready) {
         return XG_PLATFORM_NO_BACKEND;
     }
     const XgBackendOps* ops = gPlatform.entry->ops;
     if (ops->pumpEvents == nullptr) {
-        return XG_OK;  /* 本后端无事件源 ⇒ 0 个（不是错误） */
+        *handled = 0;  /* 本后端无事件源 ⇒ 0 个（不是错误）；**成功路径**才写出参 */
+        return XG_OK;
     }
     return ops->pumpEvents(gPlatform.backend, timeoutMs, handled);
 }

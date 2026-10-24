@@ -38,6 +38,7 @@
  *      2026-10-23  rev2  接入 "x11" 条目：Unix 探测链加 x11（自动选中需显式
  *                      同意，理由见 `XgI_X11Probe`），并补**运行期可用性探测**
  *                      （编译期"已实现" ≠ 运行期"可用"）——失败即出局且原因入诊断
+ *      2026-10-24  rev3  E0 失败契约：`outEntry` 只在成功路径交出（入口不再写 nullptr）
  *============================================================================*/
 #include "Platform/Internal/Backend.h"
 #include "Platform/Internal/Text.h"
@@ -195,7 +196,8 @@ XgStatus XgI_BackendSelect(const char* requestedName, uint64_t requiredCaps,
     if (outEntry == nullptr) {
         return XG_BAD_PARAM;
     }
-    *outEntry = nullptr;
+    /* ⚠ **不在入口写出参**（E0 通则）：失败时 `*outEntry` 必须**逐字节保持调用方
+       传入的原样**（调用方拿不到半写状态）⇒ 选中后端**只在成功路径**交出。 */
     int32_t reasonLen = 0;
     if (reason != nullptr && reasonCap > 0) {
         reason[0] = '\0';

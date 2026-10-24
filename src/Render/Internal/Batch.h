@@ -32,7 +32,8 @@
  *  导出:   XgBatchBoundary、XgBatchItem、XgBatch、XgBatchList、XgBatchScratch、
  *          XgBatchResourceCheck、XgBatchScratch_Init/Release、XgBatch_Build
  *          （内部符号；仅本层与白盒测试可见）
- *  不变量: 批内条目数 >= 1；相邻两批必有边界原因（boundary != NONE）；
+ *  不变量: 批内条目数 >= 1；**只有首批**可能为 NONE（无前批可比；枚举注释
+ *          同义），**其后每批**必有边界原因（boundary != NONE）；
  *          被合并的条目其 flags 含 XG_PAINT_FLAG_SAME_STATE；
  *          世代校验失败的条目 skip == 1 且独居一批（该批 boundary ==
  *          GENERATION ⇒ 该批可整批丢弃；其继批 boundary == GENERATION_SPLIT
@@ -43,6 +44,9 @@
  *      2026-10-24  rev1  初版（层次 1：同状态合并 ＋ 五处不可合并边界）
  *      2026-10-24  rev2  世代失效条目独居一批（其继批记 GENERATION_SPLIT）
  *                    ＋ 机制自述改实情（合批判据是层内谓词；标志位是产物）
+ *      2026-10-24  rev3  失败契约：`XgBatch_Build` 失败时**不写** `*out`
+ *                    （出参只在成功路径交出）＋ 不变量措辞订正（**只有首批**
+ *                    可能为 NONE）
  *============================================================================*/
 #ifndef XGUI_RENDER_INTERNAL_BATCH_H
 #define XGUI_RENDER_INTERNAL_BATCH_H
@@ -149,6 +153,9 @@ void XgBatchScratch_Release(XgBatchScratch* s);
  * @note 合并与否由**本模块**的状态等价谓词判定（`sameDrawState` ＋
  *       `sameMaterial` ＋ 命令类型）⇒ 命令的 `XG_PAINT_FLAG_SAME_STATE` 位是
  *       本模块**生产**的结果（录制方写的该位不被采信），见文件头说明。
+ * @note **失败时不写 `*out`**（E0 通则：AGENTS §3.2 / 01 篇 §6）——失败时
+ *       `*out` 逐字节保持调用方传入的原样；`scratch` 是**工作缓冲**（失败时
+ *       其内部计数可能是半成品），不是结果出参，不受该约束。
  */
 XgStatus XgBatch_Build(const XgPaintCmdStream* stream, XgBatchScratch* scratch,
                        XgBatchResourceCheck check, void* checkUser, XgBatchList* out);

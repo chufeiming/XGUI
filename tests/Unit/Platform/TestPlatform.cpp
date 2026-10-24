@@ -27,6 +27,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现）
+ *      2026-10-24  rev2  后端选择用例改按 E0 口径断言"失败不写出参"（哨兵非空 ⇒ 可分辨）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -181,30 +182,59 @@ XG_TEST(Platform, UnknownBackendFailsWithDiagnostic) {
     CHECK_EQ(XgPlatform_AskCaps(&caps), static_cast<long long>(XG_PLATFORM_NO_BACKEND));
 }
 
+/* 哨兵锚点（**非空**地址；只作哨兵，**绝不解引用**）。
+   ⚠ 哨兵必须是**指针类型**的变量：逐字节比对读的是指针对象自身的字节，
+   拿 int 当存储就会越界读（-Wstringop-overread）。 */
+const int kEntrySentinelAnchor = 0;
+
+/* 出参**逐字节**比对（E0 判据：失败时出参必须**逐字节**保持调用方传入的原样）。
+   ⚠ 不是"值没变就算"：指针值相等但字节表示不同也算"被写过" ⇒ 必须 memcmp 全字节。 */
+bool outParamSameBytes(const void* a, const void* b, size_t bytes) {
+    return memcmp(a, b, bytes) == 0;
+}
+
 XG_TEST(Platform, BackendSelectionMatchesCapabilityBits) {
-    const XgBackendEntry* entry = nullptr;
+    /* ⚠ **失败不写出参**（E0 通则，AGENTS §3.2）：失败时 `*outEntry` 必须保持调用方
+       传入的原样 ⇒ 这里用一个**非空哨兵**当初值（若用 nullptr，断言就成了恒真：
+       "没被写"与"被写成 nullptr"分不开）。 */
+    const XgBackendEntry* sentinel =
+        reinterpret_cast<const XgBackendEntry*>(&kEntrySentinelAnchor);
+    const XgBackendEntry* entry = sentinel;
     char reason[192];
     reason[0] = '\0';
 
-    /* 能力位不满足 ⇒ 无匹配后端 */
+    /* 能力位不满足 ⇒ 无匹配后端 ⇒ 出参**逐字节未变** */
     CHECK_EQ(XgI_BackendSelect("offscreen", XG_PLATFORM_CAP_INPUT_PEN, &entry, reason,
                                 static_cast<int32_t>(sizeof(reason))),
              static_cast<long long>(XG_PLATFORM_NO_BACKEND));
-    CHECK(entry == nullptr);
+    CHECK(outParamSameBytes(&entry, &sentinel, sizeof(entry)));
     CHECK(strstr(reason, "lacks required capability") != nullptr);
 
-    /* 能力位满足 ⇒ 选中 */
+    /* 同形正例：能力位满足 ⇒ 选中 ⇒ **成功路径确实写了出参**（逐字节已变） */
+    const XgBackendEntry* const beforeSuccess = entry;
     CHECK_EQ(XgI_BackendSelect("offscreen", XG_PLATFORM_CAP_SURFACE_OFFSCREEN, &entry, reason,
                                 static_cast<int32_t>(sizeof(reason))),
              static_cast<long long>(XG_OK));
+    CHECK(!outParamSameBytes(&entry, &beforeSuccess, sizeof(entry)));
     CHECK(entry != nullptr);
     CHECK(entry != nullptr && strcmp(entry->name, "offscreen") == 0);
 
-    /* 不存在的后端名 ⇒ 无匹配 */
+    /* 不存在的后端名 ⇒ 无匹配 ⇒ 出参**逐字节保持**上一次选中的那个（不被清空） */
+    const XgBackendEntry* const selected = entry;
     CHECK_EQ(XgI_BackendSelect("no-such-backend", 0u, &entry, reason,
                                 static_cast<int32_t>(sizeof(reason))),
              static_cast<long long>(XG_PLATFORM_NO_BACKEND));
-    CHECK(entry == nullptr);
+    CHECK(outParamSameBytes(&entry, &selected, sizeof(entry)));
+}
+
+/* 量具自检：逐字节比对本身必须能分辨"写了 / 没写"（否则上面的"未变"是恒真）。 */
+XG_TEST(Platform, OutParamByteCompareDetectsChange) {
+    const XgBackendEntry* value =
+        reinterpret_cast<const XgBackendEntry*>(&kEntrySentinelAnchor);
+    const XgBackendEntry* snap = value;
+    CHECK(outParamSameBytes(&value, &snap, sizeof(value)));   /* 没动 ⇒ 报"未变" */
+    value = nullptr;                                          /* 改字节 */
+    CHECK(!outParamSameBytes(&value, &snap, sizeof(value)));  /* 动了 ⇒ 必须报"变了" */
 }
 
 XG_TEST(Platform, ShutdownAllowsReinitialize) {

@@ -33,6 +33,7 @@
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  E0 失败契约：`outCount` 的写全部落在成功路径（BAD_PARAM 不写）
  *============================================================================*/
 #include "XGUI/Render/Damage.h"
 
@@ -239,13 +240,16 @@ XgStatus XgDamage_Merge(const XgDamageRect* rects, uint32_t count,
     if (out == nullptr || outCount == nullptr) {
         return XG_BAD_PARAM;
     }
-    *outCount = 0u;
+    /* ⚠ **出参写一律落在成功路径**（E0 通则）：`rects` 为空是**普通失败** ⇒
+       不得写 `*outCount`（公共头只声明 `XG_OVERFLOW` 档写需求数，见 Damage.h）。 */
     if (count == 0u) {
+        *outCount = 0u;  /* 成功路径：0 条 */
         return XG_OK;
     }
     if (rects == nullptr) {
         return XG_BAD_PARAM;
     }
+    *outCount = 0u;  /* 成功路径的初值（下面的非空路径会覆写成真实条数） */
 
     /* 步骤 1：丢弃空矩形，并累计整体包围盒（熔断时直接用它）。 */
     XgDamageRect work[kWorkCap];

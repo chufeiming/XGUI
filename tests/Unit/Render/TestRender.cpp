@@ -862,11 +862,15 @@ XG_TEST(Render, SceneGraphRejectsBadParams) {
     XgHandle graph = XG_HANDLE_NULL;
     CHECK_EQ(XgSceneGraph_Create(nullptr), XG_BAD_PARAM);
     CHECK_EQ(XgSceneGraph_Create(&graph), XG_OK);
-    XgHandle child = XG_HANDLE_NULL;
+    /* ⚠ **失败不写出参**（E0 通则）：用**非空哨兵**当初值 ⇒ 断言才不是恒真
+       （初值若是空句柄，"没被写"与"被写成空句柄"分不开）。 */
+    const XgHandle kChildSentinel = XgHandle_Make(4242u, 9u, 9u);
+    XgHandle child = kChildSentinel;
     CHECK_EQ(XgSceneGraph_AppendChild(graph,
                                       static_cast<XgSceneNodeType>(outOfRangeValue()), &child),
              XG_BAD_PARAM);
-    CHECK_EQ(child, XG_HANDLE_NULL);
+    /* 出参**逐字节未变**（memcmp 全字节，不是"值没变就算"） */
+    CHECK(memcmp(&child, &kChildSentinel, sizeof(child)) == 0);
     CHECK_EQ(XgSceneGraph_Destroy(graph), XG_OK);
 }
 

@@ -59,6 +59,7 @@
  *      2026-10-22  rev4  状态位只有一份来源：合并收进 `mergedState`，AskState 与 AskInfo 共用
  *                      （P-5/P-7）；Show 回读平台位再决定可见（P-6）；窗口丢失释放平台侧对象（P-11）
  *      2026-10-23  rev5  Show 在后端没有 show 能力时返回 XG_UNSUPPORTED（批次 3 裁决 2）
+ *      2026-10-24  rev6  E0：快照出参写落到合并成功之后
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -992,8 +993,6 @@ XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out) {
             ++seen;
             continue;
         }
-        out->handle = slot->handle;
-        out->flags = slot->flags;
         /* ⚠ **状态位也走合并**（P-7）：快照里的 state 与 `XgWindow_AskState`
            必须是**同一个**答案 ⇒ 两者共用 `mergedState`（公共面两个出口都叫
            "状态位"，给出两个答案就是分叉）。 */
@@ -1001,6 +1000,10 @@ XgStatus XgI_WindowSnapshot(int32_t index, XgWindowSnapshot* out) {
         if (mergedSt != XG_OK) {
             return mergedSt;  /* 平台报错 ⇒ 如实上报（与 AskState 同码） */
         }
+        /* ⚠ **出参写一律落在成功之后**：合并状态可能失败（平台报错）⇒
+           失败时**不得**留下半写快照（E0 通则：失败不写出参）。 */
+        out->handle = slot->handle;
+        out->flags = slot->flags;
         out->surfaceFormat = slot->surfaceFormat;
         out->x = slot->x;
         out->y = slot->y;

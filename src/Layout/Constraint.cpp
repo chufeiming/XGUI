@@ -30,6 +30,10 @@
  *  变更:
  *      2026-10-20  rev1  初版（L6 布局层真实实现：清偿台账 A-042 的主体）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  E0 族失败契约清扫（w_e0_2a）：`XgConstraint_Ask` 的
+ *                       `XG_BAD_PARAM` 失败路径**不写** `*outCount`（容量档
+ *                       `XG_OVERFLOW` 的"已写入需求数"保留）；规则出处：01 篇 §6
+ *                       与 AGENTS §3.2
  *============================================================================*/
 #include "Layout/Internal/ConstraintStore.h"
 #include "Layout/Internal/LayoutStore.h"
@@ -100,14 +104,16 @@ XgStatus XgConstraint_Ask(XgHandle container, XgConstraint* buf, int32_t cap,
         WidgetNode* node = nullptr;
         const XgStatus st = lookupWidgetLocked(reg, container, false, &node);
         if (st == XG_BAD_PARAM) {
-            *outCount = 0;
+            /* ⚠ **失败路径不写出参**（E0 档）：`XG_BAD_PARAM` 不是容量档（E1）
+             *   ⇒ `*outCount` 保持调用方原值（`XG_OVERFLOW` 那条"已写入需求数"
+             *   的 E1 档在下方成功路径与容量检查处，保留不动）。 */
             return XG_BAD_PARAM;
         }
         if (st != XG_OK) {
             return st;
         }
         const int32_t total = static_cast<int32_t>(node->constraints.size());
-        *outCount = total;
+        *outCount = total;  /* 成功路径与容量档（E1）都写需求数 */
         if (buf == nullptr) {
             return XG_OK;  /* 两段式：只取数量 */
         }

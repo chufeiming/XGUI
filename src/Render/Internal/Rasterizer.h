@@ -40,12 +40,15 @@
  *  不变量: 路径视图不可变；覆盖率缓冲的游程与间隙长度之和恒等于**本行覆盖范围
  *          宽度**（**不含行首空隙**——故混合必须从首个覆盖像素起步，见
  *          CPURaster.cpp 的 blitRow）；混合后像素满足 C <= A（预乘不变量）；
- *          同一输入两次光栅逐位相同
+ *          同一输入两次光栅逐位相同；`XgRasterPathBuilder_Init` 失败后构建器
+ *          **不可用**（视为未初始化，须重新 Init）
  *  线程:   ctx-confined（工作缓冲与目标位图同一时刻仅一个线程使用）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约：`XgRasterPathBuilder_Init` 明写「init 型出参」
+ *                    ——失败时该对象视为**未初始化/不可用**，调用方不得使用
  *============================================================================*/
 #ifndef XGUI_RENDER_INTERNAL_RASTERIZER_H
 #define XGUI_RENDER_INTERNAL_RASTERIZER_H
@@ -164,9 +167,16 @@ typedef struct XgRasterPathView {
 
 /**
  * @brief 初始化路径构建器。
- * @param[out] b      构建器。
+ * @param[out] b      构建器（**init 型出参**，见下方 @note）。
  * @param[in]  scratch 存储来源（工作缓冲）。
  * @param[in]  pointCapacity 初始点容量（> 0）。
+ * @retval XG_BAD_PARAM b/scratch 为空，或 pointCapacity == 0。
+ * @retval XG_OOM      工作缓冲扩容失败（路径点列/子路径表分配失败）。
+ * @note **init 型出参**（E0 通则的例外档，负责人裁定 2026-10-24）：出参是
+ *       **待初始化的对象** ⇒ "失败时保持调用方原值"语义**不适用**（原值本无
+ *       意义，可能是垃圾）⇒ 失败时**允许**写该对象的任意字段。
+ * @note ★ **失败时该对象视为未初始化/不可用，调用方不得使用**（失败后不得
+ *       读取或继续写入该构建器，须重新 `Init`）。
  */
 XgStatus XgRasterPathBuilder_Init(XgRasterPathBuilder* b, XgRasterScratch* scratch,
                                    uint32_t pointCapacity);
