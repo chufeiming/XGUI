@@ -22,13 +22,16 @@
  *      使三平台语义一致。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgClipboardFormat、XG_CLIPBOARD_*、XgClipboardOwnerFn、XgClipboard、
+ *  导出:   XG_CLIPBOARD_*、XgClipboardOwnerFn、XgClipboard、
  *          XgClipboard_SetData/GetData/AskFormats/Clear/RegisterOwner
  *  不变量: SetData 的数据在返回后即可被内核独立持有；单次数据量 <= 限额
  *  线程:   ctx-confined（剪贴板是进程级全局资源；访问须串行）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-24  rev2  「导出」字段订正：删除不存在的 `XgClipboardFormat`
+ *                      （公共面无该类型：格式位以 `uint32_t` 掩码表达，宏族
+ *                      `XG_CLIPBOARD_*` 已在列）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_CLIPBOARD_H
 #define XGUI_PLATFORM_CLIPBOARD_H
@@ -42,7 +45,10 @@
 extern "C" {
 #endif
 
-/* ── 剪贴板格式位（值即 ABI，只追加不复用） ────────────────────────────── */
+/* ── 剪贴板格式位（值即 ABI，只追加不复用） ──────────────────────────────
+ * ⚠ **公共面没有 `XgClipboardFormat` 类型**：格式位以 `uint32_t` 掩码表达
+ *   （常量 `XG_CLIPBOARD_*` ＋ 参数 `fmt`）⇒ 盒式头「导出」字段据实只列宏族。
+ * ─────────────────────────────────────────────────────────────────────── */
 #define XG_CLIPBOARD_TEXT        0x0001u  ///< UTF-8 文本
 #define XG_CLIPBOARD_TEXT_LIST   0x0002u  ///< 换行分隔的文本列表
 #define XG_CLIPBOARD_IMAGE       0x0004u  ///< 平台原生图像

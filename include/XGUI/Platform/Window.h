@@ -21,8 +21,8 @@
  *      **几何一律逻辑像素**：平台折算在 L1 边界完成一次；上层不接触设备像素。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgWindowDesc、XgWindowFlags、XgWindowState、XgWindowInfo、
- *          XG_WINDOW_FLAG_*、XG_WINDOW_STATE_*、XgWindow_Create/Destroy/Show/Hide/
+ *  导出:   XgWindowDesc、XgWindowInfo、XG_WINDOW_FLAG_*、XG_WINDOW_STATE_*、
+ *          XgWindow_Create/Destroy/Show/Hide/
  *          SetTitle/AskTitle/SetBounds/AskBounds/AskState/AskNativeHandle/
  *          AskCount/AskInfo
  *  不变量: 同一窗口的状态位中 LOST 与 VISIBLE 互斥；宽高参数非负；
@@ -40,6 +40,9 @@
  *                      返回码（后端**无显示能力**时明确拒绝，**不**谎报"已显示"）——纯
  *                      文档级，零 ABI 破坏；措辞按**后端能力**表述（离屏后端**有** show
  *                      能力 ⇒ 返 `XG_OK` 并置可见位）。
+ *      2026-10-24  rev4  「导出」字段订正：删除冗余虚构类型 `XgWindowFlags`、
+ *                      `XgWindowState`（真实宏族 `XG_WINDOW_FLAG_*` /
+ *                      `XG_WINDOW_STATE_*` 已在列）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_WINDOW_H
 #define XGUI_PLATFORM_WINDOW_H

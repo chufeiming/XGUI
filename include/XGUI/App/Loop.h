@@ -24,14 +24,18 @@
  *      栈状态不一致。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread
- *  导出:   XgLoop、XgLoop_Create/Destroy、Run/Quit/QuitRequested/
- *          ProcessOnce/ProcessEvents/PostQuit
+ *  导出:   XgLoop、XgLoopResult、XgLoop_Create/Destroy、
+ *          Run/Quit/QuitRequested/ProcessOnce/ProcessEvents
  *  不变量: 每个循环归属唯一线程；Quit 后至多再执行一轮派发；
  *          ProcessOnce 的 timeoutMs < 0 表示无限等待
  *  线程:   ctx-confined（一个循环同一时刻仅一个线程使用）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L9 应用与扩展）
+ *      2026-10-24  rev2  「导出」字段订正：删除不存在的 `PostQuit`（真实出口是
+ *                      `XgLoop_Quit`；退出是请求，循环在当前这轮派发结束后才退出）
+ *      2026-10-24  rev3  「导出」字段**补列**本头真实提供的 `XgLoopResult`
+ *                      （「导出」字段失真有**两个方向**：列了没有／有而没列）
  *============================================================================*/
 #ifndef XGUI_APP_LOOP_H
 #define XGUI_APP_LOOP_H

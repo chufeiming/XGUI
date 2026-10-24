@@ -22,12 +22,14 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread、app/loop
  *  导出:   XgApplication、XgAppConfig、XgApplication_Create/Destroy、
- *          AskLoop/SetConfig/AskConfig/Platform/ProcessEvents
+ *          AskLoop/SetConfig/AskConfig/ProcessEvents
  *  不变量: 进程内至多一个活动应用实例；应用实例的亲和线程恒为创建线程
  *  线程:   thread-affine（对象绑定创建线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L9 应用与扩展）
+ *      2026-10-24  rev2  「导出」字段订正：删除不存在的 `Platform`（本头没有
+ *                      `XgApplication_AskPlatform`；平台能力走 `XgPlatform_AskCaps`）
  *============================================================================*/
 #ifndef XGUI_APP_APPLICATION_H
 #define XGUI_APP_APPLICATION_H

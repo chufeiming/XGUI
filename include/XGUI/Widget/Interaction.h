@@ -23,7 +23,7 @@
  *      没有可供继承的 C++ 类。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle（仅允许向下依赖）
- *  导出:   XgState_*、XG_PRESSED_HOLD_MS、XgInteractionStats、
+ *  导出:   XG_STATE_*、XG_PRESSED_HOLD_MS、XG_MIME_*、XgInteractionStats、
  *          XgGestureBinding、XgDropTarget、XgDropCallbackFn、XgInteraction_*、
  *          XgDropTarget_*
  *  不变量: DISABLED 置位时 HOVERED/ACTIVE/FOCUS_VISIBLE 均未置位；
@@ -34,6 +34,9 @@
  *      2026-10-20  rev1  初版（接口先行阶段二：L6 布局与 L7 控件）
  *      2026-10-21  rev2  写明 XgInteraction_SetState 的白名单（7 个语义位）
  *                       ——此前只说"等语义位"，不可机器核对
+ *      2026-10-24  rev3  「导出」字段订正：`XgState_*` → `XG_STATE_*`（大小写笔误）
+ *      2026-10-24  rev4  「导出」字段**补列**本头真实提供的 `XG_MIME_*` 宏族
+ *                      （「导出」字段失真有**两个方向**：列了没有／有而没列）
  *============================================================================*/
 #ifndef XGUI_WIDGET_INTERACTION_H
 #define XGUI_WIDGET_INTERACTION_H

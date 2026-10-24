@@ -19,8 +19,8 @@
  *      线程。降级不是错误，但对上层须可见（能力位 XG_PLATFORM_CAP_SURFACE_VSYNC）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgSurfaceDesc、XgSurfaceFormat、XgSurfaceUsage、XG_SURFACE_FORMAT_*、
- *          XG_SURFACE_USAGE_*、XG_SURFACE_PRESENT_*、XgSurface_Create/Destroy/
+ *  导出:   XgSurfaceDesc、XG_SURFACE_FORMAT_*、XG_SURFACE_USAGE_*、
+ *          XG_SURFACE_PRESENT_*、XgSurface_Create/Destroy/
  *          AskFormat/AskNativeHandle/AskPixelBuffer/Present/AskLost
  *  不变量: 表面尺寸（物理像素）> 0；Present 失败不改变表面有效状态；
  *          同一表面不得并发 Present
@@ -34,6 +34,9 @@
  *                      从离屏表面取像素（P-4 的波及面）。**只追加**，不改既有签名。
  *                      措辞按**后端能力**表述：`XG_PLATFORM_NO_SURFACE` 只在**该表面
  *                      确无** CPU 像素时返回（离屏后端的表面是进程内存 ⇒ 有）。
+ *      2026-10-24  rev3  「导出」字段订正：删除冗余虚构类型 `XgSurfaceFormat`、
+ *                      `XgSurfaceUsage`（真实宏族 `XG_SURFACE_FORMAT_*` /
+ *                      `XG_SURFACE_USAGE_*` 已在列）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_SURFACE_H
 #define XGUI_PLATFORM_SURFACE_H

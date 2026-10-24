@@ -26,7 +26,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、draw/rect、widget/a11y、widget/widget
  *          （仅允许向下依赖）
- *  导出:   XgTabs、XgTabPlacement、XgTabFlags、XgTabOpts、XG_ROLE_TABS_DEFAULT、
+ *  导出:   XgTabs、XgTabPlacement、XgTabFlags、XgTabOpts、
  *          XgTabs_*
  *  不变量: 页签数非负；当前页号在 [-1, 页签数-1] 内；页签栏矩形恒包含于
  *          控件矩形
@@ -35,6 +35,9 @@
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段三：L7 行为型控件公共头）
  *      2026-10-23  rev2  「说明」4→3 段：合并「页签栏布局必须可查询」与「关闭是受控动作」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-24  rev3  「导出」字段订正：删除不存在的 `XG_ROLE_TABS_DEFAULT`
+ *                      （本头不提供默认角色宏；页签栏的默认可访问角色是
+ *                      `XG_A11Y_ROLE_TAB_LIST`（见 `Widget/A11y.h`））
  *============================================================================*/
 #ifndef XGUI_WIDGET_TABS_H
 #define XGUI_WIDGET_TABS_H

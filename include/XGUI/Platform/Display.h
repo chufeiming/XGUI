@@ -23,7 +23,7 @@
  *      "我缓存的屏幕信息过期了"，而不是等下一次 resize 才发现（04 篇 §9.3）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgDisplayDesc、XgDisplayCaps、XgDisplay、XgDisplay_AskGeometry/
+ *  导出:   XgDisplayDesc、XG_DISPLAY_CAP_*、XgDisplay、XgDisplay_AskGeometry/
  *          AskWorkArea/AskScaleFactor/AskRefreshRate/AskName/AskGeneration
  *  不变量: 宽高参数非负；XgDisplayDesc::scaleFactor > 0；
  *          同一 display 的 generation 在拓扑不变时恒定
@@ -31,6 +31,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-24  rev2  「导出」字段订正：`XgDisplayCaps` → `XG_DISPLAY_CAP_*`
+ *                      （本头无该类型，能力位以宏族表达）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_DISPLAY_H
 #define XGUI_PLATFORM_DISPLAY_H

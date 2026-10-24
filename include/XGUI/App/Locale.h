@@ -25,17 +25,28 @@
  *      可选组件提供，避免核心层背上完整 ICU。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/thread
- *  导出:   XgLocale、XgTextDirection、XgPluralCategory、XgLocaleDesc、
+ *  导出:   XgLocale、XG_DIRECTION_*、XgPluralCategory、XgTextStretch、
+ *          XgLocaleDesc、XgLocaleChangedFn、
  *          XgLocale_Open/Close/AskCurrent/AskGeneration/SetCurrent/
- *          SetDirection/AskDirection/ClearDirectionOverride/AskDesc/
+ *          SetDirection/AskDirection/ClearDirectionOverride/
  *          AskCalendar/AskCaretPolicy/AskTextStretch/AskPluralCategory/
- *          AskMissing/FormatNumber/FormatDateTime/RegisterChangeCallback
+ *          AskMissing/FormatNumber/FormatDateTime/RegisterChangeCallback/
+ *          AskInputProfile
  *  不变量: 同一进程内至多一个活动 XgLocale；代次号单调递增且不回绕
  *  线程:   thread-affine（对象绑定创建线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L9 应用与扩展）
  *      2026-10-23  rev2  「说明」4→3 段：合并「当前语言可查询可覆盖可回滚」与「代次号是变更检测唯一机制」（wD14p：D-14 公共头盒式头「说明」段收敛）
+ *      2026-10-24  rev3  「导出」字段订正：`XgTextDirection` → `XG_DIRECTION_*`
+ *                      （本层只提供方向值常量，类型正主在 L3）；删除不存在的
+ *                      `AskDesc`（真实出口是 `XgLocale_AskCurrent`）
+ *      2026-10-24  rev4  「导出」字段**补列**本头真实提供的 3 个符号
+ *                      （`XgTextStretch` / `XgLocaleChangedFn` /
+ *                      `XgLocale_AskInputProfile`）——「导出」字段失真有**两个方向**：
+ *                      列了没有（rev3 已清）／**有而没列**（本条清）
+ *                      ⇒ 并订正三处散文里对本头不可见的 `XgTextDirection` 的引用
+ *                      （方向值一律写 `XG_DIRECTION_*`）
  *============================================================================*/
 #ifndef XGUI_APP_LOCALE_H
 #define XGUI_APP_LOCALE_H
@@ -92,7 +103,7 @@ typedef struct XgLocaleDesc {
     const char* language;    ///< BCP 47 语言标签（如 "zh-Hans-CN"），UTF-8
     const char* region;      ///< ISO 3166 区域码（如 "CN"），可空
     const char* script;      ///< ISO 15924 文字名（如 "Hans"），可空
-    int32_t direction;       ///< 初始方向（XgTextDirection 值）；-1 = 由语言推断
+    int32_t direction;       ///< 初始方向（XG_DIRECTION_* 值，见本头 LTR/RTL/AUTO）；-1 = 由语言推断
     int32_t reserved;        ///< 保留字段（必须为 0）
 } XgLocaleDesc;
 
@@ -159,7 +170,7 @@ XgStatus XgLocale_AskGeneration(XgLocale locale, uint64_t* generation);
 /**
  * @brief 覆盖文本方向。[STABLE]
  * @param[in] locale    区域设置句柄。
- * @param[in] direction 方向（XgTextDirection 值）。
+ * @param[in] direction 方向（XG_DIRECTION_* 值）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM    direction 取值非法。
  * @retval XG_STALE_HANDLE 句柄悬空。
@@ -216,7 +227,7 @@ XgStatus XgLocale_AskCalendar(XgLocale locale, const char* language, const char*
  * @brief 取语言的插入符（光标）方向策略。[STABLE]
  * @param[in]  locale  区域设置句柄。
  * @param[in]  language 语言标签（UTF-8）。
- * @param[out] out     策略输出（XgTextDirection 值）（失败时不写）。
+ * @param[out] out     策略输出（XG_DIRECTION_* 值）（失败时不写）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM    out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空。

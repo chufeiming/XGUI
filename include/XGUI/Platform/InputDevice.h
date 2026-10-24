@@ -21,7 +21,7 @@
  *      代次即可作废缓存的设备表，不必逐个比对设备列表。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle
- *  导出:   XgDeviceType、XG_DEVICE_*、XgInputDeviceCaps、XG_INPUT_DEVICE_CAP_*、
+ *  导出:   XgDeviceType、XG_DEVICE_*、XG_INPUT_DEVICE_CAP_*、
  *          XgInputDeviceInfo、XgInputDevice、XgInputDevice_AskCount/AskInfo/
  *          AskGeneration
  *  不变量: 设备号在进程生命周期内不复用；设备类型不超出 XgDeviceType 取值域
@@ -29,6 +29,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-24  rev2  「导出」字段订正：删除冗余虚构类型 `XgInputDeviceCaps`
+ *                      （真实能力位宏族 `XG_INPUT_DEVICE_CAP_*` 已在列）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_INPUTDEVICE_H
 #define XGUI_PLATFORM_INPUTDEVICE_H

@@ -21,7 +21,7 @@
  *      "选中了什么 + 为什么回退"，而不是让宿主在无信息的失败前盲猜（20 篇 C8）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、platform/display
- *  导出:   XgPlatformOptions、XgPlatform_Caps、XG_CAP_DOMAIN_SHIFT、
+ *  导出:   XgPlatformOptions、XG_PLATFORM_CAP_*、XG_CAP_DOMAIN_SHIFT、
  *          XgPlatform_Initialize/Shutdown/AskBackendName/AskCaps/HasCap/
  *          AskDisplayCount/AskDisplay/DumpDiagnostics
  *  不变量: 能力位各域不重叠（域 0=窗口 1=表面 2=输入 3=主题设备 4=缩放显示）；
@@ -30,6 +30,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
+ *      2026-10-24  rev2  「导出」字段订正：`XgPlatform_Caps` → `XG_PLATFORM_CAP_*`
+ *                      （本头无该符号，能力位以宏族表达）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_PLATFORM_H
 #define XGUI_PLATFORM_PLATFORM_H

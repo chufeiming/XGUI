@@ -24,7 +24,7 @@
  *  依赖:   core/status、core/handle、draw/rect、draw/transform、
  *          render/damage、render/paintcmd（仅允许向下依赖）
  *  导出:   XgSceneNodeType、XgClipKind、XgClipEntry、XgLayerDesc、
- *          XgSceneGraph、XgSceneGraph_*
+ *          XgSceneGraph_*
  *  不变量: 裁剪表项的 kind 与其载荷一一对应；层描述的包围盒互不相交
  *          （兄弟层合并后）；脏标记向上传播到根
  *  线程:   thread-affine（场景图与节点绑定创建线程；跨线程访问返回
@@ -32,6 +32,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L4 渲染与合成）
+ *      2026-10-24  rev2  「导出」字段订正：删除不存在的 `XgSceneGraph`（场景图走
+ *                      `XgHandle` 句柄，函数族 `XgSceneGraph_*` 已在列）
  *============================================================================*/
 #ifndef XGUI_RENDER_SCENEGRAPH_H
 #define XGUI_RENDER_SCENEGRAPH_H

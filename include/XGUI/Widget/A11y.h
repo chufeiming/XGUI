@@ -25,7 +25,7 @@
  *      天然一致，不需要维护两套顺序。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/class（仅允许向下依赖）
- *  导出:   XgA11yRole、XgA11yState、XgA11yDescribeFn、XgA11yTreeIssue、
+ *  导出:   XgA11yRole、XG_A11Y_STATE_*、XgA11yDescribeFn、XgA11yTreeIssue、
  *          XgA11yStats、XgA11y_*、XG_ROLE_*_DEFAULT
  *  不变量: 角色创建后不可变；a11y 树无环、父链不断裂、id 唯一；
  *          可见可绘制的控件必有可访问影子（开发构建断言）
@@ -46,6 +46,8 @@
  *      2026-10-24  rev6  `AskRole` / `AskState` 的 `@param[out]` 补明失败契约
  *                      （失败不写＝E0 通则；成功且未注册时写哨兵
  *                      XG_A11Y_ROLE_NONE / XG_A11Y_STATE_INVALID；注释级，不改签名）
+ *      2026-10-24  rev7  「导出」字段订正：`XgA11yState` → `XG_A11Y_STATE_*`
+ *                      （本头无该类型，a11y 状态位以宏族表达）
  *============================================================================*/
 #ifndef XGUI_WIDGET_A11Y_H
 #define XGUI_WIDGET_A11Y_H
