@@ -9,12 +9,20 @@
 #    不自行提交"）。在负责人把目标并进去之前，门禁脚本用本脚本兜底产出二进制，
 #    使门禁**在本机端到端可跑**。
 #
-#  用法：bash tools/xsnapshot/build_local.sh <构建目录>
+#  用法：bash tools/xsnapshot/build_local.sh [构建目录]
+#        省略构建目录 ⇒ 用**规范树** `<repo>/build`（= tools/build_wsl.sh 的 dev 预设）
+#        （2026-10-24 负责人裁定：此前默认是历史草稿树 `<repo>/build/w3` ⇒ 与规范树分家）
 # =============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BUILD_DIR="${1:-${REPO}/build/w3}"
+# ⚠ **2026-10-24 负责人裁定**：默认构建目录从 `${REPO}/build/w3` 改成 `${REPO}/build`
+#    —— `build/w3` 是**历史草稿树**（2026-10-23 的旧产物躺在那儿；今天主树那两条
+#    像素假红正是它造成的）⇒ 默认值与 `tools/build_wsl.sh` 的 dev 预设建的规范树
+#    （`BIN_DIR="build"`）**分家** ⇒ 两处漂移 ⇒ 手动执行时也该落在规范树。
+#    ⇒ 与 `tools/examplesnap_gate.py` 的 `DEFAULT_BUILD_DIR` 保持**同一口径**。
+#    ⇒ `build_producer()` 一直是**显式传参**调用本脚本 ⇒ 既有调用路径不受影响。
+BUILD_DIR="${1:-${REPO}/build}"
 OUT_DIR="${BUILD_DIR}/xsnapshot"
 CXX="${CXX:-g++}"
 

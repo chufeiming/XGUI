@@ -15,7 +15,10 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BUILD_DIR="${1:-${REPO}/build/w3}"
+# ⚠ **2026-10-25 负责人订正**：默认构建目录与 `tools/xsnapshot/build_local.sh`、
+#   `tools/examplesnap_gate.py` 的默认值**统一**到规范树 `${REPO}/build`
+#   （此前是历史草稿树 `${REPO}/build/w3` ⇒ 与规范树分家 ⇒ 查的不是同一棵树）。
+BUILD_DIR="${1:-${REPO}/build}"
 GATE="${REPO}/tools/examplesnap_gate.py"
 WORK="${BUILD_DIR}/examplesnap-verify"
 

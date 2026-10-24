@@ -43,9 +43,15 @@
 #  ⚠ 产出命令**只在清单模式**下生效；单对文件模式（--baseline/--current）不产出。
 #  ⚠ --no-generate 可关掉产出步骤（**排查负例时必须用它**：否则产出者会把你手工
 #    改坏的当前渲染覆盖回去，门禁就永远绿了）。
+#  ⚠ **产出者陈旧 ⇒ 报 77（SKIPPED），不是判红**（2026-10-24，W-GATEFIX）：
+#    产出者二进制比「像素影响源码」旧 ⇒ 它产出的是**旧代码**的渲染 ⇒ 它**根本
+#    测不到**当前代码 ⇒ 报红等于把"判不了"说成"产品缺陷"（失败信息指向错方向）。
+#    ⇒ 判据在 tools/gatefresh.py（与 examplesnap_gate.py 共用一份口径）。
+#    ⇒ --no-generate 模式**不做**该判定（负例对照流程要能跑）。
 #
 #  退出码：0 = 通过（或如实 SKIPPED）；1 = 判红；2 = 用法错误；
-#          清单为空时返回 77（ctest 的 SKIP 码）⇒ 门禁显示 "Skipped"，**不是通过**。
+#          清单为空时返回 77（ctest 的 SKIP 码）⇒ 门禁显示 "Skipped"，**不是通过**；
+#          **产出者陈旧**时同样返回 77（"判不了"，不是产品缺陷）。
 # =============================================================================
 """XGUI 黄金快照比对器。"""
 
@@ -62,6 +68,12 @@ import sys
 import zlib
 from dataclasses import dataclass, field
 
+try:
+    import gatefresh
+except ImportError:  # 按模块导入时 tools/ 不在 sys.path 上 ⇒ 补上再试一次
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import gatefresh
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MANIFEST = os.path.join(REPO, "tests", "Golden", "manifest.txt")
 # 当前渲染的默认落点：可用环境变量 XGUI_GOLDEN_CURRENT_DIR 覆盖
@@ -72,6 +84,10 @@ DEFAULT_CURRENT_DIR = os.environ.get(
 DEFAULT_BIN_DIR = os.environ.get("XGUI_GOLDEN_BIN_DIR", os.path.join(REPO, "build"))
 # 产出命令的超时（秒）：渲染台不该跑成"卡死"。
 GENERATE_TIMEOUT = 600
+#: 「像素影响源码」集合 —— 产出者比它旧 ⇒ 它产出的是**旧代码**的渲染 ⇒ 判不了。
+#: ⚠ **不得**把门禁脚本自身（tools/golden.py）算进来：否则「改门禁脚本」会让
+#:    产出者永远显得陈旧 ⇒ 门禁永远 77 ⇒ 门禁被焊死（那是另一种假绿）。
+PIXEL_SOURCE_ROOTS = ("src", "include", "tools/drawbench")
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 # 解码限额：与 ImageIO 的 kMaxImagePixels 同量级，防止"声明 1e9×1e9 的 PNG"
@@ -512,7 +528,27 @@ def expand_placeholders(text: str, current: str) -> str:
     return out
 
 
-def generate_current(case: Case) -> tuple[str, str]:
+def _stale_producer_detail(case: Case) -> str:
+    """产出者**陈旧** ⇒ 返回可执行的处置说明；产出者当前（或不存在）⇒ 返回空串。
+
+    ⚠ **产出者不存在时返回空串**（不是"陈旧"）：那是**既有的**另一条语义
+      （`FileNotFoundError` ⇒ SKIP/77，见 `generate_current`）⇒ 本函数**不得**
+      改写它 ⇒ 否则两条路径的提示会互相覆盖。
+
+    ⚠ **判据在 tools/gatefresh.py**（唯一事实源）⇒ 与 examplesnap_gate.py 同口径。
+    """
+    for name in re.findall(r"\{bin:([A-Za-z0-9_.\-]+)\}", case.command):
+        binary = resolve_producer(name)
+        if not os.path.isfile(binary):
+            continue                      # 不存在 ⇒ 交给既有语义，不在这里下结论
+        fresh, detail = gatefresh.producer_freshness(
+            binary, REPO, list(PIXEL_SOURCE_ROOTS), DEFAULT_BIN_DIR)
+        if not fresh:
+            return detail
+    return ""
+
+
+def generate_current(case: Case, check_freshness: bool = True) -> tuple[str, str]:
     """产出"当前渲染"。返回 (状态, 说明)。
 
     状态 ∈ {"OK", "SKIP", "FAIL"}。
@@ -532,6 +568,19 @@ def generate_current(case: Case) -> tuple[str, str]:
     """
     if not case.command:
         return ("OK", "场景未声明产出命令（沿用已有当前渲染）")
+    # ⭐ **产出者陈旧 ⇒ 判不了 ⇒ SKIP**（2026-10-24，W-GATEFIX）。
+    #   真实事故：主树的 `build/xgui_bench_draw` 比修复源码 `tools/drawbench/Main.cpp`
+    #   **旧** ⇒ 它产出的是修复**前**的渲染 ⇒ 门禁判红（26400 像素差）⇒ 而两棵
+    #   独立新鲜构建树逐字节互证**没有回归** ⇒ 那条红是**假红**（缺陷在量具）。
+    #   ⇒ 产出者比源码旧 ⇒ 它**根本测不到**当前代码 ⇒ 判红没有意义 ⇒ 报 77。
+    #   ⚠ 判据放在**跑产出命令之前**：陈旧的产出者跑出来的像素一定是旧的 ⇒
+    #     让它跑完再比对，只会把"判不了"包装成"像素不符"（失败信息指向错方向）。
+    #   ⚠ `--no-generate` 模式**不判**：那个模式专供"手工改坏当前渲染"做负例
+    #     对照 ⇒ 一判 77 就把对照流程打死了（见 main() 的调用处）。
+    if check_freshness:
+        stale_detail = _stale_producer_detail(case)
+        if stale_detail:
+            return ("SKIP", stale_detail)
     # ⚠ **当前渲染目录必须先存在**：产出者（drawbench 等）写 PNG 时**不会自己建目录**
     #   ⇒ 干净构建树上 `<build>/golden/` 不存在 ⇒ 写文件 AccessDenied ⇒ 产出者失败
     #   ⇒ 门禁判红，而**原因被掩盖成"渲染失败/像素不符"**（实测：干净树必红，
@@ -764,7 +813,10 @@ def main() -> int:
         gen_skip = ""
         gen_msg = ""
         if want_gen:
-            gen_status, msg = generate_current(case)
+            # ⚠ `--no-generate` 不做新鲜度判定：那个模式专供"手工改坏当前渲染"
+            #   做负例对照 ⇒ 一判 77 就把对照流程打死了。
+            gen_status, msg = generate_current(case,
+                                               check_freshness=not args.no_generate)
             if gen_status == "OK":
                 gen_msg = msg
             elif gen_status == "SKIP":

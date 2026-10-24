@@ -74,7 +74,7 @@ def _default_build_dir() -> str:
         return examplesnap_gate.DEFAULT_BUILD_DIR
     except Exception:  # noqa: BLE001 —— 取不到就退回同样的表达式
         return os.environ.get("XGUI_XSNAP_BUILD_DIR",
-                              os.path.join(REPO, "build", "w3"))
+                              os.path.join(REPO, "build"))
 
 
 # (门号, 脚本, 说明)
@@ -201,34 +201,79 @@ def _manifest_bin_names(manifest: str):
     return names
 
 
-def _probe_golden_producer(ctx):
-    """黄金快照门禁：需要**构建树里的产出器**（否则每个场景都判不了）。"""
-    manifest = os.path.join(REPO, "tests", "Golden", "manifest.txt")
-    names = _manifest_bin_names(manifest)
-    if not names:
-        return (_PROBE_NA,
-                "黄金快照清单不可读或没有 {bin:...} 产出者 ⇒ 前置条件无法判定", "")
-    bin_dir = os.environ.get("XGUI_GOLDEN_BIN_DIR", os.path.join(REPO, "build"))
+def _producer_freshness(binary: str, producer_src_rel: str) -> tuple[bool, str]:
+    """产出器是否与当前源码同步（判据**唯一事实源** = `tools/gatefresh.py`）。
+
+    ⚠ **拿不到判据 ⇒ 不判红**：import 失败 ⇒ 视为"不可判定" ⇒ 返回 (True, "")
+    ⇒ 交给门禁自己判（门禁内部会再判一次 ⇒ 口径仍同源，且**不会**因为编排层
+    拿不到模块就把门禁判成红）。
+    ⇒ 与既有纪律同族：「不可判定 ⇒ 不判红」。
+    """
+    if TOOLS not in sys.path:
+        sys.path.insert(0, TOOLS)
+    try:
+        import gatefresh  # noqa: E402
+    except Exception:  # noqa: BLE001 —— 判据不可用 ⇒ 不判红
+        return (True, "")
+    try:
+        return gatefresh.producer_freshness(
+            binary, REPO, ["src", "include", producer_src_rel],
+            build_dir=os.path.dirname(binary))
+    except Exception:  # noqa: BLE001 —— 同上
+        return (True, "")
+
+
+def _golden_producer_path(bin_dir: str, names: list[str]) -> str | None:
+    """在构建树里找黄金快照产出器（返回路径，找不到返回 None）。"""
     cands = []
     for name in names:
         cands.append(name)
         if os.name == "nt":
             cands.append(name + ".exe")
     for cand in cands:
-        if os.path.isfile(os.path.join(bin_dir, cand)):
-            return (_PROBE_OK, "",
-                    "构建树里有黄金快照产出器（%s）" % os.path.join(bin_dir, cand))
+        path = os.path.join(bin_dir, cand)
+        if os.path.isfile(path):
+            return path
     if os.path.isdir(bin_dir):
         for entry in sorted(os.listdir(bin_dir)):
             for cand in cands:
                 path = os.path.join(bin_dir, entry, cand)
                 if os.path.isfile(path):
-                    return (_PROBE_OK, "", "构建树里有黄金快照产出器（%s）" % path)
-    return (_PROBE_NO,
-            "本次环境缺黄金快照产出器（%s 下无 %s）" % (bin_dir, "、".join(names)),
-            "构建树里有黄金快照产出器（先构建本仓：tools/build_wsl.sh test）")
+                    return path
+    return None
 
 
+def _probe_golden_producer(ctx):
+    """黄金快照门禁：需要**构建树里的产出器**（否则每个场景都判不了）。
+
+    ⚠ **口径统一（2026-10-25 负责人）**：产出器目录**必须**是编排本次使用的
+    构建目录（`ctx["build_dir"]`）⇒ 编排与 ctest **查同一棵树**
+    （此前本探针读 `XGUI_GOLDEN_BIN_DIR` 环境变量、默认 `<repo>/build`，
+      而 ctest 条目传 `${CMAKE_BINARY_DIR}` ⇒ 两边各查各的 ⇒ 口径漂移）。
+    ⚠ **产出器陈旧 ⇒ 判不了**：陈旧产出器产出的是**旧代码**的渲染 ⇒ 与基线比出
+    的差异**不携带当前源码的信息**（实测：主树那两条"红"实为陈旧产物造成的假红
+    ⇒ 用新鲜构建树复跑即全绿）⇒ 归入"**环境未就绪**"（_PROBE_NO ⇒ A 档 ⇒
+    门禁报 77），**不是**产品缺陷。
+    """
+    manifest = os.path.join(REPO, "tests", "Golden", "manifest.txt")
+    names = _manifest_bin_names(manifest)
+    if not names:
+        return (_PROBE_NA,
+                "黄金快照清单不可读或没有 {bin:...} 产出器 ⇒ 前置条件无法判定", "")
+    bin_dir = ctx.get("build_dir") or _default_build_dir()
+    path = _golden_producer_path(bin_dir, names)
+    if path is None:
+        return (_PROBE_NO,
+                "本次环境缺黄金快照产出器（%s 下无 %s）" % (bin_dir, "、".join(names)),
+                "构建树里有黄金快照产出器（先构建本仓：tools/build_wsl.sh test）")
+    fresh, why = _producer_freshness(path, "tools/drawbench")
+    if not fresh:
+        return (_PROBE_NO,
+                "黄金快照产出器**陈旧**（%s）⇒ 本门禁**判不了**（如实 77，不是判红）"
+                % why,
+                "产出器与当前源码同步（重建：tools/build_wsl.sh test）")
+    return (_PROBE_OK, "",
+            "构建树里有黄金快照产出器（%s）" % path)
 def _tree_belongs_to_repo(tree: str) -> tuple[bool, str]:
     """核验构建树**是不是本仓的**（与 `tools/buildcover.py` 同口径）。
 
@@ -299,6 +344,12 @@ def _probe_examplesnap(ctx):
              os.path.join(build_dir, "tools", "xsnapshot", "xgui_examplesnap")]
     for cand in cands:
         if os.path.isfile(cand):
+            fresh, why = _producer_freshness(cand, "tools/xsnapshot")
+            if not fresh:
+                return (_PROBE_NO,
+                        "示例产出器**陈旧**（%s）⇒ 本门禁**判不了**（如实 77，不是判红）"
+                        % why,
+                        "产出器与当前源码同步（重建：tools/build_wsl.sh test）")
             return (_PROBE_OK, "", "构建目录存在且其中有示例产出器（%s）" % cand)
     if shutil.which("cmake") is None:
         return (_PROBE_NO,
@@ -549,8 +600,17 @@ def main() -> int:
             #   **缺构建目录 ⇒ 77 = SKIPPED**（如实登记，不得视为通过）。
             gate_args += ["--check", "--build-dir", build_dir]
         print(f"\n>>> [{code}] {script} — {desc}")
+        # ★ **两个像素门禁必须查同一棵树**（2026-10-25 负责人）：golden.py 读的是
+        #   `XGUI_GOLDEN_BIN_DIR` 环境变量，examplesnap_gate.py 读的是 `--build-dir`
+        #   ⇒ 若不统一，两个门禁会各查各的目录（口径漂移 ⇒ 结论不可比）。
+        #   ⇒ 编排的 `--build-dir` 是**单一旋钮**，两条像素门禁都用它。
+        child_env = None
+        if script == "golden.py":
+            child_env = dict(os.environ)
+            child_env["XGUI_GOLDEN_BIN_DIR"] = build_dir
         try:
-            proc = subprocess.run(gate_args, cwd=REPO, capture_output=True, text=True)
+            proc = subprocess.run(gate_args, cwd=REPO, capture_output=True,
+                                  text=True, env=child_env)
         except Exception as exc:  # noqa: BLE001
             print(f"    ERROR: {exc}", file=sys.stderr)
             failed.append((code, script))
