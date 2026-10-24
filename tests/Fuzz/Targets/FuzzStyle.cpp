@@ -40,6 +40,10 @@
  *      2026-10-22  rev1  初版
  *      2026-10-22  rev2  条目数上界改用**公共属性总数**（原先 32 > 20 ⇒
  *                      `TABLE_COUNT_OUT_OF_RANGE` 是永远不触发的死分支）。
+ *      2026-10-24  rev3  加**回归语料钉子**（对抗语料 ＋ **具体期望码**）：
+ *                      抽出 `styleObserve`（观测与判定分离 ⇒ 钉子与常规变异跑
+ *                      **同一条路径**）＋ `styleCorpusCheck`（逐条核对期望码
+ *                      ＋ 落盘一致性）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -50,6 +54,8 @@
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Widget/Style.h"
+
+#include "Common/FuzzCorpus.h"
 
 namespace fuzz {
 namespace {
@@ -130,15 +136,20 @@ bool styleCheck(const StyleObservation& o, Violation* v) {
     return true;
 }
 
-/// 执行一个样式表样本。
-void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st, Violation* v,
-              uint64_t* fingerprint) {
+/// 读回观测（**纯观测**：跑一次引擎、读回事实；判定在别处）。
+///
+/// @param[in]  ctx  共享夹具（样式编译目标）。
+/// @param[in]  data 样式表字节。
+/// @param[in]  size 字节数。
+/// @param[out] out  观测。
+/// @return false 表示 Arena 创建失败（观测不可得）。
+/// @note ⚠ **语料钉子与常规变异跑共用这一条路径** ⇒ 钉子验的就是真实行为，
+///       不是"另一套模拟"。
+bool styleObserve(FuzzContext* ctx, const uint8_t* data, size_t size, StyleObservation* out) {
     StyleObservation obs;
     XgArena* arena = nullptr;
     if (XgArena_Create(0, &arena) != XG_OK) {
-        report(v, "STYLE_ARENA_CREATE_FAILED", "无法创建 Arena", 0);
-        st->violations += 1;
-        return;
+        return false;
     }
     size_t usedBefore = 0u;
     size_t peakBefore = 0u;
@@ -160,7 +171,7 @@ void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
     obs.arenaUsedAfter = usedBefore;
     obs.entryCount = 0;
 
-    if (status == XG_OK && !XgHandle_IsNull(ctx->widget)) {
+    if (status == XG_OK && ctx != nullptr && !XgHandle_IsNull(ctx->widget)) {
         XgStyleTable table;
         table.structSize = 0;
         table.count = 0;
@@ -184,6 +195,19 @@ void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
     XgArena_AskUsage(arena, &usedAfter, &peakAfter);
     obs.arenaUsedAfter = usedAfter;
     XgArena_Destroy(arena);
+    *out = obs;
+    return true;
+}
+
+/// 执行一个样式表样本。
+void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st, Violation* v,
+              uint64_t* fingerprint) {
+    StyleObservation obs;
+    if (!styleObserve(ctx, data, size, &obs)) {
+        report(v, "STYLE_ARENA_CREATE_FAILED", "无法创建 Arena", 0);
+        st->violations += 1;
+        return;
+    }
 
     /* 语义指纹：状态 + 产物规模 + 产物内容（属性序列与**值**）。 */
     uint64_t fp = Hash64(&obs.status, sizeof(obs.status), 0x5354594Cull);
@@ -195,12 +219,12 @@ void styleRun(FuzzContext* ctx, const uint8_t* data, size_t size, CaseStats* st,
     }
 
     st->cases += 1;
-    if (status == XG_OK) {
+    if (obs.status == XG_OK) {
         st->engineOk += 1;
     } else {
         st->engineFail += 1;
     }
-    if (!IsKnownStatus(status)) {
+    if (!IsKnownStatus(obs.status)) {
         st->unexpectedStatus += 1;
     }
     if (!styleCheck(obs, v)) {
@@ -316,9 +340,46 @@ std::string makeDeepSelector(int32_t parts) {
     return text;
 }
 
+/// **回归语料钉子**（2026-10-24）：对抗语料的期望判定必须**逐条兑现**。
+///
+/// @param[in]  ctx      共享夹具。
+/// @param[out] note     人类可读的说明（失败时写明哪一条不符）。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示全部兑现。
+/// @note ⚠ 判定是**对具体期望码**的断言（`Sample::expectCodes`）⇒ 不是"非 0
+///       就算过"；**两向**都有：合法样本必须被接受（`XG_OK`）、畸形样本必须被
+///       拒（`XG_WIDGET_STYLE_INVALID` / 深度越限的 `XG_RANGE`）。
+bool styleCorpusCheck(FuzzContext* ctx, char* note, size_t noteCap) {
+    const std::vector<corpus::Sample> samples = corpus::StyleSamples();
+    corpus::ExpectReport rep;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        const corpus::Sample& s = samples[i];
+        StyleObservation obs;
+        if (!styleObserve(ctx, s.bytes.data(), s.bytes.size(), &obs)) {
+            (void)std::snprintf(note, noteCap, "corpusObserveFailed=%s", s.name.c_str());
+            return false;
+        }
+        (void)corpus::MatchExpect(s, obs.status, s.expectCodes, &rep);
+    }
+    if (rep.mismatched != 0) {
+        (void)std::snprintf(note, noteCap, "corpusMismatch=%s got=%s want=%s",
+                            rep.firstBadName.c_str(), corpus::StatusName(rep.firstGot).c_str(),
+                            corpus::JoinCodes(rep.firstExpected).c_str());
+        return false;
+    }
+    std::string bad;
+    if (!corpus::CheckCorpusOnDisk(samples, "style", ".qss", false, &bad)) {
+        (void)std::snprintf(note, noteCap, "corpusOnDisk=%s", bad.c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap, "corpus=%d accept=%d reject=%d mismatch=0 disk=1",
+                        static_cast<int>(rep.total), static_cast<int>(rep.accepted),
+                        static_cast<int>(rep.rejected));
+    return true;
+}
+
 /// 引擎级正负例：**真实引擎**上的"必须被拒 / 必须被接受"同形对。
 bool styleSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
-    (void)ctx;
     const std::string shallow = makeDeepSelector(64);
     const std::string deep = makeDeepSelector(65);
 
@@ -381,8 +442,15 @@ bool styleSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
         return false;
     }
 
+    /* **回归语料钉子**（对抗语料的期望判定必须逐条兑现）。 */
+    char note[96];
+    note[0] = '\0';
+    if (!styleCorpusCheck(ctx, note, sizeof(note))) {
+        (void)std::snprintf(report, reportCap, "%s", note);
+        return false;
+    }
     (void)std::snprintf(report, reportCap,
-                        "depth64=Ok depth65=Range invalid=StyleInvalid arenaUnchanged=1");
+                        "depth64=Ok depth65=Range invalid=StyleInvalid arenaUnchanged=1 %s", note);
     return true;
 }
 

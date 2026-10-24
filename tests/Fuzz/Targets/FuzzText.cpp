@@ -39,6 +39,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版
+ *      2026-10-24  rev2  加**回归语料钉子**＋**跨机器口径**（期望码集合 ＋
+ *                      字体探测）：`textLayoutOnce`（与 `textRun` 共用同一排版
+ *                      口径）＋ `probeFontCovers`（与排版管线同一条路）＋
+ *                      `textCorpusCheck`（按字体可用性**收窄**期望码集合）＋
+ *                      `textCjkScenario`（注入位图字体 ⇒ **"有字体"情形可复现**）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -46,6 +51,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "Common/FuzzCorpus.h"
+#include "Text/Internal/FontStore.h"
 #include "XGUI/Text/Font.h"
 #include "XGUI/Text/LineBreak.h"
 #include "XGUI/Text/TextLayout.h"
@@ -238,6 +245,82 @@ bool textDecodeSeed(const uint8_t* fileBytes, size_t fileSize, std::vector<uint8
     return true;
 }
 
+/// 排版一次（**真实引擎路径**；`textRun` 与语料钉子共用 ⇒ 钉子验的是真实行为）。
+///
+/// @param[in]  ctx     共享夹具。
+/// @param[in]  payload 文本字节。
+/// @param[in]  size    字节数。
+/// @param[out] result  排版结果。
+/// @return 排版返回码（无排版器 ⇒ `XG_NOT_IMPLEMENTED`）。
+XgStatus textLayoutOnce(FuzzContext* ctx, const uint8_t* payload, size_t size,
+                         XgTextLayoutResult* result) {
+    if (ctx == nullptr || ctx->textLayout == nullptr || result == nullptr) {
+        return XG_NOT_IMPLEMENTED;
+    }
+    XgTextLayoutParams params;
+    memset(&params, 0, sizeof(params));
+    params.structSize = static_cast<int32_t>(sizeof(params));
+    params.font = &ctx->fontDesc;
+    params.maxWidth = 200.0f;
+    params.stretchScale = 1.0f;
+    params.direction = 0xFFu;
+    params.clusterLevel = 0u;
+    params.normalize = 1u;
+    params.normalizeNewlines = 1u;
+    memset(result, 0, sizeof(*result));
+    return XgTextLayout_Layout(ctx->textLayout, reinterpret_cast<const char*>(payload),
+                               static_cast<int32_t>(size), &params, result);
+}
+
+/// **字体可用性探测**（跨机器口径的**唯一**依据）。
+///
+/// @param[in] ctx  共享夹具。
+/// @param[in] need 字体需求（`kNone` ⇒ 不需要字体 ⇒ 恒 true）。
+/// @return true 表示字体库里**有**覆盖该需求的字体。
+/// @note ⚠ **口径必须与排版管线一致**（`src/Text/TextLayout.cpp` 的
+///       `pickFontForRange`）：主字体（`XgFontDb_Match`）＋ 回退链
+///       （`XgFontDb_BuildFallbackChain`）里逐个查覆盖 ⇒ 与排版**同一条路**。
+///       ⚠ `XgFont_AskCoverage` 只对**字体注册表**里的 face 成功 ⇒ 注入池里的
+///       TrueType（排版管线用不上）**不会被误判成"有字体"** ⇒ 探测是可靠的。
+bool probeFontCovers(FuzzContext* ctx, corpus::FontNeed need) {
+    if (need == corpus::FontNeed::kNone) {
+        return true;
+    }
+    if (ctx == nullptr || ctx->fontDb == nullptr) {
+        return false;
+    }
+    uint32_t codepoint = 0x41u;  /* 'A'（拉丁） */
+    if (need == corpus::FontNeed::kCjk) {
+        codepoint = 0x4E2Du;  /* '中'（CJK） */
+    }
+    XgHandle primary = XG_HANDLE_NULL;
+    const XgStatus matchStatus = XgFontDb_Match(ctx->fontDb, &ctx->fontDesc, &primary);
+    if (matchStatus == XG_OK && !XgHandle_IsNull(primary)) {
+        uint8_t covered = 0u;
+        if (XgFont_AskCoverage(primary, &codepoint, 1, &covered) == XG_OK && covered != 0u) {
+            return true;
+        }
+    }
+    XgArena* arena = nullptr;
+    if (XgArena_Create(0, &arena) != XG_OK) {
+        return false;
+    }
+    XgFontFallbackChain chain;
+    memset(&chain, 0, sizeof(chain));
+    bool found = false;
+    if (XgFontDb_BuildFallbackChain(ctx->fontDb, 0u, &ctx->fontDesc, arena, &chain) == XG_OK) {
+        for (uint32_t i = 0u; i < chain.fontCount && !found; ++i) {
+            uint8_t covered = 0u;
+            if (XgFont_AskCoverage(chain.fonts[i], &codepoint, 1, &covered) == XG_OK &&
+                covered != 0u) {
+                found = true;
+            }
+        }
+    }
+    XgArena_Destroy(arena);
+    return found;
+}
+
 /// 执行一个文本样本。
 void textRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st, Violation* v,
              uint64_t* fingerprint) {
@@ -262,21 +345,8 @@ void textRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* s
     /* ② 排版（需要排版器 ⇒ 字体库可用时才有）。 */
     obs.layoutStatus = XG_NOT_IMPLEMENTED;
     if (ctx->textLayout != nullptr) {
-        XgTextLayoutParams params;
-        memset(&params, 0, sizeof(params));
-        params.structSize = static_cast<int32_t>(sizeof(params));
-        params.font = &ctx->fontDesc;
-        params.maxWidth = 200.0f;
-        params.stretchScale = 1.0f;
-        params.direction = 0xFFu;
-        params.clusterLevel = 0u;
-        params.normalize = 1u;
-        params.normalizeNewlines = 1u;
         XgTextLayoutResult result;
-        memset(&result, 0, sizeof(result));
-        obs.layoutStatus = XgTextLayout_Layout(ctx->textLayout,
-                                               reinterpret_cast<const char*>(payload),
-                                               static_cast<int32_t>(size), &params, &result);
+        obs.layoutStatus = textLayoutOnce(ctx, payload, size, &result);
         obs.lineCount = result.lineCount;
         obs.runCount = result.runCount;
         obs.glyphCount = result.glyphCount;
@@ -418,9 +488,138 @@ bool textNegativeControl(Violation* v) {
     return true;
 }
 
+/// **回归语料钉子**（2026-10-24）：对抗语料的期望判定必须**逐条兑现**。
+///
+/// @param[in]  ctx      共享夹具。
+/// @param[out] note     人类可读的说明（失败时写明哪一条不符）。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示全部兑现。
+/// @note ⚠ **跨机器口径**：合法样本的期望码是**集合**（如 CJK 样本：
+///       `{XG_OK, XG_TEXT_NO_FONT}`——两种都是合法判定）⇒ 由
+///       `probeFontCovers()` **探测字体是否可用** ⇒ 把集合**收窄**到本机情形
+///       （无字体 ⇒ 只可能是 `XG_TEXT_NO_FONT`；有字体 ⇒ 只可能是 `XG_OK`）
+///       ⇒ 同一份语料在两类机器上都给出**确定**结果。
+/// @note ⚠ 畸形样本判的是 **UTF-8 校验码**（不需要字体 ⇒ 跨机器一致）。
+bool textCorpusCheck(FuzzContext* ctx, char* note, size_t noteCap) {
+    const std::vector<corpus::Sample> samples = corpus::TextSamples();
+    corpus::ExpectReport rep;
+    bool cjkProbed = false;
+    bool cjkPresent = false;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        const corpus::Sample& s = samples[i];
+        int32_t offset = -1;
+        const XgStatus validateStatus =
+            XgText_Validate(reinterpret_cast<const char*>(s.bytes.data()),
+                            static_cast<int32_t>(s.bytes.size()), &offset);
+        if (s.expect == corpus::Expect::kReject) {
+            /* 畸形 ⇒ 必须是"编码非法"码（且偏移可定位 ⇒ 偏移落在缓冲区内）。 */
+            (void)corpus::MatchExpect(s, validateStatus, s.expectCodes, &rep);
+            if (validateStatus == XG_TEXT_ENCODING && (offset < 0 || offset >= (int32_t)s.bytes.size())) {
+                (void)std::snprintf(note, noteCap, "corpusOffset=%s off=%d", s.name.c_str(),
+                                    static_cast<int>(offset));
+                return false;
+            }
+            continue;
+        }
+        /* 合法样本 ⇒ 校验必须通过（否则语料本身坏了）⇒ 再判排版码。 */
+        if (validateStatus != XG_OK) {
+            (void)corpus::MatchExpect(s, validateStatus, s.expectCodes, &rep);
+            continue;
+        }
+        std::vector<XgStatus> expected = s.expectCodes;
+        if (s.fontNeed != corpus::FontNeed::kNone) {
+            const bool present = probeFontCovers(ctx, s.fontNeed);
+            if (s.fontNeed == corpus::FontNeed::kCjk) {
+                cjkProbed = true;
+                cjkPresent = present;
+            }
+            expected.clear();
+            expected.push_back(present ? XG_OK : XG_TEXT_NO_FONT);
+        }
+        XgTextLayoutResult result;
+        const XgStatus layoutStatus = textLayoutOnce(ctx, s.bytes.data(), s.bytes.size(), &result);
+        (void)corpus::MatchExpect(s, layoutStatus, expected, &rep);
+    }
+    if (rep.mismatched != 0) {
+        (void)std::snprintf(note, noteCap, "corpusMismatch=%s got=%s want=%s",
+                            rep.firstBadName.c_str(), corpus::StatusName(rep.firstGot).c_str(),
+                            corpus::JoinCodes(rep.firstExpected).c_str());
+        return false;
+    }
+    std::string bad;
+    if (!corpus::CheckCorpusOnDisk(samples, "text", ".txt", false, &bad)) {
+        (void)std::snprintf(note, noteCap, "corpusOnDisk=%s", bad.c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap,
+                        "corpus=%d accept=%d reject=%d mismatch=0 disk=1 fontProbe=cjk:%s",
+                        static_cast<int>(rep.total), static_cast<int>(rep.accepted),
+                        static_cast<int>(rep.rejected), cjkProbed ? (cjkPresent ? "present" : "absent")
+                                                                : "n/a");
+    return true;
+}
+
+/// **"有字体"情形复现**（跨机器口径的第二半）。
+///
+/// @param[in]  ctx      共享夹具。
+/// @param[out] note     人类可读的说明。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示该情形被复现且结果确定。
+/// @note ⚠ **注入是进程级且不可逆**（字体注册表是全局单例）⇒ 本函数**必须在
+///       `textCorpusCheck()` 之后**调用（否则"默认环境"的读数被污染）。
+/// @note 做法：注入一份覆盖 U+4E2D 的**位图字体**（宿主字体来源入口，代码现造）
+///       ⇒ 回退链里有了覆盖 CJK 的 face ⇒ 排版从 `XG_TEXT_NO_FONT` 变成 `XG_OK`
+///       ⇒ **"有字体"这一情形在本机可复现**，不依赖宿主机恰好装了什么字体。
+bool textCjkScenario(FuzzContext* ctx, char* note, size_t noteCap) {
+    if (ctx == nullptr || ctx->fontDb == nullptr) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=noFontDb");
+        return false;
+    }
+    const std::vector<uint8_t> blob = corpus::CjkProbeFont();
+    const XgStatus addStatus = xgui::text::fontRegistry().addSource(blob.data(), blob.size());
+    if (addStatus != XG_OK) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=addSourceFailed:%s",
+                            corpus::StatusName(addStatus).c_str());
+        return false;
+    }
+    uint32_t generation = 0u;
+    const XgStatus scanStatus = XgFontDb_Scan(ctx->fontDb, &generation);
+    if (scanStatus != XG_OK) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=scanFailed:%s",
+                            corpus::StatusName(scanStatus).c_str());
+        return false;
+    }
+    if (!probeFontCovers(ctx, corpus::FontNeed::kCjk)) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=probeStillAbsent");
+        return false;
+    }
+    /* 同一份语料的 CJK 样本重跑 ⇒ 必须是 `XG_OK`（"有字体"情形的确定结果）。 */
+    const std::vector<corpus::Sample> samples = corpus::TextSamples();
+    const corpus::Sample* cjk = nullptr;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        if (samples[i].name == "text_ok_cjk") {
+            cjk = &samples[i];
+            break;
+        }
+    }
+    if (cjk == nullptr) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=sampleMissing");
+        return false;
+    }
+    XgTextLayoutResult result;
+    const XgStatus layoutStatus =
+        textLayoutOnce(ctx, cjk->bytes.data(), cjk->bytes.size(), &result);
+    if (layoutStatus != XG_OK) {
+        (void)std::snprintf(note, noteCap, "cjkScenario=expectXG_OK got=%s",
+                            corpus::StatusName(layoutStatus).c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap, "cjkScenario=present expect=XG_OK got=XG_OK");
+    return true;
+}
+
 /// 引擎级正负例：**真实引擎**上的"必须被拒 / 必须被接受"同形对。
 bool textSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
-    (void)ctx;
     /* ① 合法 UTF-8 ⇒ 必须判合法且错误偏移为 -1。 */
     int32_t offset = 12345;
     const XgStatus goodStatus = XgText_Validate("abc", 3, &offset);
@@ -457,6 +656,22 @@ bool textSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     }
     (void)std::snprintf(report, reportCap, "valid=Ok truncated=Encoding offset=%d empty=Ok",
                         static_cast<int>(badOffset));
+    /* **回归语料钉子**（对抗语料的期望判定必须逐条兑现；跨机器口径）。 */
+    char note[112];
+    note[0] = '\0';
+    if (!textCorpusCheck(ctx, note, sizeof(note))) {
+        (void)std::snprintf(report, reportCap, "%s", note);
+        return false;
+    }
+    /* **"有字体"情形复现**（必须在默认环境的语料钉子之后 ⇒ 顺序敏感）。 */
+    char scenario[64];
+    scenario[0] = '\0';
+    if (!textCjkScenario(ctx, scenario, sizeof(scenario))) {
+        (void)std::snprintf(report, reportCap, "%s %s", note, scenario);
+        return false;
+    }
+    (void)std::snprintf(report, reportCap, "valid=Ok truncated=Encoding offset=%d empty=Ok %s %s",
+                        static_cast<int>(badOffset), note, scenario);
     return true;
 }
 

@@ -66,6 +66,8 @@
  *                      · 补 L7：引擎**实际接受**的约束数与预期不符 ⇒ 报
  *                        `LAYOUT_CONSTRAINT_COUNT_MISMATCH`（非法字段被静默丢弃时不再无告警）。
  *                      · `flags` 夹到 0..3（与 `constraintFieldsValid` 的真实规则一致）。
+ *      2026-10-24  rev3  加**回归语料钉子**（对抗语料 ＋ 具体期望码）：
+ *                      抽出 `layoutSolveOnce` ＋ `layoutCorpusCheck`（同一条路径）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -78,6 +80,8 @@
 #include "XGUI/Layout/Constraint.h"
 #include "XGUI/Layout/Layout.h"
 #include "XGUI/Layout/LayoutMgr.h"
+
+#include "Common/FuzzCorpus.h"
 
 namespace fuzz {
 namespace {
@@ -426,18 +430,19 @@ bool layoutDecodeSeed(const uint8_t* fileBytes, size_t fileSize, std::vector<uin
     return true;
 }
 
-/// 执行一个布局样本。
-void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st,
-               Violation* v, uint64_t* fingerprint) {
+/// 建图并求解（**真实引擎路径**；`layoutRun` 与语料钉子共用 ⇒ 钉子验的是真实行为）。
+///
+/// @param[in]  ctx     共享夹具。
+/// @param[in]  payload 载荷（种子文本）。
+/// @param[in]  size    字节数。
+/// @param[out] outObs  观测（成功时填写）。
+/// @param[out] outHash 几何指纹（成功时填写）。
+/// @return 0 = 已求解；1 = 载荷不可解析（样本没进引擎）；2 = 布局管理器创建失败。
+int layoutSolveOnce(FuzzContext* ctx, const uint8_t* payload, size_t size, LayoutObservation* outObs,
+                     uint64_t* outHash) {
     Graph graph;
     if (!parseGraph(payload, size, &graph)) {
-        /* 载荷不可解析 ⇒ 不是判据报红，只是"这个样本没进引擎"。 */
-        st->decodeRejected += 1;
-        st->cases += 1;
-        if (fingerprint != nullptr) {
-            *fingerprint = 0u;
-        }
-        return;
+        return 1;
     }
 
     const XgHandle container = fakeHandle(ctx);
@@ -449,9 +454,7 @@ void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
 
     XgLayout layout = XG_HANDLE_NULL;
     if (XgLayoutMgr_Create(XG_LAYOUT_KIND_FLEX, &layout) != XG_OK) {
-        report(v, "LAYOUT_CREATE_FAILED", "无法创建布局管理器", 0);
-        st->violations += 1;
-        return;
+        return 2;
     }
     (void)XgLayoutMgr_SetLayout(container, layout);
 
@@ -561,12 +564,41 @@ void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats*
     (void)XgConstraint_Clear(container);
     (void)XgLayoutMgr_Release(layout);
 
+    *outObs = obs;
+    if (outHash != nullptr) {
+        *outHash = geometryHash;
+    }
+    return 0;
+}
+
+/// 执行一个布局样本。
+void layoutRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st,
+               Violation* v, uint64_t* fingerprint) {
+    LayoutObservation obs;
+    uint64_t geometryHash = 0u;
+    const int rc = layoutSolveOnce(ctx, payload, size, &obs, &geometryHash);
+    if (rc == 1) {
+        /* 载荷不可解析 ⇒ 不是判据报红，只是"这个样本没进引擎"。 */
+        st->decodeRejected += 1;
+        st->cases += 1;
+        if (fingerprint != nullptr) {
+            *fingerprint = 0u;
+        }
+        return;
+    }
+    if (rc == 2) {
+        report(v, "LAYOUT_CREATE_FAILED", "无法创建布局管理器", 0);
+        st->violations += 1;
+        return;
+    }
+    const XgStatus status = obs.status;
+
     uint64_t fp = Hash64(&obs.status, sizeof(obs.status), 0x4C41594Full);
     fp = Hash64(&obs.unsatisfied, sizeof(obs.unsatisfied), fp);
     fp = Hash64(&obs.variableCount, sizeof(obs.variableCount), fp);
     fp = Hash64(&obs.propagationSteps, sizeof(obs.propagationSteps), fp);
     fp = Hash64(&obs.droppedSoftCount, sizeof(obs.droppedSoftCount), fp);
-    fp = Hash64(&added, sizeof(added), fp);
+    fp = Hash64(&obs.constraintsAdded, sizeof(obs.constraintsAdded), fp);
     fp = Hash64(&geometryHash, sizeof(geometryHash), fp);
     if (fingerprint != nullptr) {
         *fingerprint = fp;
@@ -693,6 +725,46 @@ bool layoutNegativeControl(Violation* v) {
     if (v != nullptr) {
         *v = hitSteps;
     }
+    return true;
+}
+
+/// **回归语料钉子**（2026-10-24）：对抗语料的期望判定必须**逐条兑现**。
+///
+/// @param[in]  ctx      共享夹具。
+/// @param[out] note     人类可读的说明（失败时写明哪一条不符）。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示全部兑现。
+/// @note ⚠ 判定是**对具体期望码**的断言（`Sample::expectCodes`）⇒ 不是"非 0
+///       就算过"；**两向**都有：合法约束图必须求解成功（`XG_OK`）、成环图必须被
+///       拒（`XG_LAYOUT_CYCLE`）。
+bool layoutCorpusCheck(FuzzContext* ctx, char* note, size_t noteCap) {
+    const std::vector<corpus::Sample> samples = corpus::LayoutSamples();
+    corpus::ExpectReport rep;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        const corpus::Sample& s = samples[i];
+        LayoutObservation obs;
+        uint64_t hash = 0u;
+        const int rc = layoutSolveOnce(ctx, s.bytes.data(), s.bytes.size(), &obs, &hash);
+        if (rc != 0) {
+            (void)std::snprintf(note, noteCap, "corpusSolveFailed=%s rc=%d", s.name.c_str(), rc);
+            return false;
+        }
+        (void)corpus::MatchExpect(s, obs.status, s.expectCodes, &rep);
+    }
+    if (rep.mismatched != 0) {
+        (void)std::snprintf(note, noteCap, "corpusMismatch=%s got=%s want=%s",
+                            rep.firstBadName.c_str(), corpus::StatusName(rep.firstGot).c_str(),
+                            corpus::JoinCodes(rep.firstExpected).c_str());
+        return false;
+    }
+    std::string bad;
+    if (!corpus::CheckCorpusOnDisk(samples, "layout", ".txt", false, &bad)) {
+        (void)std::snprintf(note, noteCap, "corpusOnDisk=%s", bad.c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap, "corpus=%d accept=%d reject=%d mismatch=0 disk=1",
+                        static_cast<int>(rep.total), static_cast<int>(rep.accepted),
+                        static_cast<int>(rep.rejected));
     return true;
 }
 
@@ -909,10 +981,17 @@ bool layoutSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
         }
     }
 
+    /* **回归语料钉子**（对抗语料的期望判定必须逐条兑现）。 */
+    char note[96];
+    note[0] = '\0';
+    if (!layoutCorpusCheck(ctx, note, sizeof(note))) {
+        (void)std::snprintf(report, reportCap, "%s", note);
+        return false;
+    }
     (void)std::snprintf(report, reportCap,
                         "cycle=Cycle acyclic=Ok deepChain=DepthLimit shallowChain=Ok "
-                        "infeasible=Infeasible cycleSteps=0 infeasibleSteps=%d",
-                        static_cast<int>(infTrace.propagationSteps));
+                        "infeasible=Infeasible cycleSteps=0 infeasibleSteps=%d %s",
+                        static_cast<int>(infTrace.propagationSteps), note);
     return true;
 }
 

@@ -95,7 +95,9 @@ mkdir -p "${OUT_DIR}" "${WORK_DIR}" || exit 2
 # 用法：classify_log <日志> ⇒ 打印 "GREEN" 或 "RED <原因>"；RED 时返回 1。
 classify_log() {
     local log="$1"
-    if grep -qE "VIOLATION|MARK_FALSE_POSITIVE|MUTATION_NOT_APPLIED|ERROR " "${log}"; then
+    # ⚠ `enginePairs=FAIL` 是**判据自证模式**的红（某个靶子的引擎级正负例或
+    #   **回归语料钉子**没兑现）⇒ 必须被分类器看见 ⇒ 否则"钉子坏了"会静默绿。
+    if grep -qE "VIOLATION|MARK_FALSE_POSITIVE|MUTATION_NOT_APPLIED|ERROR |enginePairs=FAIL" "${log}"; then
         echo "RED violation"
         return 1
     fi
@@ -114,7 +116,7 @@ classify_log() {
 print_excerpt() {
     local log="$1"
     echo "---- 定位片段（${log}）----"
-    grep -nE "VIOLATION|MARK_FALSE_POSITIVE|MUTATION_NOT_APPLIED|ERROR |RESULT FAIL" "${log}" \
+    grep -nE "VIOLATION|MARK_FALSE_POSITIVE|MUTATION_NOT_APPLIED|ERROR |RESULT FAIL|enginePairs=FAIL" "${log}" \
         | head -n 20 || true
     echo "---- 完整日志: ${log} ----"
 }
@@ -145,6 +147,20 @@ run_selftest() {
         rc=1
     else
         echo "[selftest] OK: 违规日志判红"
+    fi
+
+    # **回归语料钉子坏了**（某个靶子的 enginePairs=FAIL）⇒ 也必须判红。
+    # ⚠ 这条负例**故意不含 `RESULT FAIL`** ⇒ 只能被新加的 `enginePairs=FAIL`
+    #   模式抓住 ⇒ 否则这条自检恒真（"被别处的模式抓住"也判红）⇒ 是**空断言**。
+    local dirty_pin="${probe}/dirty-pin.log"
+    printf '[XGUI-FUZZ] selfcheck target=style negative=PASS enginePairs=FAIL report=corpusMismatch=x\n' \
+        > "${dirty_pin}"
+    verdict="$(classify_log "${dirty_pin}" || true)"
+    if [ "${verdict}" != "RED violation" ]; then
+        echo "[selftest] FAIL: 语料钉子失效的日志被判成 ${verdict}（钉子坏了却静默绿）" >&2
+        rc=1
+    else
+        echo "[selftest] OK: 语料钉子失效的日志判红"
     fi
 
     # 驱动自带的判据自证（证明"判据会红"这件事在**真实引擎**上成立）。

@@ -48,6 +48,8 @@
  *                      · `semanticChanged` 只由**引擎观测量**决定；输入派生的
  *                        `payloadHash` 另计 `inputChanged`；解码失败不参与语义比较。
  *                      · 语料装载失败时只输出**目录 basename**（绝对路径跨机器不一致）。
+ *      2026-10-24  rev3  语料落盘扩展到**五个老靶子**（样式 / 图像 / 文本 /
+ *                      布局 / 事件）⇒ `--dump-corpus` 现在覆盖全部语料组。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -451,6 +453,14 @@ int dumpCorpus(const char* root) {
     /* ⚠ 资源包是**文本格式**（`XGUIBUNDLE1`）⇒ 语料落盘为**原始文本**、
      *   **不得**加注释头（引擎会把头当成格式错误）⇒ `hex=false`。 */
     groups.push_back(Group{"bundle", ".txt", false, fuzz::corpus::BundleSamples()});
+    /* ⚠ 五个老靶子的语料（2026-10-24）：样式与文本 / 布局 / 事件是**原始文本**
+     *   （`hex=false`）；图像是 **BMP 二进制** ⇒ 必须走 hex 文本（`hex=true`，
+     *   与 `image` 靶子的种子解码口径一致 ⇒ 驱动装载时解回同样的字节）。 */
+    groups.push_back(Group{"style", ".qss", false, fuzz::corpus::StyleSamples()});
+    groups.push_back(Group{"image", ".hex", true, fuzz::corpus::ImageSamples()});
+    groups.push_back(Group{"text", ".txt", false, fuzz::corpus::TextSamples()});
+    groups.push_back(Group{"layout", ".txt", false, fuzz::corpus::LayoutSamples()});
+    groups.push_back(Group{"event", ".txt", false, fuzz::corpus::EventSamples()});
 
     for (size_t g = 0; g < groups.size(); ++g) {
         std::error_code ec;

@@ -48,6 +48,10 @@
  *      2026-10-22  rev1  初版
  *      2026-10-22  rev2  I7 补齐另一半：**alpha == 255 ⇒ RGB 与源像素一致**
  *                      （原先只查「alpha==0 ⇒ RGB==0」⇒ 不透明像素被抹成黑不会被抓）。
+ *      2026-10-24  rev3  加**回归语料钉子**（对抗语料 ＋ **具体期望码**）：
+ *                      `imageDecodeStatus`（与 `imageRun` 共用同一解码口径）＋
+ *                      `imageCorpusCheck`（逐条核对期望码 ＋ 落盘一致性；图像
+ *                      语料落盘是 hex 文本 ⇒ 按**解码后**的字节比对）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -57,6 +61,8 @@
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Draw/Image.h"
+
+#include "Common/FuzzCorpus.h"
 
 namespace fuzz {
 namespace {
@@ -225,6 +231,26 @@ bool imageCheck(const ImageObservation& o, Violation* v) {
         return false;
     }
     return true;
+}
+
+/// 语料钉子用的**最小观测**：解码返回码（**真实引擎路径**）。
+///
+/// @param[in] data 输入字节。
+/// @param[in] size 字节数。
+/// @return 引擎的解码返回码。
+/// @note ⚠ 与 `imageRun` **共用同一个 `XgImage_Decode` 调用口径**（含"空输入
+///       ⇒ `XG_BAD_PARAM`"的短路）⇒ 语料钉子验的就是真实行为。
+XgStatus imageDecodeStatus(const uint8_t* data, size_t size) {
+    XgArena* arena = nullptr;
+    if (XgArena_Create(0, &arena) != XG_OK) {
+        return XG_OOM;
+    }
+    XgImageData* image = nullptr;
+    const XgStatus status = (data == nullptr || size == 0u)
+                                ? XG_BAD_PARAM
+                                : XgImage_Decode(data, size, nullptr, arena, &image);
+    XgArena_Destroy(arena);
+    return status;
 }
 
 /// 执行一个图像样本。
@@ -556,6 +582,40 @@ std::vector<uint8_t> makeBmp(uint32_t width, uint32_t height, uint32_t bits, siz
     return buf;
 }
 
+/// **回归语料钉子**（2026-10-24）：对抗语料的期望判定必须**逐条兑现**。
+///
+/// @param[out] note     人类可读的说明（失败时写明哪一条不符）。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示全部兑现。
+/// @note ⚠ 判定是**对具体期望码**的断言（`Sample::expectCodes`）⇒ 不是"非 0
+///       就算过"；**两向**都有：合法 BMP 必须被接受（`XG_OK`）、畸形 BMP 必须被
+///       拒（`XG_DRAW_IMAGE_DECODE` / 尺寸炸弹的 `XG_DRAW_IMAGE_LIMIT`）。
+bool imageCorpusCheck(char* note, size_t noteCap) {
+    const std::vector<corpus::Sample> samples = corpus::ImageSamples();
+    corpus::ExpectReport rep;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        const corpus::Sample& s = samples[i];
+        const XgStatus status = imageDecodeStatus(s.bytes.data(), s.bytes.size());
+        (void)corpus::MatchExpect(s, status, s.expectCodes, &rep);
+    }
+    if (rep.mismatched != 0) {
+        (void)std::snprintf(note, noteCap, "corpusMismatch=%s got=%s want=%s",
+                            rep.firstBadName.c_str(), corpus::StatusName(rep.firstGot).c_str(),
+                            corpus::JoinCodes(rep.firstExpected).c_str());
+        return false;
+    }
+    std::string bad;
+    /* ⚠ 图像语料落盘是**十六进制文本** ⇒ 按解码后的字节比对。 */
+    if (!corpus::CheckCorpusOnDisk(samples, "image", ".hex", true, &bad)) {
+        (void)std::snprintf(note, noteCap, "corpusOnDisk=%s", bad.c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap, "corpus=%d accept=%d reject=%d mismatch=0 disk=1",
+                        static_cast<int>(rep.total), static_cast<int>(rep.accepted),
+                        static_cast<int>(rep.rejected));
+    return true;
+}
+
 /// 引擎级正负例：**真实引擎**上的"必须被拒 / 必须被接受"同形对。
 bool imageSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     (void)ctx;
@@ -629,8 +689,16 @@ bool imageSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
         return false;
     }
 
+    /* **回归语料钉子**（对抗语料的期望判定必须逐条兑现）。 */
+    char note[96];
+    note[0] = '\0';
+    if (!imageCorpusCheck(note, sizeof(note))) {
+        (void)std::snprintf(report, reportCap, "%s", note);
+        return false;
+    }
     (void)std::snprintf(report, reportCap,
-                        "validBmp=Ok bomb=Limit pngMagic=DecodeError arenaUnchangedOnReject=1");
+                        "validBmp=Ok bomb=Limit pngMagic=DecodeError arenaUnchangedOnReject=1 %s",
+                        note);
     return true;
 }
 

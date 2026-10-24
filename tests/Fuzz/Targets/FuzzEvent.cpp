@@ -61,6 +61,10 @@
  *                      · 语义指纹移出输入分量（`semanticChanged` 不再退化为「输入变了」）。
  *      2026-10-23  rev3  加**靶子专属变异**（一半定向打到"事件数行"）⇒
  *                      队列限额 / 合并 / 拒绝这些**深路径**从"不可达"变为可达。
+ *      2026-10-24  rev4  加**回归语料钉子**（对抗语料 ＋ **具体期望码**）：
+ *                      抽出 `eventObserve`（投递＋读回 ⇒ 钉子与常规变异跑
+ *                      **同一条路径**）＋ `eventCorpusCheck`（逐条核对**末次投递**
+ *                      的返回码 ＋ 落盘一致性）。
  *============================================================================*/
 #include "Targets/FuzzTarget.h"
 
@@ -72,6 +76,8 @@
 
 #include "XGUI/Input/Dispatcher.h"
 #include "XGUI/Input/Event.h"
+
+#include "Common/FuzzCorpus.h"
 
 namespace fuzz {
 namespace {
@@ -339,17 +345,18 @@ bool eventDecodeSeed(const uint8_t* fileBytes, size_t fileSize, std::vector<uint
     return true;
 }
 
-/// 执行一个事件样本。
-void eventRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st, Violation* v,
-              uint64_t* fingerprint) {
+/// 投递一段事件序列并读回观测（**真实引擎路径**；`eventRun` 与语料钉子共用）。
+///
+/// @param[in]  ctx     共享夹具。
+/// @param[in]  payload 载荷（种子文本）。
+/// @param[in]  size    字节数。
+/// @param[out] out     观测（成功时填写）。
+/// @return 0 = 已投递；1 = 载荷不可解析（样本没进引擎）。
+/// @note ⚠ **队列是进程级状态** ⇒ 本函数自己收尾（取净 + 恢复限额）⇒ 用例互不污染。
+int eventObserve(FuzzContext* ctx, const uint8_t* payload, size_t size, EventObservation* out) {
     std::vector<EventSpec> specs;
     if (!parseEvents(payload, size, &specs)) {
-        st->decodeRejected += 1;
-        st->cases += 1;
-        if (fingerprint != nullptr) {
-            *fingerprint = 0u;
-        }
-        return;
+        return 1;
     }
 
     /* 本轮用小限额 ⇒ 洪水路径必被走到；用例收尾时恢复默认。 */
@@ -467,6 +474,23 @@ void eventRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* 
     obs.taken = taken;
     obs.queueCount = XgEventQueue_AskCount();
     (void)XgEventQueue_SetLimits(0, 0);  /* 恢复默认限额 */
+
+    *out = obs;
+    return 0;
+}
+
+/// 执行一个事件样本。
+void eventRun(FuzzContext* ctx, const uint8_t* payload, size_t size, CaseStats* st, Violation* v,
+              uint64_t* fingerprint) {
+    EventObservation obs;
+    if (eventObserve(ctx, payload, size, &obs) != 0) {
+        st->decodeRejected += 1;
+        st->cases += 1;
+        if (fingerprint != nullptr) {
+            *fingerprint = 0u;
+        }
+        return;
+    }
 
     /* 语义指纹：**只含引擎观测量**（状态码 + 计数）。
      * ⚠ **不得把"输入派生的量"（如载荷哈希）混进指纹**：那样任何改变解析结果的
@@ -609,6 +633,44 @@ bool eventNegativeControl(Violation* v) {
     return true;
 }
 
+/// **回归语料钉子**（2026-10-24）：对抗语料的期望判定必须**逐条兑现**。
+///
+/// @param[in]  ctx      共享夹具。
+/// @param[out] note     人类可读的说明（失败时写明哪一条不符）。
+/// @param[in]  noteCap  缓冲容量。
+/// @return true 表示全部兑现。
+/// @note ⚠ 判定是**对具体期望码**的断言（`Sample::expectCodes`）⇒ 不是"非 0
+///       就算过"；判的是**末次投递**的返回码：合法序列必须是 `XG_OK`、超出队列
+///       限额的洪水必须被拒（`XG_INPUT_QUEUE_OVERFLOW` ⇒ 不许"静默丢弃"）。
+bool eventCorpusCheck(FuzzContext* ctx, char* note, size_t noteCap) {
+    const std::vector<corpus::Sample> samples = corpus::EventSamples();
+    corpus::ExpectReport rep;
+    for (size_t i = 0u; i < samples.size(); ++i) {
+        const corpus::Sample& s = samples[i];
+        EventObservation obs;
+        if (eventObserve(ctx, s.bytes.data(), s.bytes.size(), &obs) != 0) {
+            (void)std::snprintf(note, noteCap, "corpusParseFailed=%s", s.name.c_str());
+            return false;
+        }
+        (void)corpus::MatchExpect(s, obs.postStatus, s.expectCodes, &rep);
+    }
+    if (rep.mismatched != 0) {
+        (void)std::snprintf(note, noteCap, "corpusMismatch=%s got=%s want=%s",
+                            rep.firstBadName.c_str(), corpus::StatusName(rep.firstGot).c_str(),
+                            corpus::JoinCodes(rep.firstExpected).c_str());
+        return false;
+    }
+    std::string bad;
+    if (!corpus::CheckCorpusOnDisk(samples, "event", ".txt", false, &bad)) {
+        (void)std::snprintf(note, noteCap, "corpusOnDisk=%s", bad.c_str());
+        return false;
+    }
+    (void)std::snprintf(note, noteCap, "corpus=%d accept=%d reject=%d mismatch=0 disk=1",
+                        static_cast<int>(rep.total), static_cast<int>(rep.accepted),
+                        static_cast<int>(rep.rejected));
+    return true;
+}
+
 /// 引擎级正负例：**真实引擎**上的"必须被拒 / 必须被接受"同形对。
 bool eventSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
     /* ① 把限额压到 4，连投 8 条 ⇒ 前 4 条入队、后 4 条必须被拒且队列不增长。 */
@@ -685,9 +747,17 @@ bool eventSelfCheck(FuzzContext* ctx, char* report, size_t reportCap) {
                             (long long)rejectedDelta, mergeOk ? 1 : 0, static_cast<int>(takenCount));
         return false;
     }
+    /* **回归语料钉子**（对抗语料的期望判定必须逐条兑现）。 */
+    char note[96];
+    note[0] = '\0';
+    if (!eventCorpusCheck(ctx, note, sizeof(note))) {
+        (void)std::snprintf(report, reportCap, "%s", note);
+        return false;
+    }
     (void)std::snprintf(report, reportCap,
                         "overflow=Rejected accepted=4 rejected=4 peak=4 mergeOnFull=Merged "
-                        "take=Drained");
+                        "take=Drained %s",
+                        note);
     return true;
 }
 

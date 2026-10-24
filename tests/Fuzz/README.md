@@ -10,6 +10,12 @@
 解析器**在公共面上没有字节级装载入口**（详见 §6）；**资源包靶子走公共面**
 （`XgResource_Open` 按路径打开 ⇒ 靶子把载荷落成文件再打开，详见 §4.8）。
 
+⚠ **2026-10-24 起，text 靶子也是白盒**（仅一处）：它直引
+`src/Text/Internal/FontStore.h` 的 `fontRegistry().addSource()` ⇒ 用来**注入**
+一份覆盖 CJK 的位图字体 ⇒ **"有字体"这一情形可在任何机器上复现**（否则"有字体"
+那一半只能靠"宿主机恰好装了 CJK 字体"⇒ 口径无法在 CI 里被验证）。其余判定
+（UTF-8 校验、排版、字体覆盖探测）**全部走公共面**。
+
 ---
 
 ## 1. 目录结构
@@ -35,15 +41,21 @@ tests/Fuzz/
 ├── Driver/
 │   └── FuzzMain.cpp        # 确定性驱动器（两种模式 + --target= 过滤 + 语料落盘）
 └── Seeds/
-    ├── style/*.qss         # 文本种子
+    ├── style/*.qss         # 文本种子 ＋ **代码现造的对抗语料**
     ├── image/*.hex         # 二进制种子（**hex 文本**：本机无 git-lfs）
+                          #   ＋ **代码现造的对抗语料**
     ├── font/*.hex          # 字体对抗语料（**由代码现造**落盘）
     ├── png/*.hex           # PNG 对抗语料（**由代码现造**落盘）
     ├── bundle/*.txt        # 资源包对抗语料（**由代码现造**落盘 · **文本**格式）
-    ├── text/*.txt
-    ├── layout/*.txt
-    └── event/*.txt
+    ├── text/*.txt          # 文本种子 ＋ **代码现造的对抗语料**
+    ├── layout/*.txt        # 布局种子 ＋ **代码现造的对抗语料**
+    └── event/*.txt         # 事件种子 ＋ **代码现造的对抗语料**
 ```
+
+> ⚠ **哪些语料是"代码现造"的**：文件名以 `style_` / `image_` / `text_` / `layout_` /
+> `event_` / `font_` / `png_` / `bundle_` **开头**的样本 ⇒ 全部由
+> `Common/FuzzCorpus.cpp` 的 `*Samples()` 逐字节现造 ⇒ 落盘文件可**重生成**、
+> 可**逐字节复算**（见 §7bis）；其余文件是**手写**的历史种子。
 
 ---
 
@@ -80,7 +92,7 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
 | 路径 | 构型 | 产物 | 状态 |
 |---|---|---|---|
 | **主路径（确定性驱动）** | `cmake -DCMAKE_BUILD_TYPE=Debug`（可加 `-DXGUI_SANITIZE=address`） | `xgui_fuzz`，注册 ctest 条目 `xgui_fuzz` / `xgui_fuzz_selfcheck` / `xgui_fuzz_font` / `xgui_fuzz_font_selfcheck` / `xgui_fuzz_png` / `xgui_fuzz_png_selfcheck` / `xgui_fuzz_bundle` / `xgui_fuzz_bundle_selfcheck` | ✅ 已实跑（8 条 ctest 全绿） |
-| **兼容路径（libFuzzer）** | `-DXGUI_SANITIZE=fuzz`（或 `-DXGUI_FUZZ_LIBFUZZER=ON`） | 每靶子一个 `xgui_fuzz_<target>`，入口 `LLVMFuzzerTestOneInput` | ⚠ **只交付代码：本机无 clang，未经实跑验证** |
+| **兼容路径（libFuzzer）** | `-DXGUI_SANITIZE=fuzz`（或 `-DXGUI_FUZZ_LIBFUZZER=ON`） | 每靶子一个 `xgui_fuzz_<target>`，入口 `LLVMFuzzerTestOneInput` | ⚠ **只交付代码：本路径未经实跑**（**原因不是缺 clang** —— 本机有 clang 21.1.8；真正阻断的是 `src/Render` 两处存量 `-Werror=unused-variable` ⇒ 构建过不去） |
 
 兼容路径的实现方式：每个靶子文件里用 `#if defined(XGUI_FUZZ_LIBFUZZER)` 包住
 `LLVMFuzzerTestOneInput`；**每个靶子单独一个可执行文件**（libFuzzer 只允许一个
@@ -111,6 +123,16 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
 畸形输入**必须被拒**）⇒ 语料同时是**回归语料**：将来引擎改了拒绝行为（把畸形
 放行），钉子当场报红（实测阳性对照变体 B：`malformedAccepted=bundle_bad_magic`
 ⇒ 自证模式 rc=1），而不是等"下次 fuzz 恰好抽到它"。
+
+⚠ **2026-10-24 扩展：五个老靶子也有钉子，而且钉到"具体期望码"**。样本除
+`expect` 外还带 `expectCodes`（**具体期望码集合**）⇒ 判定不是"非 0 就算过"：
+`style_bad_unknown_prop` 必须回 `XG_WIDGET_STYLE_INVALID`、`style_bad_depth65`
+必须回 `XG_RANGE`（**限额码**，不是语法码）、`image_bad_bomb_pixels` 必须回
+`XG_DRAW_IMAGE_LIMIT`、`layout_bad_cycle` 必须回 `XG_LAYOUT_CYCLE`、
+`event_bad_overflow` 必须回 `XG_INPUT_QUEUE_OVERFLOW` ⇒ 引擎"改错一个码"
+也会当场报红（实测阳性对照：`got=XG_WIDGET_STYLE_INVALID want=XG_RANGE` ⇒ rc=1）。
+⚠ `expectCodes` 为空 ⇒ 该样本**没有码级期望** ⇒ 判定函数把它记为**不兑现**
+（不许"静默绿"）。
 
 ⚠ **为什么"必须被接受"那一向也要钉**：只钉"必须被拒" ⇒ 一个"一律报错"的实现
 蒙混过关（每个畸形输入都被拒 ⇒ 钉子全过）⇒ **两向都钉**才是双向判别。
@@ -144,6 +166,11 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
 - **深度限额（不成环 / 深度受限）**：选择器段数 > 64 必须被 `XG_RANGE` 拒绝
   （实测边界：64 段接受、65 段拒绝）。
 - **断言方式**：纯判定函数 `styleCheck(观测)`；`selfCheck` 跑 64/65 段与非法语法三对。
+- **对抗语料（2026-10-24，代码现造）**：`Seeds/style/style_*.qss` ——
+  合法（基础规则 / 多规则 / 深度 64 段）与畸形（未知属性 / 未知颜色名 /
+  `rgb()` 分量越界 / 非法枚举值 / 声明块未闭合 / 无选择器 / 深度 65 段）
+  ⇒ 期望码分别是 `XG_OK` 与 `XG_WIDGET_STYLE_INVALID` / `XG_RANGE`
+  ⇒ **"深度 64 段接受、65 段拒绝"这条边界对被钉成回归语料**。
 
 ### 4.2 图像解码器（`Targets/FuzzImage.cpp`）
 
@@ -161,6 +188,11 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
   二者属插件职责，见 `src/Draw/Image.cpp`）⇒ 本靶子覆盖 ① BMP 解码全路径、
   ② 格式探测路径（PNG/JPEG 魔数 ⇒ 干净地报 `XG_DRAW_IMAGE_DECODE`，不分配）。
   **PNG/JPEG 的真实解码路径本仓无法覆盖**（没有解码器实现可测）。
+- **对抗语料（2026-10-24，代码现造）**：`Seeds/image/image_*.hex` —— 合法
+  2×2 24 位 BMP 与畸形（魔数错 / 头截断 / 8 位色深 / RLE 压缩 / 宽为零 /
+  高为零 / 负宽度 / 像素区截断 / 像素炸弹 / 单边超限 / PNG 魔数）
+  ⇒ 期望码分别是 `XG_OK` 与 `XG_DRAW_IMAGE_DECODE` / `XG_DRAW_IMAGE_LIMIT`
+  ⇒ **"尺寸炸弹必须给限额码（不是解码失败码）"被钉成回归语料**。
 
 ### 4.3 文本整形器（`Targets/FuzzText.cpp`）
 
@@ -178,6 +210,32 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
 - **⚠ 环境口径**：本机容器**无系统字体** ⇒ 排版只有**内建字体**可用 ⇒
   非拉丁字符（如 CJK）会得到 `XG_TEXT_NO_FONT`（回退链耗尽）⇒ 这是**合法判定，
   不是缺陷**；行盒类不变量只在排版成功时生效。
+- **对抗语料（2026-10-24，代码现造）**：`Seeds/text/text_*.txt` —— 合法
+  （ASCII / CJK）与畸形（截断的多字节序列 / 落单续字节 / 非法首字节 / 过长编码 /
+  E0 过长 / 代理区码点 / > U+10FFFF / F5 非法首字节）⇒ 畸形样本期望码一律是
+  `XG_TEXT_ENCODING`（**且错误偏移必须落在缓冲区内**）。
+
+### 4.3bis **text 靶子的跨机器口径**（期望码集合 ＋ 字体探测，2026-10-24）
+
+> 负责人裁定：**期望码按种子钉，不按机器钉** ⇒ 合法输入的**期望码是集合**，
+> "机器上有没有字体"这件事必须**显式化**，不能让断言随机器漂移。
+
+| 环节 | 做法 | 落点 |
+|---|---|---|
+| **登记** | 语料样本带 `fontNeed`（字体需求：`kNone` / `kLatin` / `kCjk`）与 `expectCodes`（期望码**集合**）。CJK 样本登记 `{XG_OK, XG_TEXT_NO_FONT}` —— **两个码都是合法判定** | `Common/FuzzCorpus.cpp` 的 `TextSamples()` |
+| **探测** | `probeFontCovers()`：主字体（`XgFontDb_Match`）＋ 回退链（`XgFontDb_BuildFallbackChain`）里逐个查覆盖 ⇒ **与排版管线 `pickFontForRange` 同一条路** ⇒ 探测结果可靠 | `Targets/FuzzText.cpp` |
+| **收窄** | 探测＝"无字体" ⇒ 期望集合收窄为 `{XG_TEXT_NO_FONT}`；探测＝"有字体" ⇒ 收窄为 `{XG_OK}` ⇒ **同一份语料在两类机器上都得到确定结果** | `textCorpusCheck()` |
+| **读数** | 报告里带 `fontProbe=cjk:present|absent` ⇒ 能看出"当时是哪种情形、命中了集合里的哪个码" | 自证模式输出 |
+
+- ⚠ **注入池里的 TrueType 不算数**：`XgFont_AskCoverage` 只对**字体注册表**里的
+  face 成功 ⇒ 排版管线用不上的注入字体**不会**被误判成"有字体" ⇒ 探测是可靠的。
+- ⚠ **两向都要能复现**：自证模式在**默认环境**跑一遍语料钉子（读数里的
+  `fontProbe=` 就是本机情形），随后**注入**一份覆盖 CJK 的位图字体
+  （`corpus::CjkProbeFont()`，XGBF1 格式，代码现造 ⇒ 走宿主字体来源入口）
+  ⇒ 重跑同一份语料 ⇒ 读数变为 `cjkScenario=present expect=XG_OK got=XG_OK`
+  ⇒ **"有字体"情形在本机可复现**，不依赖宿主机恰好装了什么字体。
+  ⚠ 注入是**进程级且不可逆**（字体注册表是全局单例）⇒ 注入**必须**排在默认环境
+  的语料钉子**之后**（顺序敏感，已在代码里固定）。
 
 ### 4.4 布局求解器（`Targets/FuzzLayout.cpp`）
 
@@ -203,6 +261,12 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
   （`XgLayout_Solve` 不查树深）⇒ 随机路径（**平坦**约束图）达不到 1000 层
   ⇒ 深度限额改由 `selfCheck` 的**同形正负例**验证
   （1001 层链 ⇒ `XG_LAYOUT_DEPTH_LIMIT`；100 层链 ⇒ `XG_OK`）。
+- **对抗语料（2026-10-24，代码现造）**：`Seeds/layout/layout_*.txt` —— 合法
+  （单约束 / 链式 / 无环图 ⇒ `XG_OK`）与畸形（**约束图成环** ⇒ 必须
+  `XG_LAYOUT_CYCLE`）⇒ 与 `selfCheck` 的成环正负例构成同一事实的**两条证据**。
+  ⚠ **种子格式承载不了尺寸类约束** ⇒ "互斥（`XG_LAYOUT_INFEASIBLE`）"这条路径
+  **不可由语料到达**（实测：同形状样本一律 `XG_OK`）⇒ **不钉它**（钉一个到不了的
+  期望＝自造缺陷）。
 
 ### 4.5 事件序列（`Targets/FuzzEvent.cpp`）
 
@@ -227,6 +291,10 @@ bash tests/Fuzz/run_fuzz.sh --selftest              # 量具自检（判红 / �
   E8 同步派发必须返回已知状态码（**状态机不卡死**）。
 - **状态清理**：事件队列是**进程级**状态 ⇒ 每个用例自己收尾（取净 + 恢复限额）
   ⇒ 用例互不污染 ⇒ 结果可复现。
+- **对抗语料（2026-10-24，代码现造）**：`Seeds/event/event_*.txt` —— 合法
+  （少量按键事件 ⇒ 末次投递 `XG_OK`；指针移动洪水 ⇒ 走**合并**路径，队列不增长）
+  与畸形（按键洪水超出队列限额 ⇒ 末次投递**必须**是 `XG_INPUT_QUEUE_OVERFLOW`
+  ⇒ 不许"静默丢弃"）⇒ 三条样本把"接受 / 合并 / 限额拒绝"三条路径都钉住。
 
 ---
 
@@ -429,6 +497,44 @@ add_subdirectory(Fuzz)
 （不会"跑 0 个靶子却报 PASS"）。
 
 ⚠ **语料落盘是代码生成的**：`xgui_fuzz --dump-corpus=<dir>` 会把
-`Common/FuzzCorpus.cpp` 里现造的样本写成 `.hex` 文本（字体 / PNG）或 `.txt` 原始
-文本（资源包，**不加注释头**——引擎会把注释当格式错误）⇒ 语料与代码**不可能漂移**
-（漂移会被自证模式的逐字节比对当场抓住）。
+`Common/FuzzCorpus.cpp` 里现造的样本写成 `.hex` 文本（字体 / PNG / 图像）或
+原始文本（资源包 / 样式 / 文本 / 布局 / 事件，**不加注释头**——资源包的引擎会把
+注释当格式错误）⇒ 语料与代码**不可能漂移**（漂移会被自证模式的逐字节比对当场抓住）。
+
+---
+
+## 7bis. 语料的**重生成**与**复算**（2026-10-24）
+
+### 重生成（代码是唯一事实源）
+
+```bash
+# 在**隔离副本**里构建（主树处于他人在途的半成品态 ⇒ 禁止从主树 cmake -S）：
+git archive HEAD | tar -x -C /var/tmp/xgui/iso
+cmake -S /var/tmp/xgui/iso -B /var/tmp/xgui/iso/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+ninja -C /var/tmp/xgui/iso/build xgui_fuzz
+
+# 把代码现造的语料**落盘**（覆盖 tests/Fuzz/Seeds 下的对应文件）：
+/var/tmp/xgui/iso/build/tests/Fuzz/xgui_fuzz --dump-corpus=/var/tmp/xgui/iso/tests/Fuzz/Seeds
+```
+
+⚠ **落盘会覆盖同名文件** ⇒ 只应覆盖 `style_*` / `image_*` / `text_*` / `layout_*` /
+`event_*` / `font_*` / `png_*` / `bundle_*` 这些**代码现造**的样本；
+其余手写种子（`basic.qss` / `ascii.txt` / `chain.txt` / `pointer.txt` …）不受影响。
+
+### 复算（核对"盘上语料 == 代码现造"）
+
+```bash
+# ① 自证模式里的"落盘一致性"逐条核对（语料与代码漂移 ⇒ 当场报红）：
+/var/tmp/xgui/iso/build/tests/Fuzz/xgui_fuzz --selfcheck
+#   输出里每个靶子的 report 含 `disk=1`（一致）或 `corpusOnDisk=<样本名>`（漂移）。
+
+# ② 单靶子复算（只看某一个靶子的读数）：
+/var/tmp/xgui/iso/build/tests/Fuzz/xgui_fuzz --selfcheck --target=text
+
+# ③ 语料模式（种子集 ＋ 确定性变异）的逐靶子读数：
+/var/tmp/xgui/iso/build/tests/Fuzz/xgui_fuzz --iterations=48
+#   每行含 seeds / cases / mutations / semantic / violations / decodeFail。
+```
+
+⚠ **本仓纪律：文档里不写死会漂的读数**（样本数 / 套件数 / 断言数）⇒ 上面只给
+**复算命令**；实测数字见交稿报告与台账。
