@@ -43,6 +43,9 @@
  *                       Tooltip 退化为 ALERT，语义失真）
  *      2026-10-23  rev4  「说明」4→3 段：合并「自绘控件必须声明语义」与「a11y 树是控件树的剪枝投影」（wD14p：D-14 公共头盒式头「说明」段收敛）
  *      2026-10-24  rev5  `ValidateTree` 出参语义补档（E2 诊断载荷档；注释级，不改签名）
+ *      2026-10-24  rev6  `AskRole` / `AskState` 的 `@param[out]` 补明失败契约
+ *                      （失败不写＝E0 通则；成功且未注册时写哨兵
+ *                      XG_A11Y_ROLE_NONE / XG_A11Y_STATE_INVALID；注释级，不改签名）
  *============================================================================*/
 #ifndef XGUI_WIDGET_A11Y_H
 #define XGUI_WIDGET_A11Y_H
@@ -160,6 +163,9 @@ XgStatus XgA11y_Register(XgWidget w, XgA11yRole role);
  * @brief 查询控件的可访问角色。[STABLE]
  * @param[in]  w   控件句柄。
  * @param[out] out 角色（未注册时为 XG_A11Y_ROLE_NONE）。
+ *                  **失败时不写**（E0 通则：失败路径出参逐字节保持调用方原值）；
+ *                  成功且对象未在可访问树注册时写出哨兵值 XG_A11Y_ROLE_NONE，
+ *                  成功且已注册时写出该节点的实测角色。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   w 无效或 out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
@@ -239,6 +245,9 @@ XgStatus XgA11y_AskValue(XgWidget w, const char** out, int32_t* len);
  * @brief 查询控件的可访问状态位掩码。[STABLE]
  * @param[in]  w   控件句柄。
  * @param[out] out 状态位掩码（未注册时为 XG_A11Y_STATE_INVALID）。
+ *                  **失败时不写**（E0 通则：失败路径出参逐字节保持调用方原值）；
+ *                  成功且对象未在可访问树注册时写出哨兵值 XG_A11Y_STATE_INVALID，
+ *                  成功且已注册时写出由交互状态位映射而来的实测状态掩码。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM   w 无效或 out 为空。
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。

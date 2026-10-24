@@ -33,6 +33,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L4 渲染与合成）
+ *      2026-10-24  rev2  `QueryCaps` 的 `@param[out]` 补明失败契约（失败不写＝
+ *                      E0 通则；成功时写后端实测能力位，无哨兵；注释级，不改签名）
  *============================================================================*/
 #ifndef XGUI_RENDER_BACKEND_H
 #define XGUI_RENDER_BACKEND_H
@@ -110,7 +112,8 @@ typedef struct XgBackend XgBackend;
 /**
  * @brief 查询后端能力位。[STABLE]
  * @param[in]  backend 后端句柄。
- * @param[out] caps   能力位集合。
+ * @param[out] caps   能力位集合。**失败时不写**（E0 通则：失败路径出参逐字节
+ *                    保持调用方原值）；成功时写出后端的实测能力位（**无哨兵**）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM       backend/caps 为空。
  * @retval XG_STALE_HANDLE    句柄悬空。

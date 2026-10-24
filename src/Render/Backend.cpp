@@ -19,6 +19,13 @@
  *      上层缓存的"该后端支持 X"判断会在某帧突然失效，且无处可查。
  *      **后端表是固定容量的静态数组**：后端数量是"每屏一个"的量级（≤ 64），
  *      用固定数组 ⇒ **零堆分配、零泄漏、无需析构**。
+ *      **呈现模式必须有读点**：改前 presentMode 只有写点没有读点 ⇒
+ *      SetPresentMode 静默无效（设 IMMEDIATE 与设 VSYNC 行为完全相同）；现由
+ *      纯函数 XgPresent_Decide（层内，07 篇 §6.5）判定"本次呈现还是跳过"，
+ *      模式因此**真的生效**；时刻由层内时刻源注入 ⇒ 白盒测试可用假时钟逐帧
+ *      断言（判据确定，不依赖真实时钟）。**模式的范围判定按字节**（公共面是
+ *      纯 C ABI，C 侧可传任意整数；枚举 lvalue 的取值在越界值上本身就是 UB）
+ *      ⇒ 越界模式被 UB-free 地拒绝 ⇒ **不会污染槽位**、不会毒化渲染通路。
  *
  *      **契约缺口（已登记）**：公共头 Backend.h **没有后端创建入口**，上层
  *      无法拿到 XgHandle 后端句柄。本文件提供内部入口 XgRenderBackend_Create
@@ -34,6 +41,24 @@
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  呈现模式接入读点：SubmitFrame 走 XgPresent_Decide
+ *                      （07 篇 §6.5）⇒ SetPresentMode 不再静默无效
+ *      2026-10-24  rev4  SetPresentMode 的范围判定改按**字节**（补下界 ⇒ 负值
+ *                      被拒 ⇒ 渲染通路不再被毒化）＋ 提交前时刻归一（负时刻不
+ *                      再毒化渲染通路）
+ *      2026-10-24  rev5  E0 补漏（W-P0）：`QueryCaps` 删除入口冗余 `*caps = 0u;`
+ *                      （写在 `XG_PROPAGATE` 之前＝写在失败路径上；成功路径恒被
+ *                      `*caps = slot->caps;` 覆盖 ⇒ 删除不改变成功语义）
+ *      2026-10-24  rev6  E0 补漏第 5 处（W-P0B）：`QueryGpuTiming` 删除入口
+ *                      `memset(out, 0, sizeof(*out));`（写在 `XG_PROPAGATE` 之前
+ *                      ＝写在失败路径上 ⇒ 解析失败时出参已被清零）；该导出
+ *                      **恒失败**（恒返回 `XG_UNSUPPORTED`，非 E1/E2 ⇒ 按 E0 通则）
+ *                      ⇒ 整条路径都不写出参（依据：AGENTS §3.2 / 01 篇 §6）
+ *      2026-10-24  rev7  E0 补漏第 6 处（W-P0B，验收员 W-V-C1 扫描器发现）：
+ *                      `XgRenderBackend_Create` 删除入口 `*out = XG_HANDLE_NULL;`
+ *                      （写在失败路径上 ⇒ 槽位耗尽返回 `XG_OVERFLOW` 时出参已被
+ *                      清零）；该 `XG_OVERFLOW` **不是**容量语义 ⇒ E1 容量档
+ *                      不适用 ⇒ 按 E0 通则：不写出参（依据：AGENTS §3.2 / 01 篇 §6）
  *============================================================================*/
 #include "XGUI/Render/Backend.h"
 
@@ -42,6 +67,8 @@
 #include <mutex>
 
 #include "Render/Internal/Rasterizer.h"
+#include "Render/Present/Internal/PresentBackend.h"
+#include "Render/Present/Internal/PresentDecision.h"
 
 #include "XGUI/Core/Diag.h"
 #include "XGUI/Core/Handle.h"
@@ -61,17 +88,22 @@ struct XgBackendSlot {
     XgPresentMode      presentMode;  ///< 呈现模式
     XgDeviceLostReason lostReason;  ///< 设备丢失原因
     uint64_t           frameCounter; ///< 已提交帧数
+    uint64_t           presentedFrames; ///< 已呈现帧数（呈现决策判定为"呈现"）
+    uint64_t           skippedFrames;   ///< 已跳过帧数（呈现决策判定为"跳过"）
+    int64_t            lastPresentNs;   ///< 上一次呈现时刻（纳秒）
+    int64_t            presentIntervalNs;///< 刷新间隔（纳秒）
+    XgPresentClockFn   presentClock;     ///< 呈现时刻源（空 ⇒ 缺省 steady_clock）
+    void*              presentClockUser; ///< 呈现时刻源上下文
     XgThreadId         affinity;     ///< 亲和线程
     uint8_t            gen;          ///< 世代号
     bool               live;         ///< 槽位是否存活
     bool               lost;         ///< 是否处于设备丢失状态
+    bool               hasPresented; ///< 是否已有呈现（对齐锚点是否已建立）
 };
 
 XgBackendSlot gBackends[kMaxBackends];
 uint32_t      gBackendFree[kMaxBackends];
 uint32_t      gBackendFreeCount = 0u;
-std::mutex    gBackendMutex;
-
 std::mutex& backendMutex() {
     static std::mutex m;
     return m;
@@ -111,7 +143,6 @@ XgStatus XgRenderBackend_Create(XgHandle* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     std::lock_guard<std::mutex> lock(backendMutex());
     uint32_t slot = 0u;
     if (gBackendFreeCount > 0u) {
@@ -124,6 +155,13 @@ XgStatus XgRenderBackend_Create(XgHandle* out) {
             }
         }
         if (slot == 0u && gBackends[0].live) {
+            /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：本路径的
+             *   失败码是 `XG_OVERFLOW`，但它**不是**容量语义（不是"缓冲不足，
+             *   要多少"）⇒ **E1 容量档不适用** ⇒ 按 E0 通则：**不写**出参。
+             *   入口原有的 `*out = XG_HANDLE_NULL;` 写在失败路径上 ⇒ 槽位耗尽时
+             *   调用方的出参已被清零（拿不到"失败前它自己写的值"）⇒ 违反 E0；
+             *   且它**纯冗余**——成功路径恒由末尾的 `*out = XgHandle_Make(...)`
+             *   覆盖 ⇒ 直接删除（成功语义不变，失败语义由"写"改为"不写"）。 */
             return XG_OVERFLOW;  /* 槽位耗尽 */
         }
     }
@@ -135,6 +173,7 @@ XgStatus XgRenderBackend_Create(XgHandle* out) {
     backend->lost = false;
     backend->caps = kCpuRasterCaps;
     backend->presentMode = XG_PRESENT_VSYNC;
+    backend->presentIntervalNs = XG_PRESENT_DEFAULT_INTERVAL_NS;
     backend->lostReason = XG_DEVICE_LOST_NONE;
     backend->affinity = XgThread_Current();
     *out = XgHandle_Make(slot, backend->gen, kRenderPartition);
@@ -158,10 +197,13 @@ XgStatus XgBackend_QueryCaps(XgHandle backend, XgBackendCaps* caps) {
     if (caps == nullptr) {
         return XG_BAD_PARAM;
     }
-    *caps = 0u;
     std::lock_guard<std::mutex> lock(backendMutex());
     XgBackendSlot* slot = nullptr;
     XG_PROPAGATE(resolveBackend(backend, &slot));
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：入口的
+     *   `*caps = 0u;` 写在 `XG_PROPAGATE` **之前** ⇒ 解析失败时出参已被置 0
+     *   （调用方拿不到"失败前它自己写的值"）；且它**纯冗余**——成功路径恒由
+     *   下一行 `*caps = slot->caps;` 覆盖 ⇒ 直接删除。 */
     *caps = slot->caps;
     return XG_OK;
 }
@@ -187,11 +229,49 @@ XgStatus XgBackend_SubmitFrame(XgHandle backend, XgRenderGraph* graph, const XgR
      * 光栅本身由 XgCpuRaster_Rasterize 完成（同一份命令流，GPU 后端则在此
      * 之后编码并提交命令缓冲）。 */
     ++slot->frameCounter;
+
+    /* 呈现决策（07 篇 §6.5）：呈现模式 ＋ 当前时刻 ＋ 上次呈现时刻 ⇒ 呈现/
+     * 跳过。**这是呈现模式的唯一读点** ⇒ SetPresentMode 从此真的生效（改前
+     * 该字段只有写点 ⇒ 设 IMMEDIATE 与设 VSYNC 行为完全相同）。
+     * 决策是纯函数：时刻由层内时刻源注入（缺省 steady_clock；白盒测试注入
+     * 假时钟 ⇒ 判据确定，不依赖真实时钟）。 */
+    XgPresentInput pin;
+    pin.mode = slot->presentMode;
+    /* 时刻**先归一再进决策**（负时刻 ⇒ 0）：决策层对时刻是严格的（nowNs < 0 ⇒
+     * XG_BAD_PARAM）⇒ 缺省时钟或注入的时刻源若给出负值，提交就会一路红到渲染
+     * 循环 ⇒ **通路被毒化** ⇒ 归一在进入决策之前做（纯函数、可白盒断言）。 */
+    pin.nowNs = XgPresent_NormalizeNowNs(
+        (slot->presentClock != nullptr) ? slot->presentClock(slot->presentClockUser)
+                                        : XgPresent_NowNs());
+    pin.lastPresentNs = slot->lastPresentNs;
+    pin.intervalNs = slot->presentIntervalNs;
+    pin.hasLastPresent = slot->hasPresented;
+
+    XgPresentDecision decision;
+    XG_PROPAGATE(XgPresent_Decide(&pin, &decision));
+    if (!decision.present) {
+        /* 跳过不是错误：本次不呈现（帧已提交，等下一个刷新槽）。 */
+        ++slot->skippedFrames;
+        return XG_OK;
+    }
+    ++slot->presentedFrames;
+    slot->lastPresentNs = pin.nowNs;
+    slot->hasPresented = true;
     return XG_OK;
 }
 
 XgStatus XgBackend_SetPresentMode(XgHandle backend, XgPresentMode mode) {
-    if (mode > XG_PRESENT_FIFO) {
+    /* 范围判定**按字节**做（与呈现决策层同一条规则 ⇒ XgPresent_RawMode +
+     * XgPresent_IsKnownMode）：
+     *   ⚠ 旧写法 `if (mode > XG_PRESENT_FIFO)` 有两个缺陷：
+     *     ① **漏下界** ⇒ 负值被接受（rc=XG_OK）⇒ 槽位被写进一个越界模式 ⇒
+     *        此后**每一次** XgBackend_SubmitFrame 都被决策层拒绝（XG_BAD_PARAM）
+     *        ⇒ **渲染通路永久毒化**，且调用方无从恢复（除非重设合法模式）；
+     *     ② **枚举 lvalue 的取值在越界值上本身就是 UB**（C++ [basic.lval]）⇒
+     *        越界值经由公共面（C 侧可传任意整数）进来即 UB。
+     *   ⇒ 改成"取字节 → 按整数比"，下界与上界**一起**判掉，且全程 UB-free。 */
+    const uint32_t rawMode = XgPresent_RawMode(&mode);
+    if (!XgPresent_IsKnownMode(rawMode)) {
         return XG_BAD_PARAM;
     }
     std::lock_guard<std::mutex> lock(backendMutex());
@@ -199,6 +279,42 @@ XgStatus XgBackend_SetPresentMode(XgHandle backend, XgPresentMode mode) {
     XG_PROPAGATE(resolveBackend(backend, &slot));
     XG_PROPAGATE(XgThread_AssertAffinity(slot->affinity));
     slot->presentMode = mode;
+    return XG_OK;
+}
+
+/* ── 呈现策略的层内入口（PresentBackend.h）──────────────────────────────── */
+
+XgStatus XgRenderPresent_Configure(XgHandle backend, const XgPresentConfig* cfg) {
+    if (cfg == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    std::lock_guard<std::mutex> lock(backendMutex());
+    XgBackendSlot* slot = nullptr;
+    XG_PROPAGATE(resolveBackend(backend, &slot));
+    XG_PROPAGATE(XgThread_AssertAffinity(slot->affinity));
+    slot->presentClock = cfg->clock;
+    slot->presentClockUser = cfg->clockUser;
+    slot->presentIntervalNs =
+        (cfg->intervalNs > 0) ? cfg->intervalNs : XG_PRESENT_DEFAULT_INTERVAL_NS;
+    /* 配置变了 ⇒ 旧的对齐锚点与新间隔不自洽 ⇒ 作废（下次提交必呈现）。 */
+    slot->hasPresented = false;
+    slot->lastPresentNs = 0;
+    return XG_OK;
+}
+
+XgStatus XgRenderPresent_AskStats(XgHandle backend, XgPresentStats* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    std::lock_guard<std::mutex> lock(backendMutex());
+    XgBackendSlot* slot = nullptr;
+    XG_PROPAGATE(resolveBackend(backend, &slot));
+    XG_PROPAGATE(XgThread_AssertAffinity(slot->affinity));
+    /* 失败不写出参：上面任何一步失败都在写 *out 之前返回。 */
+    out->presentedFrames = slot->presentedFrames;
+    out->skippedFrames = slot->skippedFrames;
+    out->lastPresentNs = slot->lastPresentNs;
+    out->hasLastPresent = slot->hasPresented;
     return XG_OK;
 }
 
@@ -221,13 +337,22 @@ XgStatus XgBackend_QueryGpuTiming(XgHandle backend, XgGpuTiming* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    memset(out, 0, sizeof(*out));
     std::lock_guard<std::mutex> lock(backendMutex());
     XgBackendSlot* slot = nullptr;
     XG_PROPAGATE(resolveBackend(backend, &slot));
     XG_PROPAGATE(XgThread_AssertAffinity(slot->affinity));
     /* CPU 后端没有 GPU 时间戳 ⇒ MILD 级"能力缺失"，调用方应据此跳过
-     * （**不得**用 CPU 等待阻塞渲染线程来"凑"一个计时）。 */
+     * （**不得**用 CPU 等待阻塞渲染线程来"凑"一个计时）。
+     *
+     * ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：入口原有的
+     *   `memset(out, 0, sizeof(*out));` 写在 `XG_PROPAGATE` **之前** ⇒ 解析失败
+     *   （句柄悬空/分区不符/空句柄）时出参已被清零 ⇒ 调用方拿不到"失败前它自己
+     *   写的值"⇒ 违反 E0。该 `memset` 还是"假装干净"的写法：它恰好会**掩盖**
+     *   调用方"失败后读了未初始化出参"的缺陷 ⇒ 直接删除。
+     *   本导出**恒失败**（CPU 光栅后端无 GPU 时间戳 ⇒ 末尾恒返回
+     *   `XG_UNSUPPORTED`，且 `XG_UNSUPPORTED` 既非 E1（容量）也非 E2（诊断载荷）
+     *   ⇒ 按通则 E0 处理）⇒ **整条路径都不写出参**（成功路径本就不存在，
+     *   不凭空造一个）。GPU 后端接入时，成功路径必须由该分支自行写出计时值。 */
     return XG_UNSUPPORTED;
 }
 
