@@ -53,6 +53,14 @@
  *                      判据 `ScopeFileLeavesRegisterChannelUnbound`——本文件末例收尾后
  *                      **进程级**登记通道必须是"未绑定"态（否则后续文件随**链接顺序**
  *                      得到不同结果 ⇒ flaky）。
+ *      2026-10-24  rev5  **用例改名**（Widget 波独立验收 W-V-E03 / P2-1）：本文件末位
+ *                      判据改名 `ScopeChannelFileLeavesRegisterChannelUnbound`——
+ *                      原名与 `TestWidgetScope.cpp` 的同名判据**逐字相同** ⇒ 两条用例
+ *                      在注册表里**同名并存**（`Widget.ScopeFileLeavesRegisterChannelUnbound`
+ *                      出现两次）⇒ 逐用例清单在该条**失去分辨率**（无法逐条对账）。
+ *                      ⚠ 本框架**无重名校验**（`Framework/Runner.cpp` 的 `Register()`
+ *                      只入表、不查重）⇒ 改名是本波范围内的唯一低风险处置；框架侧
+ *                      加查重属独立批次（改 `tests/Framework/` 下的框架源码）。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -494,7 +502,7 @@ XG_TEST(Widget, ScopeRegisterPropagatesRealFailureCodesVerbatim) {
     }
 }
 
-XG_TEST(Widget, ScopeFileLeavesRegisterChannelUnbound) {
+XG_TEST(Widget, ScopeChannelFileLeavesRegisterChannelUnbound) {
     /* ★ **收尾态判据**（跨文件污染护栏）：本文件末例收尾后，**进程级**登记通道必须
      *   处于"**未绑定**"态 ⇒ 否则后续文件（按链接顺序）会继承"已绑定"态 ⇒ "在活动
      *   作用域内创建控件/实例"的用例会随**文件链接顺序**得到不同结果（flaky 隐患；

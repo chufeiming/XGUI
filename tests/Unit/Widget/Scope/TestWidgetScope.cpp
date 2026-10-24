@@ -30,6 +30,12 @@
  *                      `bindEngine()` ⇒ 留下"已绑定"态 ⇒ 后续文件随**链接顺序**得到
  *                      不同结果）；新增末位判据 `ScopeFileLeavesRegisterChannelUnbound`
  *                      （收尾态必须是"未绑定"）⇒ 污染再犯即红。
+ *      2026-10-24  rev3  **四处收尾解绑补判据**（Widget 波独立验收 W-V-E03 / P2-2）：
+ *                      四处收尾 `unbindEngine()` 此前**无任何断言盯住** ⇒ 实测"删掉
+ *                      它们测试仍然全绿"（＝静默缺口）⇒ 每处补一条"收尾后通道确实
+ *                      未绑定"的判据（`XgI_WidgetScope_AskRegisterFn()`）；末例因
+ *                      **全程未绑定**通道（否则该断言恒真）⇒ 先制造"已绑定"态再收尾
+ *                      解绑（量具自检，同形正例）⇒ 删除收尾解绑 ⇒ 对应用例**红**。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -92,6 +98,11 @@ XG_TEST(Widget, ScopeNodeCreatedInsideScopeIsInvalidated) {
     /* ★ 收尾**解绑**：登记通道是**进程级单例** ⇒ 用例收尾必须把它复位成"未绑定"态
      *   （否则跨文件污染 ⇒ 顺序依赖 ⇒ 潜在 flaky）。 */
     unbindEngine();
+    /* ★ **收尾态判据**（把注释里承诺的行为变成可判的判据）：收尾解绑之后，登记通道
+     *   必须**确实**处于"未绑定"态（`AskRegisterFn()` 是唯一可读出口）。
+     *   ⚠ 判别力：本用例开头 `bindEngine()` 过 ⇒ 删掉上面的 `unbindEngine()` ⇒
+     *     本断言**红**（不再是无判据的收尾 ⇒ 不再是"删了也照样全绿"的静默缺口）。 */
+    CHECK(XgI_WidgetScope_AskRegisterFn() == nullptr);
     XgI_Scope_Reset();
 }
 
@@ -111,6 +122,9 @@ XG_TEST(Widget, ScopeNodeCreatedOutsideScopeStaysValid) {
 
     XgWidgetCore_FreeNode(node);
     unbindEngine();  /* ★ 收尾复位：通道是进程级单例（见末例的同款说明） */
+    /* ★ **收尾态判据**：收尾解绑之后通道必须是"未绑定"态（本用例开头 `bindEngine()`
+     *   过 ⇒ 删掉收尾解绑 ⇒ 本断言**红**）。 */
+    CHECK(XgI_WidgetScope_AskRegisterFn() == nullptr);
     XgI_Scope_Reset();
 }
 
@@ -142,6 +156,9 @@ XG_TEST(Widget, ScopeNestedOnlyInnerNodeInvalidated) {
     CHECK(!handleAlive(outerHandle));
 
     unbindEngine();  /* ★ 收尾复位：通道是进程级单例（见末例的同款说明） */
+    /* ★ **收尾态判据**：收尾解绑之后通道必须是"未绑定"态（本用例开头 `bindEngine()`
+     *   过 ⇒ 删掉收尾解绑 ⇒ 本断言**红**）。 */
+    CHECK(XgI_WidgetScope_AskRegisterFn() == nullptr);
     XgI_Scope_Reset();
 }
 
@@ -164,8 +181,16 @@ XG_TEST(Widget, ScopeUnboundRegisterLeavesNodeAlive) {
     /* ★ 收尾**解绑**（不是 bind）：登记通道是**进程级单例** ⇒ 若在此留下"已绑定"态，
      *   后续测试文件里"在活动作用域内创建控件/应用实例"的用例会随**文件链接顺序**得到
      *   不同结果（顺序依赖 ⇒ 潜在 flaky）⇒ 收尾必须把通道复位成进程起点的"未绑定"态。
-     *   （独立验收员 W-V-T4FIX 查出：末例收尾写的是 `bindEngine()` ⇒ 跨文件污染。） */
+     *   （独立验收员 W-V-T4FIX 查出：末例收尾写的是 `bindEngine()` ⇒ 跨文件污染。）
+     *   ★ **判别力（量具自检，同形正例）**：本用例的前提就是"通道**未绑定**"（⇒ 登记
+     *     是空操作）⇒ **全程未绑定** ⇒ 收尾态天然是"未绑定" ⇒ 若只补一条"收尾后未绑定"
+     *     的断言，它**恒真**（＝静默缺口：删掉收尾解绑也照样全绿）⇒ 故先制造一次
+     *     "已绑定"态再收尾解绑 ⇒ 删掉收尾解绑 ⇒ **本用例红**。 */
+    bindEngine();
     unbindEngine();
+    /* ★ **收尾态判据**（把注释里承诺的行为变成可判的判据）：收尾解绑之后，登记通道
+     *   必须**确实**处于"未绑定"态（`AskRegisterFn()` 是唯一可读出口）。 */
+    CHECK(XgI_WidgetScope_AskRegisterFn() == nullptr);
     XgI_Scope_Reset();
 }
 
