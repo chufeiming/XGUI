@@ -44,6 +44,9 @@
  *                      ）⇒ 此前把整块 bounds 当背景矩形，在引擎把控件平移到树
  *                      空间后会被**再叠一次**父偏移（双偏移，09 篇 §3.1.1）。
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  失败契约（E0 通则）：`XgIPopup_Measure` 的零尺寸写改落
+ *                      **局部副本** —— 内容度量失败时出参保持调用方原值（此前已写
+ *                      过的零尺寸留在出参上 ⇒ 调用方把"失败"读成"尺寸为零"）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Overlay/PopupImpl.h"
 
@@ -690,13 +693,22 @@ XgStatus XgIPopup_Measure(XgWidget w, float availWidth, float availHeight, XgMea
     if (st != XG_OK) {
         return st;
     }
-    out->width = 0.0f;
-    out->height = 0.0f;
-    out->baseline = -1.0f;
-    if (state == nullptr || state->content == XG_HANDLE_NULL) {
-        return XG_OK;  /* 无内容 ⇒ 零尺寸 */
+    /* ⚠ **失败路径不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则；内部头
+     *   `PopupImpl.h` 的 `@param[out] out 度量结果（失败时不写）`）：
+     *   内容度量失败时**不得**留下已写过的零尺寸（那会让调用方把"失败"读成
+     *   "弹出层尺寸为零"）⇒ 度量结果先落**局部副本**，成功后再整体拷贝给调用方
+     *   （失败 ⇒ 出参逐字节保持调用方的原值）。 */
+    XgMeasureResult result = {};   /* 全字段零初始化（将来加字段也不会漏初始化） */
+    result.baseline = -1.0f;        /* 无基线；宽度/高度由零初始化给出 */
+    if (state != nullptr && state->content != XG_HANDLE_NULL) {
+        st = XgWidgetCore_Measure(state->content, availWidth, availHeight,
+                                  XG_MEASURE_PREFERRED, &result);
+        if (st != XG_OK) {
+            return st;
+        }
     }
-    return XgWidgetCore_Measure(state->content, availWidth, availHeight, XG_MEASURE_PREFERRED, out);
+    *out = result;
+    return XG_OK;
 }
 
 XgStatus XgIPopup_AskBlocking(XgWidget w, bool* out) {

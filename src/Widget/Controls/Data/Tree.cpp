@@ -51,6 +51,8 @@
  *      2026-10-20  rev1  初版（L7 树控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
+ *      2026-10-24  rev4  失败契约（E0 通则）：`XgITree_AskNodeWidget` 的空句柄哨兵
+ *                      写**下沉到成功路径** —— 解析失败与节点不属于本树不再写出参。
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/TreeImpl.h"
 
@@ -1022,7 +1024,9 @@ XgStatus XgITree_AskNodeWidget(XgTree tree, XgTreeNode node, XgWidget* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
+    /* ⚠ **失败路径不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则；内部头
+     *   `TreeImpl.h` 的 `@param[out] out 节点控件句柄（失败时不写）`）：
+     *   解析失败与节点不属于本树两条出口都不得先写空句柄 ⇒ 哨兵写只在**成功路径**。 */
     XgWidgetKind kind = XG_WIDGET_KIND_NONE;
     XgStatus st = checkTree(tree, &kind);
     if (st != XG_OK) {

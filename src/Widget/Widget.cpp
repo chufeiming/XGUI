@@ -18,6 +18,10 @@
  *      后重新校验"（10 篇 §4.2 / F-17）会误判为有效。⇒ 退役态把"可见性"与
  *      "内存"拆开：句柄解析**立即**返回 `XG_STALE_HANDLE`（摘除段照旧），而节点
  *      内存仍由**既有泵路径**回收（时机不变）⇒ 既能立刻判失效，又不早崩。
+ *      **生产接线（进程装载时）**：L7 的作用域登记通道在**静态初始化**时绑到**公共面
+ *      真引擎** ⇒ 作用域内创建的控件**真的**被登记 ⇒ 作用域退出 ⇒ 控件句柄立刻悬空
+ *      （内存走既有延迟释放路径）⇒ "作用域退出即失效"在 L7 上**已兑现**（销毁原语的
+ *      注入位仍未使用 ⇒ 走层内自带的退役原语，语义等价于"退役"）。
  *
  *      **绘制期状态冻结**：绘制回调内调用任何修改型 API 一律返回
  *      XG_WIDGET_STATE_MUTATED 且修改不生效（09 篇 §3.3）——中途改状态会得到
@@ -44,6 +48,7 @@
  *          ④ 节点内容只由创建线程写（thread-affine）；
  *          ⑤ 裁剪**只影响绘制**：节点的分配矩形永不被裁剪改写；
  *          ⑥ `PUSH_LAYER`/`POP_LAYER` 严格配对
+ *          ⑦ 创建/销毁计数**每建必配对计一次**（内部创建路径与公共创建路径同口径）
  *  线程:   节点内容 thread-affine（跨线程访问返回 XG_WRONG_THREAD）；
  *          槽位表本身加锁（进程级共享）
  *------------------------------------------------------------------------------
@@ -68,6 +73,14 @@
  *                      解析路径新增"退役 ⇒ XG_STALE_HANDLE"，释放路径（泵）改用
  *                      **允许命中退役节点**的内部解析 ⇒ 既立刻判失效，又不泄漏
  *      2026-10-24  rev11  失败契约（W-W3）：失败路径不写出参（§3.2）。
+ *      2026-10-24  rev12 **作用域公共面接线收口**（批次 8-D）：① 生产接线 —— 静态
+ *                      初始化把 L7 的登记通道绑到公共面真引擎（L7 控件真的参与作用域
+ *                      失效）；② **记账口径对齐**（P2-3）—— 创建计数移到
+ *                      `XgWidgetCore_CreateNode`、销毁计数移到 `XgWidgetCore_FreeNode`
+ *                      ⇒ 每建必配对计一次（内部创建路径与公共创建路径同口径）。
+ *      2026-10-24  rev13 失败契约（E0 通则）：`XgWidgetCore_CreateNode` 的哨兵写
+ *                      下沉到成功路径 —— 分配失败与槽位登记失败两条出口不再写
+ *                      出参（内部头 `WidgetCore.h` 早已明写「失败时不写」）。
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -96,6 +109,31 @@
 #include "XGUI/Widget/Panel.h"
 
 namespace {
+
+/* ── 生产接线：L7 的作用域登记通道 ────────────────────────────────────────── */
+
+/**
+ * 生产接线器（**静态初始化**）：进程装载时把 L7 的登记通道绑到**公共面真引擎**。
+ *
+ * ⚠ **为什么落在"进程装载"而不是"每次创建时"**：
+ *   - 公共面已冻结 ⇒ L7 **没有**独立的初始化导出（不得新增 `XgWidget_Init`）⇒
+ *     "启动路径"只能是本 TU 的静态初始化（一次性完成）。
+ *   - ★ **创建路径不得重新绑定**：登记通道是**可解绑**的（用例为隔离 L7 的通道行为
+ *     会显式解绑）⇒ 若创建路径每次都重新绑定，"解绑态"就不可观察 ⇒ 既有判据
+ *     "未绑定 ⇒ 作用域退出不影响控件"会被生产路径悄悄破坏 ⇒ 生产接线必须**一次性**。
+ *   - 静态初始化只写一次接线位 ⇒ 与 `WidgetScope.h` 的"接线位进程级（写入一次后
+ *     只读）"不变量一致。
+ *
+ * @note 接线生效后：作用域内创建的控件会被登记 ⇒ 作用域退出 ⇒ 控件**句柄立刻悬空**
+ *       （内存走既有延迟释放路径）⇒ 这就是"L7 真正参与作用域失效"的兑现。
+ */
+struct ScopeProductionBinder {
+    ScopeProductionBinder() {
+        XgI_WidgetScope_BindProductionScope();
+    }
+};
+
+[[maybe_unused]] const ScopeProductionBinder gScopeProductionBinder{};
 
 /* ── 进程级 L7 对象表 ────────────────────────────────────────────────────── */
 
@@ -631,10 +669,6 @@ void coreReleaseSubtree(XgWNode* root) {
             }
         }
         XgWidgetCore_FreeNode(current);
-        /* 统计口径是"控件"（绘制项不是控件，不计入控件统计） */
-        if (!isItem) {
-            gDestroyed.fetch_add(1, std::memory_order_relaxed);
-        }
     }
 }
 
@@ -806,7 +840,11 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) 
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
+    /* ⚠ **失败路径不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则；内部头
+     *   `WidgetCore.h` 的 `@param[out] out 节点指针（失败时不写）`）：
+     *   下面的**分配失败**与**槽位登记失败**两条失败出口都不得先写 `out`
+     *   ⇒ 调用方在失败后读到的仍是自己传入的值（"半写状态"与"结果为空"
+     *   不可区分 ⇒ 禁止）。★ 哨兵写只能落在**成功路径**上（末尾统一写出节点）。 */
 
     void* memory = nullptr;
     XgStatus st = XgMem_Alloc(sizeof(XgWNode), &memory);
@@ -865,6 +903,15 @@ XgStatus XgWidgetCore_CreateNode(XgWidgetKind kind, bool isItem, XgWNode** out) 
     node->affinity = XgThread_Current();
     cell.node = node;
 
+    /* 统计（**创建侧**）：口径 = "**每个控件节点恰好配对计一次**" ⇒ 计数点必须与
+     * 释放点成对（见 `XgWidgetCore_FreeNode`）⇒ **内部创建路径**（本函数直调）与
+     * **公共创建路径**（`XgWidget_Create`）同一口径 ⇒ 内部创建的节点经作用域销毁
+     * 路径销毁时，创建/销毁计数同样对称（此前创建侧只在公共路径计数 ⇒ 不对称）。
+     * ⚠ 绘制项（isItem）不是控件 ⇒ 不计入控件统计（与销毁侧同口径）。 */
+    if (!isItem) {
+        gCreated.fetch_add(1, std::memory_order_relaxed);
+    }
+
     *out = node;
     return XG_OK;
 }
@@ -888,6 +935,12 @@ void XgWidgetCore_FreeNode(XgWNode* node) {
                 slotTableErase(table, node->slot);
             }
         }
+    }
+    /* 统计（**销毁侧**）：与创建侧同一口径（每建必配对计一次）⇒ 节点**真正归还
+     * 内存**时才计数（退役态 ⇒ 泵跑之前不计数 ⇒ "内存延后释放"仍可观测）。
+     * ⚠ 绘制项不是控件 ⇒ 不计入控件统计（与创建侧同口径）。 */
+    if (!node->isItem) {
+        gDestroyed.fetch_add(1, std::memory_order_relaxed);
     }
     XgMem_Free(node);
 }
@@ -1454,7 +1507,8 @@ XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out) {
     /* 作用域登记：作用域内创建的对象 ⇒ 作用域退出即失效（10 篇 §4.2 / F-17）。
      * ⚠ 登记必须发生在**写出参之前** ⇒ 登记失败时销毁刚建的节点并上抛错误，
      *   既不留"没被登记的对象"，也不把半写状态留给调用方（失败不写出参）。
-     * ⚠ 未绑定登记通道时它是**空操作**（冻结窗口内不引入半成品的失效路径）。 */
+     * ⚠ 通道未绑定时是**空操作**；公共面**能力缺失**（MILD）时**跳过登记**
+     *   （见 `XgI_WidgetScope_Register`）⇒ 这两种状态下控件照常创建。 */
     st = XgI_WidgetScope_Register(node);
     if (st != XG_OK) {
         XgWidgetCore_FreeNode(node);  /* 登记失败 ⇒ 对象被销毁（节点尚未挂载 ⇒ 直接释放） */
@@ -1468,7 +1522,6 @@ XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out) {
         }
         node->state = XG_WIDGET_STATE_ATTACHED;
     }
-    gCreated.fetch_add(1, std::memory_order_relaxed);
     *out = node->handle;
     return XG_OK;
 }

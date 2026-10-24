@@ -43,6 +43,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 表格控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（E0 通则）：`XgITable_AskCellWidget` 的空句柄哨兵
+ *                      写**下沉到成功路径** —— 解析失败与行列号越界不再写出参。
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/TableImpl.h"
 
@@ -929,7 +931,9 @@ XgStatus XgITable_AskCellWidget(XgTable table, int32_t row, int32_t column, XgWi
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
+    /* ⚠ **失败路径不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则；内部头
+     *   `TableImpl.h` 的 `@param[out] out 单元格控件句柄（失败时不写）`）：
+     *   解析失败与行列号越界两条出口都不得先写空句柄 ⇒ 哨兵写只在**成功路径**。 */
     TableState* state = nullptr;
     XgStatus st = lookupTable(table, &state);
     if (st != XG_OK) {

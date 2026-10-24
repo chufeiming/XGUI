@@ -18,11 +18,18 @@
  *------------------------------------------------------------------------------
  *  依赖:   xgui（内部头 Widget/Internal/ 下的头、Core/Internal/Scope.h；白盒）
  *  导出:   无（测试用例注册）
- *  不变量: 每个用例结束时作用域栈为空；本文件创建的节点都被释放（无泄漏）
+ *  不变量: 每个用例结束时作用域栈为空、**登记通道已解绑**（进程级单例 ⇒ 收尾
+ *          复位，否则跨文件污染 ⇒ 顺序依赖 ⇒ 潜在 flaky）；本文件创建的节点都被
+ *          释放（无泄漏）
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev1  初版（批次 8-A：L7 作用域登记链路的判据）
+ *      2026-10-24  rev2  **收尾复位**（批次 8-D 收口 / W-V-T4FIX 的跨文件污染修复）：
+ *                      登记通道是**进程级单例** ⇒ 每个用例收尾**解绑**（末例原写
+ *                      `bindEngine()` ⇒ 留下"已绑定"态 ⇒ 后续文件随**链接顺序**得到
+ *                      不同结果）；新增末位判据 `ScopeFileLeavesRegisterChannelUnbound`
+ *                      （收尾态必须是"未绑定"）⇒ 污染再犯即红。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -82,6 +89,9 @@ XG_TEST(Widget, ScopeNodeCreatedInsideScopeIsInvalidated) {
     CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(handle));
 
+    /* ★ 收尾**解绑**：登记通道是**进程级单例** ⇒ 用例收尾必须把它复位成"未绑定"态
+     *   （否则跨文件污染 ⇒ 顺序依赖 ⇒ 潜在 flaky）。 */
+    unbindEngine();
     XgI_Scope_Reset();
 }
 
@@ -100,6 +110,7 @@ XG_TEST(Widget, ScopeNodeCreatedOutsideScopeStaysValid) {
     CHECK(handleAlive(handle));
 
     XgWidgetCore_FreeNode(node);
+    unbindEngine();  /* ★ 收尾复位：通道是进程级单例（见末例的同款说明） */
     XgI_Scope_Reset();
 }
 
@@ -130,6 +141,7 @@ XG_TEST(Widget, ScopeNestedOnlyInnerNodeInvalidated) {
     CHECK_EQ(XgScope_Pop(), XG_OK);
     CHECK(!handleAlive(outerHandle));
 
+    unbindEngine();  /* ★ 收尾复位：通道是进程级单例（见末例的同款说明） */
     XgI_Scope_Reset();
 }
 
@@ -149,6 +161,19 @@ XG_TEST(Widget, ScopeUnboundRegisterLeavesNodeAlive) {
     CHECK(handleAlive(handle));
 
     XgWidgetCore_FreeNode(node);
-    bindEngine();
+    /* ★ 收尾**解绑**（不是 bind）：登记通道是**进程级单例** ⇒ 若在此留下"已绑定"态，
+     *   后续测试文件里"在活动作用域内创建控件/应用实例"的用例会随**文件链接顺序**得到
+     *   不同结果（顺序依赖 ⇒ 潜在 flaky）⇒ 收尾必须把通道复位成进程起点的"未绑定"态。
+     *   （独立验收员 W-V-T4FIX 查出：末例收尾写的是 `bindEngine()` ⇒ 跨文件污染。） */
+    unbindEngine();
     XgI_Scope_Reset();
+}
+
+XG_TEST(Widget, ScopeFileLeavesRegisterChannelUnbound) {
+    /* ★ **收尾态判据**（跨文件污染护栏）：本文件末例收尾后，**进程级**登记通道必须
+     *   处于"**未绑定**"态 ⇒ 否则后续文件（按链接顺序）会继承"已绑定"态 ⇒ "在活动
+     *   作用域内创建控件/应用实例"的用例会随**文件链接顺序**得到不同结果
+     *   （flaky 隐患；独立验收员 W-V-T4FIX 实测：带残留 ⇒ 通道 BOUND ⇒ 实例 DEAD）。
+     *   ⚠ 本用例**必须排在本文件最后**（它判的正是"上一例收尾后的状态"）。 */
+    CHECK(XgI_WidgetScope_AskRegisterFn() == nullptr);
 }

@@ -43,6 +43,9 @@
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：单行文本输入真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
+ *      2026-10-24  rev4  失败契约（E0 通则）：`XgITextLine_DisplayText` 的空串 ＋
+ *                      零长度哨兵写**下沉到成功路径** —— 解析失败（句柄无效/悬空/
+ *                      跨线程）时不再写出参（此前写在失败路径上）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/TextLineImpl.h"
 
@@ -615,16 +618,21 @@ XgStatus XgITextLine_DisplayText(XgWidget w, const char** out, int32_t* len) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = "";
-    if (len != nullptr) {
-        *len = 0;
-    }
+    /* ⚠ **失败路径不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：解析失败
+     *   （句柄无效 / 悬空 / 跨线程）时**不得**先写空串与零长度 ⇒ 那会让调用方
+     *   把"失败"读成"呈现文本为空"（两者不可区分 ⇒ 禁止）。
+     *   ⇒ 出参一律只在**成功路径**上写。 */
     TextLineState* state = nullptr;
     XgStatus st = lookupTextLine(w, &state);
     if (st != XG_OK) {
         return st;
     }
     if (state == nullptr) {
+        /* 成功但无控件状态 ⇒ 呈现文本为空（空串 ＋ 零长度）。 */
+        *out = "";
+        if (len != nullptr) {
+            *len = 0;
+        }
         return XG_OK;
     }
     *out = state->display.c_str();  /* borrowed；密码态下为掩码 */
