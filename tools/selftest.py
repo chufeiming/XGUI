@@ -35,6 +35,10 @@
 #                   退 77（判不了，不是红）＋ 常驻守卫（预算耗尽 ⇒ 77 的阳性对照）
 #                   ＋ ctest 条目超时可配（CMake：XGUI_SELFTEST_TIMEOUT）
 #                   ＋ 隔离树排除 `.probe`（临时脚本仓 ⇒ 拷贝量放大两个数量级）
+#      2026-10-25  rev2  负责人：① 假产出者夹具补**真** `CMakeCache.txt`
+#                   （⇒ 同源 / 构型 / 新鲜度三条判据真被走到）
+#                   ② 新增常驻守卫 `reg_stalenum_ignores_probe_scratch`
+#                   （钉住 `stalenum` 的「最新构建输入」**不得**被 `.probe/` 抢走）
 # =============================================================================
 """XGUI 门禁自检：每个门禁都必须能判红。"""
 
@@ -3613,6 +3617,63 @@ def reg_gatefresh_scan_bounded(root: str) -> tuple[bool, str]:
                 % (subdirs, per_dir, "" if ok else "；问题：" + "；".join(problems)))
 
 
+def reg_stalenum_ignores_probe_scratch(root: str) -> tuple[bool, str]:
+    """`stalenum` 的「最新构建输入」**不得**被 `.probe/` 临时目录抢走（2026-10-25 负责人）。
+
+    ⚠ **为什么钉这条（实测，非推断）**：`tools/stalenum.py::newest_build_input_mtime`
+      遍历 `src/`/`include/`/`tests/` ＋ **任意层级的 `CMakeLists.txt`**；而后者的
+      遍历根是**仓库根** ⇒ `.probe/`（并行批次的临时仓，里面躺着**整棵仓的隔离副本**）
+      里的 `CMakeLists.txt` 会被当成"构建输入"。
+      ⇒ 实测 `.probe/` 下有 **70 个** `CMakeLists.txt`；而 `git archive HEAD | tar -x`
+        会把**所有**文件的 mtime 设成 **HEAD 的提交时间** ⇒ 实测比 `src/` 的最新文件
+        **新 16715 秒（4.6 h）** ⇒ 「最新构建输入」被**临时目录**抢走 ⇒
+        ① 主树"复算是否可信"的判决**被 `.probe` 决定**（它一变，判红/判 77 就跟着变）
+        ② 隔离树（不含 `.probe`）与主树给出**不同的判决** ⇒ 门禁自检**测的是另一棵树**。
+
+    ⇒ 断言（**双向**，缺一不可）：
+      ① **正向（排除生效）**：在副本里造一个 **mtime = 十年后** 的
+        `.probe/synthetic/CMakeLists.txt` ⇒ 判据**不得**选中它；
+      ② **反向（没把判据打死）**：同一棵副本里把**真实**的
+        `tools/xsnapshot/CMakeLists.txt` 的 mtime 拨到 **5 天后** ⇒ 判据**必须**选中它
+        （证明"从仓库根递归找 `CMakeLists.txt`"这件事还在工作）。
+      ⚠ 只做 ① ⇒ 断言可能**恒真**（"啥都不选"也能过）⇒ 必须配 ②。
+    """
+    problems: list[str] = []
+    try:
+        sn = _load_gate_mod(root, "stalenum.py", "sn_probe")
+    except Exception as exc:  # noqa: BLE001
+        return False, "加载副本里的 stalenum.py 失败：%s" % exc
+    case_dir = _g6_case_copy(root, "stale_probe")
+    real = os.path.join(case_dir, "tools", "xsnapshot", "CMakeLists.txt")
+    if not os.path.isfile(real):
+        return False, "夹具锚点失败：副本里没有 tools/xsnapshot/CMakeLists.txt"
+    probe_dir = os.path.join(case_dir, ".probe", "synthetic")
+    os.makedirs(probe_dir, exist_ok=True)
+    fake = os.path.join(probe_dir, "CMakeLists.txt")
+    with open(fake, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# 阳性对照：临时目录里的整棵仓副本 ⇒ 不是构建输入\n")
+    now = time.time()
+    os.utime(real, (now + 5 * 86400, now + 5 * 86400))            # 真实输入：5 天后
+    os.utime(fake, (now + 10 * 365 * 86400, now + 10 * 365 * 86400))  # 假输入：十年后
+    try:
+        _t, picked = sn.newest_build_input_mtime(case_dir)
+    except Exception as exc:  # noqa: BLE001
+        return False, "调用 newest_build_input_mtime 失败：%s" % exc
+    picked_abs = os.path.abspath(picked).replace("\\", "/") if picked else ""
+    real_abs = os.path.abspath(real).replace("\\", "/")
+    if not picked:
+        problems.append("判据读不到任何构建输入（判不了）")
+    elif "/.probe/" in picked_abs:
+        problems.append("判据选中了 .probe/ 下的临时副本 ⇒ 排除失效：%s" % picked)
+    elif real_abs != picked_abs:
+        problems.append("判据没有选中真实的构建输入（%s）⇒ 选中了 %s" % (real, picked))
+    ok = not problems
+    detail = (".probe 下的假构建输入（十年后 mtime）未被选中；真实的 "
+              "tools/xsnapshot/CMakeLists.txt（5 天后 mtime）被选中 ⇒ 双向可判%s"
+              % ("" if ok else "；问题：" + "；".join(problems)))
+    return ok, detail
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -3651,6 +3712,9 @@ REGRESSIONS = [
     ("回归/像素门禁/新鲜度判据扫描有界(无界递归⇒门禁被拖死)", reg_gatefresh_scan_bounded),
     # W-SELFTIMEOUT（2026-10-25）：**量具自己超时 ⇒ 必须报 77（判不了），不是红**。
     ("回归/自检预算耗尽⇒退77不报红(判不了如实登记)", reg_selftest_budget_exhausted_is_skip),
+    # 负责人（2026-10-25）：`stalenum` 的「最新构建输入」**不得**被 `.probe/` 临时仓抢走
+    #   （否则主树与隔离树**判读分叉** ⇒ 门禁自检在那一条上**测的是另一棵树**）。
+    ("回归/文档数字/最新构建输入不得被.probe临时仓抢走", reg_stalenum_ignores_probe_scratch),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
