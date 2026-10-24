@@ -57,6 +57,20 @@
  *                         **判据判定式一字未动**（`flat` 仍只看 `slope`）
  *                         ⇒ **不改变任何 PASS/FAIL**；自检负例 3（找
  *                         "KiB/min"）与正例（长跑必须给出结论）仍照原样成立。
+ *      2026-10-24  rev3  **闭合 `LONG_RUN_RSS_FLAT` 的假绿**（"没测到"被报成
+ *                      "测过了而且没问题"）：① **病根**：旧判定式只看 `slope`
+ *                      ⇒ **RSS 读不出来时 `slope` 被算成 0** ⇒ `slope < 阈值`
+ *                      **恒成立** ⇒ 判 PASS ⇒ 假绿（AGENTS §3.3：不得把"跑不了"
+ *                      当绿）。② **新判定式** = `flat = (slope < 阈值) &&
+ *                      (samples > 0) && 斜率本身被测到`（起末 RSS 均有效且窗口
+ *                      时长 > 0）⇒ **一次有效采样都没有 ⇒ 不得判 PASS** ⇒ 如实
+ *                      登记 **UNVERIFIED**（"判不了"≠"没问题"；与本文件
+ *                      `DOC_200MB` 的既有约定同构 ⇒ **不自造第三种语义**）。
+ *                      ③ **只让判据更严**："确实测到且平坦"的情形**结论与报告
+ *                      文本逐字未变**（正常路径的 detail 与 rev2 完全一致）。
+ *                      ④ **量具能判红**：新增 RSS 读取**可替换槽位**（形态照
+ *                      `DocumentProbe`）＋自检两态对照（负例 5：注入"RSS 恒读不到"
+ *                      ⇒ 不得 PASS；正例：注入"RSS 恒定可读"⇒ **仍** PASS）。
  *============================================================================*/
 #include <cstdio>
 #include <cstdlib>
@@ -92,7 +106,7 @@ namespace stresstool {
 enum class Verdict {
     Pass,       ///< 已评估且满足
     Fail,       ///< 已评估且不满足
-    Unverified, ///< 引擎缺该场景所需能力（如实登记）
+    Unverified, ///< **无法求值**（引擎缺该场景所需能力 / 测量路径不可用 ⇒ 如实登记；**不得判 PASS**）
     Skipped     ///< **已登记空洞**：该场景**不属于本台**（判据落位问题，非缺陷）
 };
 
@@ -159,6 +173,20 @@ Verdict FindVerdict(const Report& rep, const std::string& id) {
     return Verdict::Unverified;
 }
 
+/// 查判据**条目本身**（不存在时返回 nullptr）。
+///
+/// ⚠ **为什么要有它**：`FindVerdict` 对"**不存在**"也返回 `Unverified`
+///   ⇒ "判据压根没跑"与"判据存在但无法求值"**不可分辨**
+///   ⇒ 自检要判"判据漏跑"时必须用本函数（见 `RunSelfTest` 的长跑结论检查）。
+const Criterion* FindCriterion(const Report& rep, const std::string& id) {
+    for (const Criterion& c : rep.items) {
+        if (c.id == id) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
+
 /* ── 计时与内存 ───────────────────────────────────────────────────────────── */
 
 /// 单调时钟（微秒）。
@@ -205,6 +233,37 @@ int64_t ReadRssKiB() {
         p = (nl != nullptr) ? (nl + 1) : nullptr;
     }
     return -1;
+}
+
+/// RSS 读取器（**可替换槽位**的签名）。
+///
+/// ⚠ **为什么要有这个槽位**（形态照本文件的 `DocumentProbe`）：判据
+///   `LONG_RUN_RSS_FLAT` 必须能证明"**RSS 读不到时它不再判 PASS**"
+///   （否则"检查器能判红"就是一句空话）⇒ 自检需要一个"把 RSS 读取换成会失败的
+///   替身"的入口 ⇒ 负例能红。
+using RssReader = int64_t (*)();
+
+/// RSS 读取器覆盖槽（nullptr = 用真实实现）。
+RssReader g_rssReaderOverride = nullptr;
+
+/// 读进程 RSS（KiB）——**走覆盖槽**（自检负例会临时替换它）。
+///
+/// @return RSS（KiB）；取不到时返回 -1。
+int64_t SampleRssKiB() {
+    if (g_rssReaderOverride != nullptr) {
+        return g_rssReaderOverride();
+    }
+    return ReadRssKiB();
+}
+
+/// 替身 1：RSS **恒读不到**（返回 -1）——自检负例用。
+int64_t StubRssUnreadable() {
+    return -1;
+}
+
+/// 替身 2：RSS **恒定可读**（模拟"确实测到了且平坦"）——自检正例用。
+int64_t StubRssFlat() {
+    return 65536;
 }
 
 /// 格式化耗时（µs ⇒ 自适应单位）。
@@ -609,7 +668,7 @@ void RunLongRun(int32_t seconds, Report* rep) {
             (void)XgWidget_DestroyNow(warm);
         }
     }
-    const int64_t rssStart = ReadRssKiB();
+    const int64_t rssStart = SampleRssKiB();
     const int64_t t0 = NowMicros();
     int64_t rssMin = rssStart;
     int64_t rssMax = rssStart;
@@ -626,7 +685,7 @@ void RunLongRun(int32_t seconds, Report* rep) {
             (void)XgWidget_DestroyNow(root);
         }
         ++rounds;
-        const int64_t rss = ReadRssKiB();
+        const int64_t rss = SampleRssKiB();
         if (rss >= 0) {
             if (rss < rssMin) {
                 rssMin = rss;
@@ -638,7 +697,7 @@ void RunLongRun(int32_t seconds, Report* rep) {
         }
     }
     const int64_t elapsed = NowMicros() - t0;
-    const int64_t rssEnd = ReadRssKiB();
+    const int64_t rssEnd = SampleRssKiB();
     const double minutes = static_cast<double>(elapsed) / 60000000.0;
     const double slope = (minutes > 0.0 && rssEnd >= 0 && rssStart >= 0)
                              ? (static_cast<double>(rssEnd - rssStart) / minutes)
@@ -653,10 +712,23 @@ void RunLongRun(int32_t seconds, Report* rep) {
     XgMemStats mstats;
     std::memset(&mstats, 0, sizeof(mstats));
     const bool haveMem = (XgMem_Stats(&mstats) == XG_OK);
-    /* 泄漏判据：RSS 增长必须远小于"每轮创建 64 个控件"的分配量（阈值 5 KiB/min） */
-    const bool flat = (slope < 5.0);
-    rep->Add("LONG_RUN_RSS_FLAT", "长跑：RSS 曲线平坦（泄漏检测；16 小时版按同一命令行跑）",
-             flat ? Verdict::Pass : Verdict::Fail,
+    /* ⚠ **判据必须"确实测到"才可能 PASS**（假绿闭合，见盒头 rev3）：
+     *   旧判定式只看 `slope` ⇒ **RSS 读不出来时 `slope` 被算成 0** ⇒
+     *   `slope < 阈值` **恒成立** ⇒ 判 PASS ⇒ ⇒ **"没测到"被报成"测过了而且
+     *   没问题"**（AGENTS §3.3：不得把"跑不了"当绿）。
+     *   ⇒ 现在要求三条同时成立：① 有有效采样（`samples > 0`）② **斜率本身被
+     *   测到**（起末 RSS 均有效且窗口时长 > 0）③ 斜率 < 阈值（阈值 5 KiB/min：
+     *   RSS 增长必须远小于"每轮创建 64 个控件"的分配量）。
+     *   ⇒ "一次有效采样都没有" ⇒ **不得判 PASS** ⇒ 如实登记 **UNVERIFIED**
+     *   （"判不了"≠"没问题"；与本文件 `DOC_200MB` 的既有约定同构）。
+     *   ⇒ **只让判据更严**："确实测到且平坦"的情形 ⇒ 结论与报告文本逐字未变。 */
+    const bool samplesValid = (samples > 0);
+    const bool slopeMeasured = (rssStart >= 0) && (rssEnd >= 0) && (minutes > 0.0);
+    const bool measurable = samplesValid && slopeMeasured;
+    const bool flat = measurable && (slope < 5.0);
+    const Verdict longrunVerdict = measurable ? (flat ? Verdict::Pass : Verdict::Fail)
+                                               : Verdict::Unverified;
+    std::string detail =
              "跑 " + std::to_string(static_cast<int32_t>(elapsed / 1000000)) + " 秒 / " +
                  std::to_string(rounds) + " 轮 / RSS 采样 " + std::to_string(samples) + " 次"
                  "（每轮建 64 个控件再销毁；**测量窗口之前另有 4096 轮预热**，"
@@ -676,7 +748,16 @@ void RunLongRun(int32_t seconds, Report* rep) {
                              std::to_string(mstats.peakBytes) + " B / 累计分配 " +
                              std::to_string(mstats.allocCount) + " 次 / 累计释放 " +
                              std::to_string(mstats.freeCount) + " 次")
-                          : ""));
+                          : "");
+    if (!measurable) {
+        detail += "；⚠ **RSS 读不到**（有效采样 " + std::to_string(samples) + " 次 / 起 RSS " +
+                  (rssStart >= 0 ? "可读" : "**不可读**") + " / 末 RSS " +
+                  (rssEnd >= 0 ? "可读" : "**不可读**") +
+                  "）⇒ **斜率并未被测到**（slope 记 0 **不代表平坦**）⇒ **不得判 PASS** ⇒ "
+                  "如实登记未验证（判不了 ≠ 没问题）";
+    }
+    rep->Add("LONG_RUN_RSS_FLAT", "长跑：RSS 曲线平坦（泄漏检测；16 小时版按同一命令行跑）",
+             longrunVerdict, detail);
 }
 
 /* ── 报告输出 ─────────────────────────────────────────────────────────────── */
@@ -759,12 +840,26 @@ int RunSelfTest() {
         }
     }
 
-    /* 正例（续）：长跑判据必须**给出结论**（PASS 或 FAIL 都算"判据在跑"） */
+    /* 正例（续）：长跑判据必须**存在且给出了结论**。
+     *   ⚠ 结论可以是 PASS / FAIL / UNVERIFIED 三者之一：
+     *     · PASS / FAIL ＝ 引擎状态（泄漏与否）——把"引擎缺陷"写死进自检会让自检
+     *       永远红、反而掩盖缺陷（缺陷由巡检模式 rc=1 如实报出）；
+     *     · UNVERIFIED ＝ **确实测不了**（RSS 读不到 ⇒ 如实登记未验证，
+     *       **不得当 PASS**，见负例 5）⇒ 它**也是**"给出了结论"。
+     *   ⇒ 真正要抓的是"**判据压根不在报告里**"（静默漏跑）与"**被跳过**"
+     *     （没真正求值）⇒ 这两件事用**存在性**判（`FindCriterion`），
+     *     **不用 `FindVerdict` 的默认值**——后者对"不存在"也返回 `Unverified`
+     *     ⇒ "漏跑"与"未验证"不可分辨（会把漏跑当未验证放过去）。 */
     ++checks;
-    const Verdict longrun = FindVerdict(rep, "LONG_RUN_RSS_FLAT");
-    if (longrun != Verdict::Pass && longrun != Verdict::Fail) {
-        ++failures;
-        std::fprintf(stderr, "[stress][selftest] 长跑判据未给出结论\n");
+    {
+        const Criterion* longrunCriterion = FindCriterion(rep, "LONG_RUN_RSS_FLAT");
+        if (longrunCriterion == nullptr) {
+            ++failures;
+            std::fprintf(stderr, "[stress][selftest] 长跑判据未出现在报告里\n");
+        } else if (longrunCriterion->verdict == Verdict::Skipped) {
+            ++failures;
+            std::fprintf(stderr, "[stress][selftest] 长跑判据被跳过（未真正求值）\n");
+        }
     }
 
     /* 负例 1：200 MB 文档场景必须登记为 **SKIPPED（已登记空洞）**，且**不得判 PASS**
@@ -840,6 +935,42 @@ int RunSelfTest() {
             ++failures;
             std::fprintf(stderr,
                          "[stress][selftest] 负例4（工具层无文档模型时不得判 PASS）被判成 PASS\n");
+        }
+    }
+
+    /* 负例 5：**RSS 读不到时，长跑判据不得判 PASS**（假绿闭合的阳性对照）。
+     *   ⚠ 形态照负例 4（可替换槽位 + 替身 ⇒ 判据必须变红）：这里把"RSS 读取"这个
+     *   **可替换槽位**换成"**恒读不到**"的替身 ⇒ 有效采样 0 次 ⇒ 斜率被算成 0
+     *   ⇒ **旧判定式（只看 slope）会判 PASS**（假绿）⇒ 本负例断言它**不是** PASS
+     *   ⇒ 若有人把判定式改回"只看 slope"，本负例立刻报红（证明检查器没坏）。 */
+    ++checks;
+    {
+        g_rssReaderOverride = &StubRssUnreadable;
+        Report neg5;
+        RunLongRun(1, &neg5);
+        g_rssReaderOverride = nullptr;
+        const Verdict v5 = FindVerdict(neg5, "LONG_RUN_RSS_FLAT");
+        if (v5 == Verdict::Pass) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[stress][selftest] 负例5（RSS 读不到时不得判 PASS）被判成 PASS\n");
+        }
+    }
+
+    /* 正例（续）：**RSS 确实可读且平坦时，长跑判据仍必须判 PASS**
+     *   （防"把判据打死"——只证"不再假绿"而没证"真平坦仍 PASS" ⇒ 判据失效）。 */
+    ++checks;
+    {
+        g_rssReaderOverride = &StubRssFlat;
+        Report pos5;
+        RunLongRun(1, &pos5);
+        g_rssReaderOverride = nullptr;
+        const Verdict v5 = FindVerdict(pos5, "LONG_RUN_RSS_FLAT");
+        if (v5 != Verdict::Pass) {
+            ++failures;
+            std::fprintf(stderr,
+                         "[stress][selftest] 正例（RSS 可读且平坦）被判成 %s（期望 PASS）\n",
+                         VerdictText(v5));
         }
     }
 
