@@ -532,6 +532,17 @@ int main() {
 REPORT_HIT_RE = re.compile(
     r"WARNING: ThreadSanitizer|SUMMARY: ThreadSanitizer|FATAL: ThreadSanitizer"
     r"|ThreadSanitizer: data race")
+#: ★ **良性**的 TSan 输出，**不是**竞争报告。
+#:   某些宿主（实测：WSL2 的高熵 ASLR，`/proc/sys/kernel/randomize_va_space` = 2）上，
+#:   TSan **每次**启动都会先打印这一行，然后**自行 re-exec** 成固定地址空间再正常跑：
+#:       ==NNNN==WARNING: ThreadSanitizer: memory layout is incompatible,
+#:       possibly due to high-entropy ASLR.
+#:       Re-execing with fixed virtual address space.
+#:   ⇒ 它对"这个二进制到底插没插桩"**零信息量** ⇒ 绝不能被当成"竞争报告"。
+#:   ⚠ 不滤掉它的实测后果：`tools/tsan_gate.py --build-dir DIR` 的 **L3 运行层**
+#:     会在**完全干净**的 TSan 构建树上**判红**（退出码 1），报告内容全是这一行。
+BENIGN_RE = re.compile(
+    r"memory layout is incompatible, possibly due to high-entropy ASLR")
 #: TSan **运行时自己起不来**的形态（shadow memory 映射受限 / rlimit 太小）
 #:   ⇒ 这是**环境未就绪**（77），不是"旗串没生效"（红）。
 #:   ⚠ 实测（WSL，`ulimit -v 2097152`）TSan 打印的是
@@ -656,7 +667,7 @@ def self_check() -> tuple[str, str]:
         #   ① 抓到了 ⇒ 继续（退出码非 0 ⇒ 判红能力成立）；
         #   ② 没抓到 ⇒ 才去分辨"运行时起不来（环境）" vs "尺子坏了（红）"。
         #   ⇒ 反过来会把"受限地址空间下 TSan 自己起不来"误判成"尺子坏了"。
-        if not REPORT_HIT_RE.search(out):
+        if not _has_report(out):
             if RUNTIME_FATAL_RE.search(out):
                 return ("skip", "TSan **运行时自己起不来**（shadow memory 映射受限 / "
                                 "rlimit 太小）⇒ 环境未就绪：%s"
@@ -675,7 +686,7 @@ def self_check() -> tuple[str, str]:
         crc, cout = _run_probe(ctl_exe)
         if crc is None:
             return ("skip", "对照探针跑不了 ⇒ 自检无法下结论：%s" % cout)
-        if REPORT_HIT_RE.search(cout):
+        if _has_report(cout):
             # ⚠ 对照组（去掉消毒器旗）**也**报了竞争 ⇒ "抓住竞争"**不是**本旗串
             #   带来的 ⇒ 本门禁**证明不了**旗串有判别力 ⇒ **判红**（不是"跳过"）：
             #   探针**真的跑起来了**，且它**确凿地证明**"环境注入了别的消毒器旗"
@@ -694,8 +705,14 @@ def self_check() -> tuple[str, str]:
 
 
 def _first_hit(text: str, pattern: re.Pattern[str]) -> str:
-    """输出里第一条命中 `pattern` 的行（裁短，便于放进一行摘要）。"""
+    """输出里第一条命中 `pattern` 的行（裁短，便于放进一行摘要）。
+
+    ⚠ **跳过良性行**（高熵 ASLR 布局提示）：否则"探针输出"里引用的会是那行
+      良性提示，而不是真正的竞争报告 ⇒ 证据行会**误导**人。
+    """
     for ln in text.splitlines():
+        if _is_benign(ln):
+            continue
         if pattern.search(ln):
             return ln.strip()[:200]
     return ""
@@ -724,12 +741,36 @@ def _find_executables(build_dir: str, names: tuple[str, ...]) -> dict[str, str]:
     return found
 
 
+def _is_benign(line: str) -> bool:
+    """这一行是不是 TSan 的**良性**输出（高熵 ASLR 布局提示），而不是竞争报告。"""
+    return bool(BENIGN_RE.search(line))
+
+
+def _has_report(text: str) -> bool:
+    """输出里有没有**真**的 TSan 报告（良性的 ASLR 布局提示**不算**）。
+
+    ⚠ 为什么要有这个函数：`REPORT_HIT_RE` 里的 `WARNING: ThreadSanitizer` 会把
+      良性的布局提示一并匹配上 ⇒ 用它判"抓住没有"在某些宿主上**恒真** ⇒
+      量具失去判别力。⇒ 判"是不是真报告"必须**先把良性行剔掉**。
+    """
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s and not _is_benign(s) and REPORT_HIT_RE.search(s):
+            return True
+    return False
+
+
 def _scan_reports(text: str) -> list[str]:
-    """从输出里抽出 TSan 报告，**逐条点名**。"""
+    """从输出里抽出 TSan 报告，**逐条点名**。
+
+    ⚠ **滤掉良性行**（高熵 ASLR 布局提示）：它每个进程都会打印，与"有没有插桩"
+      无关 ⇒ 留着会让**干净的**树被判红（实测：L3 运行层曾因此在零竞争的树上
+      退出码 1）。
+    """
     out: list[str] = []
     for ln in text.splitlines():
         s = ln.strip()
-        if s and REPORT_HIT_RE.search(s):
+        if s and not _is_benign(s) and REPORT_HIT_RE.search(s):
             out.append(s[:300])
     return out
 
