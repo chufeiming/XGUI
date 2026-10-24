@@ -45,6 +45,8 @@
  *                      弧的曲线生成抽到 pathAppendArc（AddArc 行为不变）
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
  *      2026-10-23  rev4  盒式头补 D-17 待裁项指针（MoveTo 隐式闭合语义）
+ *      2026-10-24  rev5  XgPath_Create 的失败路径**不再写出参**（AGENTS §3.2
+ *                      「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "XGUI/Draw/Path.h"
 
@@ -455,7 +457,6 @@ XgStatus XgPath_Create(XgArena* arena, XgPath** out) {
     if (arena == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     void* raw = nullptr;
     XgStatus st = XgArena_Alloc(arena, sizeof(XgPath), &raw);
     if (st != XG_OK) {

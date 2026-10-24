@@ -28,6 +28,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
  *      2026-10-23  rev2  「说明」段数收敛：4→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-24  rev3  XgPen_Create 的失败路径**不再写出参**（AGENTS §3.2
+ *                      「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "XGUI/Draw/Pen.h"
 
@@ -63,7 +65,6 @@ XgStatus XgPen_Create(XgArena* arena, const XgStrokeOpts* opts, XgPen** out) {
     if (arena == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     if (opts != nullptr) {
         /* 版本守卫：布局不匹配时按错误布局解析会造成静默损坏 */
         if (opts->structSize != static_cast<int32_t>(sizeof(XgStrokeOpts))) {

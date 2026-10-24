@@ -34,6 +34,8 @@
  *      2026-10-24  rev2  订正 XgPlatformTheme_AskIcon 的契约描述：标注两段式协议与
  *                    XG_OVERFLOW 为**尚未启用**的设计意图；当前实现恒 XG_UNSUPPORTED
  *                    且不写出参（清偿「头在承诺、实现是空壳」一族缺陷）
+ *      2026-10-24  rev3  XG_OVERFLOW 一行补注「**当前实现不可达**」⇒ 契约面不再留
+ *                    一条永不触发的分支（独立验收 W-V-C1 的 P2-2）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_THEME_H
 #define XGUI_PLATFORM_THEME_H
@@ -248,6 +250,8 @@ XgStatus XgPlatformTheme_AskFont(XgHandle theme, const XgThemeFont* request, XgT
  * @retval XG_STALE_HANDLE 句柄悬空（世代号不匹配）。
  * @retval XG_UNSUPPORTED  当前主题不含图标位图（MILD 级缺失：调用方应走图标主题回退）。
  * @retval XG_OVERFLOW     缓冲不足；*written 已写入**需求字节数**（E1 容量档）。
+ *                          ⚠ **当前实现不可达**（恒 XG_UNSUPPORTED，见下条 @note）；
+ *                          待图标位图来源接入后方才生效。
  * @note 两段式（**设计意图，尚未启用**）：先传 rgba=NULL/cap=0 取需求字节数，再传足量
  *       缓冲取像素。**当前实现恒返回 XG_UNSUPPORTED** ⇒ 不产出像素、也不产生
  *       XG_OVERFLOW（故 *written 不会被写）；待图标位图来源接入后按两段式兑现。

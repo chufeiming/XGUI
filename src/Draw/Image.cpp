@@ -54,6 +54,8 @@
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
  *      2026-10-23  rev4  内建 PNG 解码器（实现收敛进 L2 的 src/Draw/Image/PngCodec.cpp；
  *                    宿主插件优先于内建；JPEG 仍属插件职责、本波不实现）
+ *      2026-10-24  rev5  XgImage_Decode 的失败路径**不再写出参**（AGENTS §3.2
+ *                    「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "XGUI/Draw/Image.h"
 
@@ -545,7 +547,6 @@ XgStatus XgImage_Decode(const void* data, size_t size, const XgDecodeLimits* lim
     if (data == nullptr || size == 0u || arena == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     XgDecodeLimits lim;
     if (limits != nullptr) {
         lim = *limits;

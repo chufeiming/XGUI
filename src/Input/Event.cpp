@@ -39,6 +39,8 @@
  *      2026-10-21  rev1  初版（L5 输入层真实实现）
  *      2026-10-21  rev2  抽出 flushSidecarPoolLocked（侧表空闲池的统一归还口）
  *      2026-10-23  rev3  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-24  rev4  XgEvent_AskText / XgEvent_AskSidecar 的失败路径**不再
+ *                      写出参**（AGENTS §3.2「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -144,9 +146,9 @@ XgStatus XgEvent_AskText(const XgEvent* ev, const char** out, int32_t* len) {
     if (ev == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    if (len != nullptr) {
-        *len = 0;
-    }
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：不在入口把 *len 预置 0
+     *   ⇒ 任何 XG_NOT_FOUND 路径上 len 都保持调用方原值（"长度 0"与"没有文本"
+     *   对调用方不可区分 ⇒ 那正是要消灭的半写状态）。 */
     if (isKeyTextType(ev->type)) {
         if (ev->u.key.text[0] == '\0') {
             return XG_NOT_FOUND;
@@ -191,9 +193,8 @@ XgStatus XgEvent_AskSidecar(const XgEvent* ev, const void** data, int32_t* bytes
     if (ev == nullptr || data == nullptr) {
         return XG_BAD_PARAM;
     }
-    if (bytes != nullptr) {
-        *bytes = 0;
-    }
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：不预置 *bytes = 0
+     *   ⇒ XG_NOT_FOUND 路径上 bytes 保持调用方原值。 */
     InputState& st = xgui::input::inputState();
     std::lock_guard<std::mutex> lock(st.mutex);
     XgEventSidecar* sc = findSidecarLocked(st, ev->serial);

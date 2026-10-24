@@ -28,6 +28,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L1 平台抽象真实实现：主题层）
+ *      2026-10-24  rev2  XgPlatformTheme_AskIcon 的失败路径**不再写出参**
+ *                      （AGENTS §3.2「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -161,12 +163,13 @@ XgStatus XgPlatformTheme_AskIcon(XgHandle theme, uint32_t iconId, XgThemeIconInf
     (void)iconId;
     (void)rgba;
     (void)cap;
-    memset(info, 0, sizeof(*info));
-    info->structSize = static_cast<int32_t>(sizeof(XgThemeIconInfo));
-    if (written != nullptr) {
-        *written = 0;
-    }
-    /* 内置主题不含图标位图：MILD 级缺失，调用方走"无图标"路径 */
+    (void)written;
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：本实现恒返回 XG_UNSUPPORTED
+     *   （内置主题不含图标位图，MILD 级缺失）⇒ 该码不是载荷载体 ⇒ info/written
+     *   **保持调用方原值**，不置"中性值"。
+     * ✅ 公共面已订正（include/XGUI/Platform/Theme.h rev2，2026-10-24）：两段式协议与
+     *   XG_OVERFLOW 标注为**尚未启用**的**设计意图**（文本保留，它是未来实现的契约），
+     *   并补 @retval XG_UNSUPPORTED ⇒ 头**不再说谎**；实现侧维持 XG_UNSUPPORTED。 */
     return XG_UNSUPPORTED;
 }
 

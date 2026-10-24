@@ -28,6 +28,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
+ *      2026-10-24  rev2  XgBlend_QueryFactors 的 XG_UNSUPPORTED 路径**不再写出参**
+ *                      （AGENTS §3.2「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "XGUI/Draw/Blend.h"
 
@@ -59,9 +61,10 @@ XgStatus XgBlend_QueryFactors(XgBlendMode mode, XgBlendFactors* f) {
         return XG_BAD_PARAM;
     }
     if (!XgBlend_IsPorterDuff(mode)) {
-        /* 可分离/不可分离不是 Porter-Duff 仿射算子，系数表不适用 */
-        f->fs = 0.0f;
-        f->fb = 0.0f;
+        /* 可分离/不可分离不是 Porter-Duff 仿射算子，系数表不适用。
+         * ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：XG_UNSUPPORTED 只是"做不到"
+         *   的信号，**不承载诊断载荷** ⇒ 出参保持调用方原值。
+         *   （置 0 与"系数为 0"不可区分 ⇒ 那正是本仓要消灭的"半写状态"形态。） */
         return XG_UNSUPPORTED;
     }
     /* 单位 alpha 特化（αs = αb = 1）。完整符号形式见下表：

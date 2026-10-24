@@ -50,6 +50,8 @@
  *                       注入口）：层内 imeSetPreedit 的公共封装（**不另写状态机**），
  *                       含空串 = 取消组合与焦点对象线程归属两条裁决
  *      2026-10-23  rev4  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-24  rev5  XgIme_AskPreedit / XgIme_SynthesizeText 的失败路径**不再
+ *                      写出参**（AGENTS §3.2「失败不写出参」/ 01 篇 §6 出参语义表）
  *============================================================================*/
 #include "Input/Internal/InputCore.h"
 
@@ -377,9 +379,9 @@ XgStatus XgIme_AskPreedit(XgImeContext ctx, const char** out, int32_t* len) {
     if (ctx == XG_HANDLE_NULL || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    if (len != nullptr) {
-        *len = 0;
-    }
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：不预置 *len = 0
+     *   ⇒ XG_NOT_FOUND（当前无组合）路径上 len 保持调用方原值。
+     *   注：**成功**路径上 len=0 仍合法（空串表示"取消组合"，见公共面 @note）。 */
     InputState& st = xgui::input::inputState();
     std::lock_guard<std::mutex> lock(st.mutex);
     ImeSession* session = nullptr;
@@ -533,9 +535,8 @@ XgStatus XgIme_SynthesizeText(const XgKeyEvent* keyEv, const char** out, int32_t
     if (keyEv == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    if (len != nullptr) {
-        *len = 0;
-    }
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：不预置 *len = 0
+     *   ⇒ synthesize() 失败（XG_BAD_PARAM / XG_NOT_FOUND）时 len 保持调用方原值。 */
     return synthesize(keyEv, out, len);
 }
 

@@ -34,6 +34,10 @@
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
  *      2026-10-20  rev2  实现 XgBrush_AskLinearGradient（渐变参数读取口；清偿 A-039）
  *      2026-10-23  rev3  「说明」段数收敛：5→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-24  rev4  失败路径**不再写出参**（AGENTS §3.2「失败不写出参」/
+ *                      01 篇 §6 出参语义表）：CreateSolid/Linear/Radial/Conical/
+ *                      Pattern 用局部变量建刷、成功才交出；AskSolidColor/
+ *                      AskLinearGradient 的 XG_UNSUPPORTED 路径不写 out
  *============================================================================*/
 #include "XGUI/Draw/Brush.h"
 
@@ -99,7 +103,6 @@ XgStatus XgBrush_CreateSolid(XgArena* arena, const XgColor* color, XgBrush** out
     if (arena == nullptr || color == nullptr || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     void* raw = nullptr;
     XgStatus st = XgArena_Alloc(arena, sizeof(XgBrush), &raw);
     if (st != XG_OK) {
@@ -134,11 +137,14 @@ XgStatus XgBrush_CreateLinear(XgArena* arena, const XgLinearGradient* grad, XgBr
         return XG_BAD_PARAM;
     }
     XgColor c = XgColor_FromRgba(0, 0, 0, 255);
-    XgStatus st = XgBrush_CreateSolid(arena, &c, out);
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：先用**局部变量**把刷子建好，
+     *   全部步骤成功后才一次性交给调用方 ⇒ 任何中途失败（停靠点非法等）都不会
+     *   让调用方拿到"半成品"指针。 */
+    XgBrush* b = nullptr;
+    XgStatus st = XgBrush_CreateSolid(arena, &c, &b);
     if (st != XG_OK) {
         return st;
     }
-    XgBrush* b = *out;
     b->type = XG_BRUSH_LINEAR;
     b->start = grad->start;
     b->end = grad->end;
@@ -148,6 +154,7 @@ XgStatus XgBrush_CreateLinear(XgArena* arena, const XgLinearGradient* grad, XgBr
     if (st != XG_OK) {
         return st;
     }
+    *out = b;
     return XG_OK;
 }
 
@@ -159,11 +166,12 @@ XgStatus XgBrush_CreateRadial(XgArena* arena, const XgRadialGradient* grad, XgBr
         return XG_DRAW_DEGENERATE;
     }
     XgColor c = XgColor_FromRgba(0, 0, 0, 255);
-    XgStatus st = XgBrush_CreateSolid(arena, &c, out);
+    /* ⚠ **失败不写出参**（AGENTS §3.2）：局部变量建 ⇒ 失败时 out 保持原值。 */
+    XgBrush* b = nullptr;
+    XgStatus st = XgBrush_CreateSolid(arena, &c, &b);
     if (st != XG_OK) {
         return st;
     }
-    XgBrush* b = *out;
     b->type = XG_BRUSH_RADIAL;
     b->center = grad->center;
     b->radius = grad->radius;
@@ -173,6 +181,7 @@ XgStatus XgBrush_CreateRadial(XgArena* arena, const XgRadialGradient* grad, XgBr
     if (st != XG_OK) {
         return st;
     }
+    *out = b;
     return XG_OK;
 }
 
@@ -184,11 +193,12 @@ XgStatus XgBrush_CreateConical(XgArena* arena, const XgConicalGradient* grad, Xg
         return XG_DRAW_DEGENERATE;
     }
     XgColor c = XgColor_FromRgba(0, 0, 0, 255);
-    XgStatus st = XgBrush_CreateSolid(arena, &c, out);
+    /* ⚠ **失败不写出参**（AGENTS §3.2）：局部变量建 ⇒ 失败时 out 保持原值。 */
+    XgBrush* b = nullptr;
+    XgStatus st = XgBrush_CreateSolid(arena, &c, &b);
     if (st != XG_OK) {
         return st;
     }
-    XgBrush* b = *out;
     b->type = XG_BRUSH_CONICAL;
     b->center = grad->center;
     b->startRad = grad->startRad;
@@ -199,6 +209,7 @@ XgStatus XgBrush_CreateConical(XgArena* arena, const XgConicalGradient* grad, Xg
     if (st != XG_OK) {
         return st;
     }
+    *out = b;
     return XG_OK;
 }
 
@@ -207,16 +218,18 @@ XgStatus XgBrush_CreatePattern(XgArena* arena, const XgPattern* pattern, XgBrush
         return XG_BAD_PARAM;
     }
     XgColor c = XgColor_FromRgba(0, 0, 0, 255);
-    XgStatus st = XgBrush_CreateSolid(arena, &c, out);
+    /* ⚠ **失败不写出参**（AGENTS §3.2）：局部变量建 ⇒ 失败时 out 保持原值。 */
+    XgBrush* b = nullptr;
+    XgStatus st = XgBrush_CreateSolid(arena, &c, &b);
     if (st != XG_OK) {
         return st;
     }
-    XgBrush* b = *out;
     b->type = XG_BRUSH_PATTERN;
     b->image = pattern->image;
     b->localToUser = pattern->localToUser;
     b->spread = pattern->spread;
     b->filter = pattern->filter;
+    *out = b;
     return XG_OK;
 }
 
@@ -253,7 +266,9 @@ XgStatus XgBrush_AskSolidColor(const XgBrush* brush, XgColor* color) {
         return XG_BAD_PARAM;
     }
     if (brush->type != XG_BRUSH_SOLID) {
-        *color = XgColor_FromRgba(0, 0, 0, 0);
+        /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：XG_UNSUPPORTED 只表示"这个
+         *   画刷没有实色"，**不承载诊断载荷** ⇒ 出参保持调用方原值。
+         *   （写"透明色"当占位 ⇒ 调用方无法区分"透明"与"没有实色"。） */
         return XG_UNSUPPORTED;
     }
     *color = brush->solid;
@@ -265,16 +280,11 @@ XgStatus XgBrush_AskLinearGradient(const XgBrush* brush, XgLinearGradient* out) 
         return XG_BAD_PARAM;
     }
     if (brush->type != XG_BRUSH_LINEAR) {
-        /* 与 XgBrush_AskSolidColor 同一约定：非本类型画刷 ⇒ XG_UNSUPPORTED（MILD 级，
-         * 调用方据此跳过该路径）。out 置中性值，调用方不应使用。 */
-        out->start.x = 0.0f;
-        out->start.y = 0.0f;
-        out->end.x = 0.0f;
-        out->end.y = 0.0f;
-        out->stops = nullptr;
-        out->stopCount = 0u;
-        out->spread = XG_SPREAD_PAD;
-        (void)XgMatrix3_InitIdentity(&out->localToUser);
+        /* 非本类型画刷 ⇒ XG_UNSUPPORTED（MILD 级，调用方据此跳过该路径）。
+         * ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6）：该码不是载荷载体 ⇒ out 保持
+         *   调用方原值，**不**置中性值。
+         * ✅ 公共面已订正（include/XGUI/Draw/Brush.h rev3，2026-10-24）：改为「失败时不写
+         *   out（E0 档）」⇒ 本实现与公共面**现已一致**（此前属"头在说谎"那一族，已清偿）。 */
         return XG_UNSUPPORTED;
     }
     /* 停靠点按**存储原样**返回：颜色是预乘色，本层不做任何色彩空间转换。 */
