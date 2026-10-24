@@ -89,6 +89,10 @@ GATES = [
     ("G-重复定义", "dupcheck.py", "公共头内同名符号被定义两次（ABI 用集合比较，对它不可见）"),
     ("G-跨层同名", "crosscheck.py", "不同层公共头同名同形标识符（同时 include 即硬编译错误）"),
     ("G-真实实现", "implcheck.py", "真实实现 vs 骨架桩：每层真实实现覆盖率 + 仍是桩的导出清单"),
+    # G-骨架桩：骨架桩与公共头的**同步性**（--check）。⚠ **必须显式传 --check**：
+    #   gen_stubs.py 的**默认动作是写文件**（生成/覆盖 src/Stubs/、删除过期桩）
+    #   ⇒ 无参调用 = 跑一次门禁就改仓库 ⇒ 事故。
+    ("G-骨架桩", "gen_stubs.py", "骨架桩与公共头同步性（--check：桩文件与公共头不同步、或有过期桩文件 ⇒ 判红并点名；只读，不写仓库）"),
     ("G-文档", "doc/indexcheck.py", "设计篇索引一致 + 章节号连续 + 子章节号与父章节号一致"),
     ("G-分区", "partcheck.py", "句柄分区号唯一性（代码 ↔ 11 篇 §6.4 权威分配表双向对账）"),
     ("G-覆盖", "coverage.py", "覆盖矩阵统计与 14 篇 §11 统计段一致（数字由工具生成，不得手工填写）"),
@@ -481,6 +485,11 @@ def main() -> int:
         elif script == "golden.py":
             gate_args.append("--check")
         elif script == "coverage.py":
+            gate_args.append("--check")
+        elif script == "gen_stubs.py":
+            # ⚠ **必须显式传 --check**：gen_stubs.py 的**默认动作是写文件**
+            #   （生成/覆盖 src/Stubs/、删除过期桩文件）⇒ 无参调用 ⇒ 跑一次门禁
+            #   就**改仓库** ⇒ 事故。与 abi.py / golden.py / benchgate.py 同理。
             gate_args.append("--check")
         elif script == "examplesnap_gate.py":
             # ⚠ 必须显式传 --check（三模式互斥）与 --build-dir（产出器在构建树里）；

@@ -511,14 +511,35 @@ XgStatus XgWin_Alpha(int32_t a) {
 }
 """
 
+#: 出参政策自检用的合成公共头：**四类出参**各一个（标量指针 / 结构体指针 /
+#: char 指针 / 二级指针）⇒ 任何"失败路径写出参"的写法都必须被抓住。
+SELFTEST_OUT_HEADER = """/* 临时自检头（出参政策自检专用，不入仓库） */
+#ifndef XGUI_PLATFORM_OUTPARAMS_H
+#define XGUI_PLATFORM_OUTPARAMS_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef enum XgStatus { XG_OK = 0 } XgStatus;
+typedef struct XgSelftestBox { int32_t w; int32_t h; } XgSelftestBox;
+XgStatus XgOut_Sample(int32_t* out_i32, XgSelftestBox* out_box,
+                      char* out_str, void** out_pp);
+#ifdef __cplusplus
+}
+#endif
+#endif /* XGUI_PLATFORM_OUTPARAMS_H */
+"""
+
 
 def selftest() -> int:
-    """自检：在**临时目录**里构造场景并断言三条路径。
+    """自检：在**临时目录**里构造场景并断言四条路径。
 
     · 场景 1：某层桩数从 >0 变成 0 ⇒ 重跑 ⇒ 该 `<layer>_stubs.cpp` **被删除**；
     · 场景 2：同一场景在 `--check` 模式 ⇒ **判红**且输出点名；
     · 场景 3：某层**仍有**剩余桩 ⇒ 重跑 ⇒ 文件**被重写**（不是被删），
-      内容与生成结果一致。
+      内容与生成结果一致；
+    · 场景 4：**出参政策** —— 桩**不写任何出参**（AGENTS §3.2 / 01 篇 §6），
+      且状态码型桩**恒**返回 `XG_NOT_IMPLEMENTED`（绝不伪成功）。
 
     ⚠ **不写仓库**：include/src/Stubs 全在 `tempfile.mkdtemp()` 下；
       ⚠ **不需要仓库**：`generate()` 的目录全部参数化 ⇒ 没有仓库也能跑。
@@ -610,13 +631,66 @@ def selftest() -> int:
                rc2 == 0 and read(stub_file) == content)
         print("       重写后内容(尾部): "
               + "\n       ".join(content.strip().split("\n")[-6:]))
+
+        # ── 场景 4：出参政策 —— 桩**不写任何出参**（AGENTS §3.2 / 01 篇 §6）──
+        #   旧政策（失败路径把出参置零 / 置 NULL / memset）两重有害：
+        #     ① 直接违反 §3.2（"写 0"与"结果为空"不可区分）；
+        #     ② **正好掩盖**调用方"失败后读未初始化出参"的缺陷
+        #        （把未初始化内存洗成 0 ⇒ 缺陷不可见）。
+        #   ⇒ 这条政策必须有**机器检查**盯着，否则改回去没人知道。
+        inc, src, stubs = make_tree(os.path.join(tmp, "s4"))
+        with open(os.path.join(inc, "XGUI", "Platform", "OutParams.h"),
+                  "w", encoding="utf-8", newline="\n") as f:
+            f.write(SELFTEST_OUT_HEADER)
+        rc, out, err = run(inc, src, stubs)
+        stub_file = os.path.join(stubs, "platform_stubs.cpp")
+        content = read(stub_file)
+        # ⚠ **必须先剥注释再判**：生成器本来就在**注释**里点名出参
+        #   （"出参 int32_t* out：失败时不写（保持调用方原值）"）⇒ 不剥注释 ⇒
+        #   判据对**每一行**生成文本都命中 ⇒ **恒假阳性**（判据失明）。
+        clean = cdecl.strip_comments(content)
+        report("场景4-A 桩文件已生成（含四类出参）",
+               rc == 0 and os.path.exists(stub_file) and "XgOut_Sample" in content,
+               f"rc={rc} exists={os.path.exists(stub_file)}")
+        # ① 出参写入的**通用形态**：解引用赋值 / memset / 数组元素赋值 / 置 NULL
+        write_pats = (
+            (r"\*\s*[A-Za-z_]\w*\s*=", "解引用赋值"),
+            (r"\bmemset\s*\(", "memset 写内存"),
+            (r"[A-Za-z_]\w*\s*\[[^\]]*\]\s*=", "数组元素赋值"),
+            (r"=\s*NULL\s*;", "置 NULL"),
+        )
+        hits: list[str] = []
+        for pat, why in write_pats:
+            for m in re.finditer(pat, clean):
+                ln = clean[:m.start()].count("\n") + 1
+                hits.append("%s（行%d：%s）"
+                            % (why, ln, clean.splitlines()[ln - 1].strip()))
+        # ② 出参名**逐一**未被写（点名级判据 ⇒ 报告能指名道姓）
+        for nm in ("out_i32", "out_box", "out_str", "out_pp"):
+            for m in re.finditer(r"\b%s\b\s*(?:\[[^\]]*\])?\s*=" % nm, clean):
+                ln = clean[:m.start()].count("\n") + 1
+                hits.append("出参 %s 被写（行%d）" % (nm, ln))
+        report("场景4-B 生成文本（剥注释后）**没有任何出参写入**",
+               not hits,
+               ("0 处命中" if not hits
+                else "命中 %d 处：%s" % (len(hits), "; ".join(hits[:4]))))
+        # ③ 状态码型桩**恒** XG_NOT_IMPLEMENTED（骨架期绝不伪成功）
+        bodies = re.findall(r"\bXgStatus\s+(Xg\w+)\s*\([^)]*\)\s*\{(.*?)\n\}",
+                            clean, re.S)
+        not_impl = [n for n, b in bodies if "return XG_NOT_IMPLEMENTED;" not in b]
+        report("场景4-C 状态码型桩**恒** return XG_NOT_IMPLEMENTED（无伪成功）",
+               bool(bodies) and not not_impl and "XG_OK" not in clean,
+               "状态码型桩 %d 个；未恒返回 NOT_IMPLEMENTED：%s；含 XG_OK：%s"
+               % (len(bodies), not_impl or "无", "XG_OK" in clean))
+        print("       剥注释后的桩正文（尾部）："
+              + "\n       ".join(clean.strip().split("\n")[-8:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
     if fails:
         print(f"[selftest] FAIL: {len(fails)} 个场景未通过：{', '.join(fails)}")
         return 1
-    print("[selftest] OK: 3 个场景全过（删除 / 判红点名 / 重写）")
+    print("[selftest] OK: 4 个场景全过（删除 / 判红点名 / 重写 / 出参政策）")
     return 0
 
 
@@ -624,7 +698,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI 骨架期桩生成器")
     ap.add_argument("--check", action="store_true", help="只校验同步性，不写文件")
     ap.add_argument("--selftest", action="store_true",
-                    help="自检：在临时目录里跑 3 个场景（不碰仓库）")
+                    help="自检：在临时目录里跑 4 个场景（不碰仓库）")
     ap.add_argument("--stubs-dir", default=None,
                     help="桩目录（默认 src/Stubs/；临时目录/自检用途）")
     args = ap.parse_args()

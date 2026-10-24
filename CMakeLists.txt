@@ -582,6 +582,17 @@ if(Python3_FOUND)
                          --check --build-dir=${CMAKE_BINARY_DIR}
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+    # 骨架桩同步门禁（G-骨架桩）：**必须显式传 --check**。
+    # ⚠ **绝不能**把它加进上面的 `XGUI_GATE_SCRIPTS` 通用循环：该循环**无参数**
+    #   运行，而 `tools/gen_stubs.py` 的**默认动作是写文件**（生成/覆盖
+    #   src/Stubs/、删除过期桩文件）⇒ 进循环 ⇒ **跑一次 ctest 就改仓库** ⇒ 事故。
+    #   与 golden.py / abi.py / benchgate.py 同理：模式互斥的门禁一律**显式注册**。
+    # ⚠ `--check` 模式**只读**：桩文件与公共头不同步、或有过期桩文件 ⇒ 判红并点名。
+    if(EXISTS "${XGUI_TOOLS_DIR}/gen_stubs.py")
+        add_test(NAME xgui_gate_gen_stubs
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/gen_stubs.py" --check
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # ⚠ **SKIP_RETURN_CODE 77**：ctest 默认把 77 当**失败**，必须显式声明才显示
     #   "Skipped"。门禁"跑不了"（如快照基线尚未生成）时返回 77 是**如实登记**，
     #   但若不声明这个属性，ctest 就会显示 Failed —— 于是"未建基线"变成了

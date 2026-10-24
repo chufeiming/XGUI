@@ -890,6 +890,43 @@ def mut_buildcover_uncollected(root: str) -> str:
             "（不在 CMake 的收集范围 ⇒ 永远不会被编译）")
 
 
+# ── G-骨架桩：骨架桩与公共头的同步性门禁的负例 ─────────────────────────────
+# ⚠ 这条负例打的是**一条曾经没有机器检查的旧政策**：
+#   骨架桩的旧模板要求"出参写零值"（失败路径也把出参写成确定值）⇒ 与 AGENTS §3.2
+#   「失败不写出参」**正面冲突**，且**正好掩盖**调用方"失败后读未初始化出参"的缺陷。
+#   政策已改（桩不写任何出参），但**没有任何检查盯着** ⇒ 随时可能被改回去。
+#
+# ⚠ **必须先在副本里产出一份桩文件**（用**未突变的**生成器）：
+#   否则副本里**没有**桩文件 ⇒ `--check` 无从比对 ⇒ 门禁照样绿 ⇒ **负例假绿**。
+#   为此先注入一个「只有声明、没有实现」的公共头 ⇒ 保证生成器真的会产出桩。
+def mut_gen_stubs_write_zero(root: str) -> str:
+    """G-骨架桩：把生成器**改回「失败路径写出参零值」** ⇒ `--check` 必须判红。"""
+    # ① 注入一个未实现的声明（四类出参之一即可：这里用标量指针 + 二级指针）
+    hdr = os.path.join(root, "include", "XGUI", "Core", "__Selftest.h")
+    with open(hdr, "w", encoding="utf-8", newline="\n") as f:
+        f.write("#ifndef XGUI_CORE__SELFTEST_H\n#define XGUI_CORE__SELFTEST_H\n"
+                "#include <stdint.h>\n"
+                "#include \"XGUI/Core/Status.h\"\n"
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+                "XgStatus XgSelftest_Out(int32_t* out_i32, void** out_pp);\n"
+                "#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    # ② 用**未突变的**生成器在副本里产出桩文件（= `--check` 的比对基准）
+    gen = os.path.join(root, "tools", "gen_stubs.py")
+    proc = subprocess.run([sys.executable, gen], cwd=root,
+                          capture_output=True, text=True, errors="replace")
+    # ③ 把生成器改回写零值（出参只在注释里点名 ⇒ 改成实际写零值）
+    with open(gen, encoding="utf-8") as f:
+        text = f.read()
+    pat = re.compile(r'body\.append\(\s*f"[^"]*出参[^"]*"\s*\)')
+    text2, n = pat.subn('body.append(f"    *{pn} = 0;")', text, count=1)
+    with open(gen, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text2)
+    # ⚠ 锚点没命中（生成器形态漂移）时**照样返回说明**（不返回空串）：⇒ 本负例
+    #   会**报红**（门禁没被咬住）⇒ 漂移是**响的**，不会被静默跳过。
+    return ("把 tools/gen_stubs.py 改回「失败路径把出参写零值」"
+            "（生成器 rc=%d / 突变锚点命中 %d 处）" % (proc.returncode, n))
+
+
 # ── 门禁清单：(门名, 脚本, 参数, 违规施加器, 预期输出关键词[, 装置]) ─────────
 CASES = [
     ("G-覆盖/手工改统计数字", "coverage.py", (), mut_coverage_stats, "不一致"),
@@ -945,6 +982,11 @@ CASES = [
     ("G-构建覆盖/目录不被任何目标收集", "buildcover.py",
      ("--build-dir", "build/cov"), mut_buildcover_uncollected,
      "src/__Selftest_Uncollected/NeverBuilt.cpp", setup_buildcover_tree),
+    # G-骨架桩：生成器被改回「失败路径写出参零值」⇒ --check 必须判红并点名。
+    # ⚠ 这条负例守的是 AGENTS §3.2「失败不写出参」这条**政策**（旧政策写零值
+    #   ⇒ 既违规、又掩盖调用方"失败后读未初始化出参"的缺陷）。
+    ("G-骨架桩/生成器改回写零值必须判红", "gen_stubs.py", ("--check",),
+     mut_gen_stubs_write_zero, "与公共头不同步"),
 ]
 
 # G6 负例（需要 POSIX 可执行脚本 ⇒ Windows 侧不挂载，见上面的显式提示）
