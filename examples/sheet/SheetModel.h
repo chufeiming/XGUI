@@ -32,6 +32,16 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（E5 示例批次 B4：sheet 私有业务模型）
+ *      2026-10-24  rev2  删掉 `Evaluator::stats_`（**死私有字段**，clang 报
+ *                      `-Wunused-private-field` ⇒ gcc 构型看不见 ⇒ clang 构型
+ *                      编不过）。**先查清意图再删**：`FormulaStats` 的 6 个字段
+ *                      （evaluated/dirtyBefore/circular/errors/functions/
+ *                      references）**全部**在 `EvaluateCell` 里就地统计
+ *                      （解析期计 functions/references、求值期计 errors/
+ *                      evaluated、拓扑排序期计 circular）⇒ 求值器**不需要**
+ *                      持有 stats 指针 ⇒ 属"初版遗留、从未被读"的死字段
+ *                      （本仓私有嵌套类 ⇒ 无 ABI 影响）⇒ 连同构造参数一并删除。
+ *                      **行为零变化**（统计值与判据逐项不变）。
  *============================================================================*/
 #ifndef XGUI_EXAMPLES_SHEET_SHEETMODEL_H
 #define XGUI_EXAMPLES_SHEET_SHEETMODEL_H
@@ -547,13 +557,12 @@ private:
     /// 求值器（迭代求值 RPN）。
     class Evaluator {
     public:
-        Evaluator(const Sheet* sheet, FormulaStats* stats) : sheet_(sheet), stats_(stats) {}
+        Evaluator(const Sheet* sheet) : sheet_(sheet) {}
         /// 求值一个公式单元格的 RPN。
         detail::Value Eval(const std::vector<detail::Token>& rpn, CellCoord origin);
 
     private:
         const Sheet* sheet_ = nullptr;
-        FormulaStats* stats_ = nullptr;
     };
 
     std::map<CellCoord, Cell> cells_;             ///< 稀疏单元格表
@@ -1724,7 +1733,7 @@ inline void Sheet::EvaluateCell(CellCoord coord, FormulaStats* stats) {
         stats->functions += info.functions;
         stats->references += info.references;
     }
-    Evaluator evaluator(this, stats);
+    Evaluator evaluator(this);
     const detail::Value result = evaluator.Eval(rpn, coord);
     if (result.kind == detail::Value::Kind::Error) {
         cell->error = result.error;

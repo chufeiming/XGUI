@@ -50,8 +50,21 @@
  *                  （Tab 序 vs 朗读序逐项比对 + 焦点环"同时至多一个 / 旧焦点撤销"）；
  *                  所需公共导出缺失或不可用 ⇒ **判红并点名缺哪个导出**，不得判 PASS；
  *                  自检负例 3/4 换锚（原锚随引擎缺陷 #3 的修复而恒绿）、负例 5 改述。
+ *      2026-10-24  rev3  修 clang 专属诊断 `-Wsign-conversion`（gcc 构型**看不见**
+ *                  ⇒ clang 构型编不过）：`nodes.begin() + static_cast<size_t>(got)`
+ *                  的偏移量被转成**无符号**，而 `iterator::operator+` 收的是
+ *                  **有符号**的 `difference_type` ⇒ 符号性隐式改变。
+ *                  **按仓内既有约定修**（`src/Text/Shaping.cpp`、`src/Input/Gesture.cpp`、
+ *                  `src/Widget/A11y.cpp`、`tests/Fuzz/Common/FuzzCorpus.cpp` 一致：
+ *                  整数下标转**有符号差类型**）⇒ 改用 `static_cast<std::ptrdiff_t>(got)`
+ *                  （补 `<cstddef>` 头）。**无范围问题**：`got` 出自
+ *                  `XgA11y_AskTree` 的第二段调用，契约保证 `got <= cap == count`，
+ *                  且 `count` 是 `int32_t` ⇒ 转 `ptrdiff_t`（64 位）**不截断、不改符号**；
+ *                  容量不足时引擎返回 `XG_OVERFLOW` ⇒ 本函数在到达 `assign` 之前
+ *                  即已返回，**不写半状态**。**行为零变化**。
  *============================================================================*/
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -270,7 +283,7 @@ XgStatus AskA11yTree(XgWidget root, std::vector<XgHandle>* out) {
     if (st != XG_OK) {
         return st;
     }
-    out->assign(nodes.begin(), nodes.begin() + static_cast<size_t>(got));
+    out->assign(nodes.begin(), nodes.begin() + static_cast<std::ptrdiff_t>(got));
     return XG_OK;
 }
 

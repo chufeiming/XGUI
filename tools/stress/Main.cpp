@@ -35,6 +35,28 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（B2 批次：性能与稳定性压测台落地）
+ *      2026-10-24  rev2  清 clang 专属诊断（gcc 构型**看不见** ⇒ clang 构型
+ *                      编不过）：
+ *                      ① `-Wunused-but-set-variable`（`rejected`，场景 ④）：
+ *                         **先查清意图再删**——丢弃数已由**队列自己的**
+ *                         `rejectedCount` 统计（`src/Input/Dispatcher.cpp`：
+ *                         队列满 ⇒ `rejectedCount += 1` ⇒ 返回
+ *                         `XG_INPUT_QUEUE_OVERFLOW`），且报告里的"丢弃 N 条"
+ *                         用的就是那个真源（`rejectedTotal`）⇒ 本地计数器是
+ *                         **重复真源**（且真源是它的超集，还含 OOM 拒收）
+ *                         ⇒ 属"确实无意义" ⇒ 删除。
+ *                         **溢出分支保留**（`pst != XG_INPUT_QUEUE_OVERFLOW`
+ *                         才计 `badParam`）⇒ 溢出**绝不**被并入参数错误，
+ *                         **判据语义零变化**。
+ *                      ② `-Wunused-but-set-variable`（`samples`，场景 ⑤）：
+ *                         本台"只报实测数字"，而该报告**逐项**列出了秒数 /
+ *                         轮数 / RSS 起末峰谷 / 斜率 / 阈值 / 控件统计 / 内存
+ *                         统计，**唯独漏了采样次数** ⇒ 属"漏了调用" ⇒ **补上
+ *                         调用**：报告里加"RSS 采样 N 次"（`samples` = 读到
+ *                         有效 RSS 的轮数，`rounds` = 总轮数）。
+ *                         **判据判定式一字未动**（`flat` 仍只看 `slope`）
+ *                         ⇒ **不改变任何 PASS/FAIL**；自检负例 3（找
+ *                         "KiB/min"）与正例（长跑必须给出结论）仍照原样成立。
  *============================================================================*/
 #include <cstdio>
 #include <cstdlib>
@@ -384,7 +406,6 @@ void RunEventFlood(int64_t floodCount, Report* rep) {
 
     const int64_t t0 = NowMicros();
     int64_t posted = 0;
-    int64_t rejected = 0;
     int64_t badParam = 0;
     for (int64_t i = 0; i < floodCount; ++i) {
         XgEvent ev;
@@ -394,9 +415,13 @@ void RunEventFlood(int64_t floodCount, Report* rep) {
         const XgStatus pst = XgEventQueue_Post(target, &ev, XG_POST_DEFAULT);
         if (pst == XG_OK) {
             ++posted;
-        } else if (pst == XG_INPUT_QUEUE_OVERFLOW) {
-            ++rejected;
-        } else {
+        } else if (pst != XG_INPUT_QUEUE_OVERFLOW) {
+            /* ⚠ **溢出（XG_INPUT_QUEUE_OVERFLOW）不计入 badParam**：它的丢弃数由
+             *   **队列自己**的 `rejectedCount` 统计（`src/Input/Dispatcher.cpp`
+             *   队列满 ⇒ `rejectedCount += 1` ⇒ 返回 OVERFLOW）⇒ 报告里的
+             *   "丢弃 N 条"用的是那个**权威真源**（`rejectedTotal`）。
+             *   本地不再重复计数 ⇒ 避免两个真源漂移；且 `rejectedCount` 还含
+             *   OOM 拒收（返回 XG_OOM），是本项的**超集**。 */
             ++badParam;
         }
     }
@@ -633,7 +658,8 @@ void RunLongRun(int32_t seconds, Report* rep) {
     rep->Add("LONG_RUN_RSS_FLAT", "长跑：RSS 曲线平坦（泄漏检测；16 小时版按同一命令行跑）",
              flat ? Verdict::Pass : Verdict::Fail,
              "跑 " + std::to_string(static_cast<int32_t>(elapsed / 1000000)) + " 秒 / " +
-                 std::to_string(rounds) + " 轮（每轮建 64 个控件再销毁；**测量窗口之前另有 4096 轮预热**，"
+                 std::to_string(rounds) + " 轮 / RSS 采样 " + std::to_string(samples) + " 次"
+                 "（每轮建 64 个控件再销毁；**测量窗口之前另有 4096 轮预热**，"
                  "用于付掉 demand-paging 的一次性 code page 驻留成本），RSS 起 " +
                  std::to_string(rssStart) + " KiB、末 " + std::to_string(rssEnd) + " KiB、峰 " +
                  std::to_string(rssMax) + " KiB、谷 " + std::to_string(rssMin) + " KiB，斜率 " +

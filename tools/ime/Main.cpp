@@ -56,6 +56,20 @@
  *                       等于绕过了判据）；自检负例 5 由"FAIL 或 PASS 都算过"的
  *                       **空转断言**改为**可执行**的负例（喂过期期望 ⇒ 必须判红）
  *                       ⇒ 证明死键合成判据**能红**。
+ *      2026-10-24  rev4  删掉 `kStepsShortcut`（**死常量**，clang 报
+ *                       `-Wunused-const-variable` ⇒ gcc 构型**看不见** ⇒
+ *                       clang 构型编不过）。**先查清意图再删**：
+ *                       ① `git log -S` 显示该表**自本台初版提交（59a06c7）起
+ *                          从未被任何提交引用过**（初版遗留 ⇒ 非"实现漏了调用"）；
+ *                       ② `tools/ime/README.md` 的用例清单是 **7 个**
+ *                          （基本拉丁 / Shift / 空格 / 死键 / 数字 / 中文组合 /
+ *                          双路径对照），**不含 shortcut** ⇒ 无对应判据；
+ *                       ③ 表内容只有 `{kKeyA, 0u, 0u, nullptr}`——**无修饰键**
+ *                          的普通 'A' 键（与 `LATIN` 用例首步同义），且本台**只
+ *                          定义了 `kModShift`、没有 Ctrl/Alt 修饰键常量**
+ *                          ⇒ 它从一开始就**不是**"快捷键"序列。
+ *                       ⇒ 属"确实无意义"的初版遗留 ⇒ 删除（工具层私有符号 ⇒
+ *                          无 ABI 影响）。**判据与用例数零变化**（7 个用例不变）。
  *============================================================================*/
 #include <cstdio>
 #include <cstring>
@@ -833,9 +847,6 @@ const KeyStep kStepsSpace[] = {
 const KeyStep kStepsDead[] = {
     {kKeyE, 0u, 1u, "\xC2\xB4"},  /* 死键前缀 ´ */
     {kKeyE, 0u, 0u, nullptr},
-};
-const KeyStep kStepsShortcut[] = {
-    {kKeyA, 0u, 0u, nullptr},
 };
 const KeyStep kStepsDigits[] = {
     {kKey0, 0u, 0u, nullptr},

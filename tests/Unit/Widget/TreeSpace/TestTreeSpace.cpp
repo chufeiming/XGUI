@@ -36,6 +36,14 @@
  *                      都是线程局部的复用缓冲 ⇒ 嵌套遍历会互相踩 ⇒ 引擎必须明确
  *                      拒绝（`XG_WIDGET_BUSY`）。子项绘制回调抽出 `emitLocalSquare`
  *                      （正例与重入例同口径）。
+ *      2026-10-24  rev3  修 clang 专属诊断 `-Wmissing-braces`（gcc 构型**看不见**
+ *                      ⇒ clang 构型编不过）。**按真实布局补齐花括号**：
+ *                      `XgRectF{XgPointF origin; XgSizeF size;}` /
+ *                      `XgRectI{XgPointI origin; XgSizeI size;}`
+ *                      （`include/XGUI/Draw/Rect.h`）⇒ 6 处聚合初始化由**扁平**
+ *                      `{x, y, w, h}` 改为**嵌套** `{{x, y}, {w, h}}`。
+ *                      **语义逐项不变**（花括号省略在 C++ 里本就是同一含义：
+ *                      省略号未用 `= {}` 之类的掩盖写法）。
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -190,14 +198,14 @@ XgStatus onReentrantPaint(XgWidget w, XgPaintCtx* ctx, void* user) {
 
 /// 场景参数（几何全可配 ⇒ 正反例同形，只改偏移）。
 struct Geometry {
-    XgRectF host = {0.0f, 0.0f, kHostSize, kHostSize};   ///< 宿主（根）矩形
+    XgRectF host = {{0.0f, 0.0f}, {kHostSize, kHostSize}};   ///< 宿主（根）矩形
     bool    hasPanel = false;                              ///< 是否建面板
-    XgRectF panel = {0.0f, 0.0f, kPanelSize, kPanelSize};  ///< 面板矩形（父坐标系）
+    XgRectF panel = {{0.0f, 0.0f}, {kPanelSize, kPanelSize}};  ///< 面板矩形（父坐标系）
     bool    panelClips = false;                           ///< 面板是否裁剪子项
     bool    hasInner = false;                              ///< 是否建内层面板
-    XgRectF inner = {0.0f, 0.0f, kChildSize, kChildSize};  ///< 内层面板矩形（父坐标系）
+    XgRectF inner = {{0.0f, 0.0f}, {kChildSize, kChildSize}};  ///< 内层面板矩形（父坐标系）
     bool    innerClips = false;                           ///< 内层面板是否裁剪子项
-    XgRectF child = {0.0f, 0.0f, kChildSize, kChildSize};  ///< 子项矩形（父坐标系）
+    XgRectF child = {{0.0f, 0.0f}, {kChildSize, kChildSize}};  ///< 子项矩形（父坐标系）
     float   childSize = kChildSize;                        ///< 子项绘制的方形边长
 };
 
@@ -347,9 +355,9 @@ void teardownScenario(Scenario* s) {
 /// 一次"画树 → 冻结 → 光栅"的结果（命令流里关心的量已**拷出**）。
 struct Painted {
     bool     hasFillRect = false;   ///< 是否录到过 FILL_RECT
-    XgRectI  fillRect = {0, 0, 0, 0};  ///< 第一条 FILL_RECT 的矩形（设备空间）
+    XgRectI  fillRect = {{0, 0}, {0, 0}};  ///< 第一条 FILL_RECT 的矩形（设备空间）
     bool     hasLayer = false;      ///< 是否录到过 PUSH_LAYER
-    XgRectI  layerBounds = {0, 0, 0, 0};  ///< 第一条 PUSH_LAYER 的包围盒（设备空间）
+    XgRectI  layerBounds = {{0, 0}, {0, 0}};  ///< 第一条 PUSH_LAYER 的包围盒（设备空间）
     uint32_t commandCount = 0;      ///< 命令总数
     std::vector<uint8_t> pixels;    ///< RGBA8 像素（行优先）
     int32_t  width = 0;             ///< 画布宽
