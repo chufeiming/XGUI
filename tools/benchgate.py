@@ -145,6 +145,41 @@
 #      证据」。醒目告警（`⚠⚠ 零判定`）与逐条跳过原因**全部保留**（信息不丢）。
 #    ⇒ 契约出口码表：**0 通过 / 1 判红 / 2 用法错 / 77 判不了（含零判定）**。
 #
+#  ── rev7：把「能假绿」修成「要么真判定、要么如实 77（判不了）」 ──────────────
+#
+#  【rev6 之后仍存在的假绿（2026-10-25 实测，主树 ctest 显示 Passed）】
+#    · **假绿**：只要 `judged > 0`（哪怕只判了 **1/11** 个套件）就返回 **0**
+#      ⇒ ctest 记 Passed、编排记 GREEN ⇒ **"只判了一个套件"被读成"性能达标"**。
+#      rev6 的 77 只覆盖 `judged == 0` ⇒ **缺"判定覆盖率下限"**。
+#    · **产出者陈旧**：`find_binary()` 只按**路径名**找二进制 ⇒ 主树
+#      `build-release/xgui_bench` 是**几百个提交前**的旧产物（它自报
+#      `status_lookup` 迭代 2000000，而当前方法是 4000000）⇒ "当前侧"的判定
+#      其实是对**旧代码**作出的 ⇒ 7 个套件被误判成"载荷已变更"、3 个"完全缺席"、
+#      只剩 1 个作出判定 ⇒ **假绿的真正来源**。
+#    · **恒真断言**：零判定的聚合诊断里，"两侧指纹 ⇒ **不同**"是**写死**的
+#      ⇒ 实测两侧指纹**都是** `4dfe204913c62708` 时它仍写"不同"（自相矛盾）。
+#    · **归因写死**："根因（实测）：该对照点的测量方法与当前工作树不同"也是写死的
+#      ⇒ 本次真实成因是"**产出者陈旧**"（两侧方法源码**相同**）⇒ 写死的归因会把
+#      人指向无关提交。
+#    · **缺席归因方向反了**：聚合诊断称缺席套件是"对照点版本尚未实现"，
+#      实测是**当前侧产出者里没有**（产出者陈旧）⇒ 方向反了。
+#
+#  【rev7 做了五件事——**性能阈值（15% / 5% / 10% / 20%）一个字都没动**】
+#  ① **产出者核验**（同源 / 构型 / 新鲜度）：`CMakeCache.txt` 的
+#     `CMAKE_HOME_DIRECTORY`（是否本仓）+ `CMAKE_BUILD_TYPE`（必须 Release）
+#     + **新鲜度**（**唯一事实源 = `tools/gatefresh.py`**，本文件**不另写**
+#     一份 mtime 比较逻辑——两处漂移＝最贵的缺陷形态之一）
+#     ⇒ 任一不满足 ⇒ **77（判不了）**，不是 0（假绿）、不是 1（产品缺陷）。
+#  ② **判定覆盖率下限**（具名常量 `MIN_JUDGMENT_COVERAGE`，**依据写在下文**）：
+#     候选套件中**作出判定**的比例不足 ⇒ **77（判不了）**，不是 0
+#     ⇒ **A/B 与降级两条路径都生效**。
+#  ③ **D1 恒真断言 → 真比较**：两侧指纹**真的比**，**两个方向都判**
+#     （相同 ⇒ 输出**不得**说"不同"；不同 ⇒ 输出**必须**说"不同"）。
+#  ④ **D2 根因归因 → 由证据推导**：至少能区分「两侧测量方法不同」与
+#     「当前侧产出者陈旧/不同源」两种成因（归因逻辑**只有一处**：`diagnose_root_cause`）。
+#  ⑤ **D5 缺席归因方向**：缺席套件归到**当前侧产出者缺该套件**
+#     （或"当前侧载荷已变更"），**不得**再归给"对照点版本尚未实现"。
+#
 #  用法：
 #      python3 tools/benchgate.py --record        # 记录基线（多轮稳健聚合）
 #      python3 tools/benchgate.py --check         # 门禁比对（默认走 A/B 口径）
@@ -192,6 +227,24 @@ MAX_REGRESS_FRAC = 0.50      # 判绿所需：回退超阈的配对轮次占比�
 #:     「产品缺陷（红）」vs「环境未就绪（77/SKIP）」两档之一。
 #: ⇒ 本常量被 tools/selftest.py 的回归断言**钉死**（改回 0 ⇒ 自检立刻报红）。
 ZERO_VERDICT_RC = 77
+
+#: **判定覆盖率下限**（rev7）：**候选套件**中"实际作出判定"的比例下限。
+#:
+#: ⚠ **依据（为什么是这个比例）**——这不是拍脑袋的数，是**"零判定 ⇒ 77"那条
+#:   纪律的连续化**：
+#:   门禁的结论「**未判出**超阈回退」是对**候选套件集合**的**概括**；候选套件
+#:   = 两侧（A/B）或库内基线（降级）**都有对照对象**的套件。
+#:   若被判定者**不足候选集合的一半** ⇒ "**未判定**的那部分"与"**判定过**的那部分"
+#:   **体量相当** ⇒ 该概括**不成立** ⇒ 「没看到回退」**不构成**「没有回退」的证据
+#:   ⇒ 归入「**判不了**」(77/SKIP) 这一档。
+#:   ⇒ 同一把尺量 0/1（零判定）与 1/2（半数以下）⇒ **不留"1 个套件判绿"的缝**。
+#: ⚠ **不是**新的性能阈值：15% / 5% / 10% / 20% **一个字都没动**；本阈值只管
+#:   "**判了多少**"，不管"判出来的数好不好"。
+MIN_JUDGMENT_COVERAGE = 0.5
+
+#: 参与「**产出者新鲜度**」判据的源码根（像素/测量影响源码）。
+#: ⇒ 交给 `tools/gatefresh.py`（**唯一事实源**），本文件**不另写**一份 mtime 比较。
+FRESH_SOURCE_ROOTS = ["src", "include", "tools/Bench"]
 
 
 # ── 数据结构 ───────────────────────────────────────────────────────────────
@@ -355,6 +408,138 @@ def find_binary(explicit: str | None = None) -> str | None:
         if os.path.exists(path):
             return path
     return None
+
+
+# ── 产出者核验（rev7 / D4：同源 · 构型 · 新鲜度）────────────────────────────
+def bench_build_dir(binary: str) -> str:
+    """由基准二进制路径反推它的 **CMake 构建目录**。
+
+    约定（与 CMake 的产物布局一致）：`xgui_bench` 落在 `<build>/`，
+    `tools/xgui_bench` 落在 `<build>/tools/` ⇒ 后者的构建目录是它的**上一级**。
+    """
+    d = os.path.dirname(os.path.abspath(binary))
+    if os.path.basename(d) == "tools":
+        d = os.path.dirname(d)
+    return d
+
+
+def read_cmake_cache(build_dir: str) -> dict[str, str]:
+    """读 `<build_dir>/CMakeCache.txt` 的键值（格式 `KEY:TYPE=VALUE`）。
+
+    返回空字典 ⇒ **该构建目录没有 CMake 缓存** ⇒ 产出者的来源/构型**不可核验**。
+    """
+    out: dict[str, str] = {}
+    path = os.path.join(build_dir, "CMakeCache.txt")
+    if not os.path.exists(path):
+        return out
+    for line in _read_text(path).splitlines():
+        if not line or line.startswith("//") or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key = key.split(":", 1)[0].strip()
+        if key:
+            out[key] = value.strip()
+    return out
+
+
+def _same_path(a: str, b: str) -> bool:
+    """两个路径是否指向同一处（解析符号链接后再比）。"""
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except OSError:
+        return False
+
+
+def load_gatefresh():
+    """加载 `tools/gatefresh.py`（**产出者新鲜度判据的唯一事实源**）。
+
+    ⚠ **本文件绝不另写一份 mtime 比较逻辑**：新鲜度判据一旦出现**两处实现**
+      ⇒ 两处必然漂移 ⇒ 那正是本仓最贵的缺陷形态之一（"头在承诺、实现是空壳"
+      的同族：判据在 A 文件里、B 文件里各活一份）。
+    ⇒ 这里只做**加载**；判据本身全部委托给 `gatefresh.producer_freshness`。
+    ⚠ 加载不到 ⇒ 返回 None ⇒ 调用方**如实登记"新鲜度未核验"**，绝不假装通过。
+    """
+    path = os.path.join(REPO, "tools", "gatefresh.py")
+    if not os.path.exists(path):
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("xgui_gatefresh", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception as exc:                       # 加载失败 ⇒ 判不了，不崩门禁
+        print("[benchgate] ⚠ 无法加载 tools/gatefresh.py：%s" % exc, file=sys.stderr)
+        return None
+
+
+def check_producer(binary: str) -> tuple[list[str], list[str]]:
+    """核验**当前侧产出者**：**同源**？**构型**？**新鲜**？
+
+    返回 (问题列表, 证据列表)。**问题非空 ⇒ 判不了 ⇒ 77**（不是 0 假绿、
+    也不是 1——1 是"产品缺陷"，产出者不可用不是产品缺陷）。
+
+    ⚠ **为什么必须核验**：rev7 之前 `find_binary()` **只按路径名找** ⇒ 主树那个
+      **几百个提交前**的旧产物会被当成"当前侧"⇒ "当前侧"的判定其实是对
+      **旧代码**作出的 ⇒ 假绿的真正来源。
+    ⚠ **不可核验 ≠ 阻断**：没有 `CMakeCache.txt` 的二进制（自包含/手工放置的
+      基准程序，例如 `tools/benchgate_neg.py` 的假基准）⇒ **无法**核验来源与
+      构型 ⇒ **不阻断**，但**必须打印**"未核验"（不许静默）。
+    """
+    problems: list[str] = []
+    evidence: list[str] = []
+    build_dir = bench_build_dir(binary)
+    cache = read_cmake_cache(build_dir)
+    if not cache:
+        evidence.append("产出者无构建目录信息（%s 下无 CMakeCache.txt）⇒ "
+                        "同源/构型/新鲜度**未核验**（自包含/手工放置的基准程序）"
+                        % build_dir)
+        return problems, evidence
+
+    home = cache.get("CMAKE_HOME_DIRECTORY", "")
+    build_type = cache.get("CMAKE_BUILD_TYPE", "")
+    evidence.append("产出者构建目录：%s" % build_dir)
+    evidence.append("CMAKE_HOME_DIRECTORY=%s" % (home or "(缺)"))
+    evidence.append("CMAKE_BUILD_TYPE=%s" % (build_type or "(缺)"))
+    if not home:
+        problems.append("产出者的 CMakeCache.txt 缺 CMAKE_HOME_DIRECTORY ⇒ "
+                        "**同源性不可核验**")
+    elif not _same_path(home, REPO):
+        problems.append("产出者**不同源**：CMAKE_HOME_DIRECTORY=%s ≠ 本仓 %s ⇒ "
+                        "它测的不是本仓的代码" % (home, REPO))
+    if build_type.lower() != "release":
+        problems.append("产出者**构型不对**：CMAKE_BUILD_TYPE=%s（性能基线必须"
+                        "**Release**；Debug 的耗时比 release 慢数倍 ⇒ 比值毫无"
+                        "意义）" % (build_type or "(未设置)"))
+
+    # ★ **新鲜度**：判据在 `tools/gatefresh.py`（唯一事实源）——此处**只调用**。
+    #   ⚠ 接缝：若该模块尚未落地（本仓并行开发中），**不得**在此另写一份
+    #     mtime 比较逻辑 ⇒ 只能如实登记"**新鲜度未核验**"⇒ 判不了 ⇒ 77。
+    gatefresh = load_gatefresh()
+    if gatefresh is None:
+        problems.append("**新鲜度未核验**：tools/gatefresh.py 不可用"
+                        "（此处应调用 gatefresh.producer_freshness；"
+                        "本文件**不另写**一份 mtime 比较逻辑）")
+    else:
+        try:
+            fresh, detail = gatefresh.producer_freshness(
+                binary, REPO, FRESH_SOURCE_ROOTS, build_dir=build_dir)
+        except Exception as exc:
+            problems.append("新鲜度判据调用失败：%s ⇒ **未核验**" % exc)
+        else:
+            evidence.append("产出者新鲜度：%s" % detail)
+            if not fresh:
+                problems.append("产出者**不是当前构建**（陈旧）：%s" % detail)
+                # ⚠ `gatefresh` 的通用处置提示是**通用构型**（它服务于像素类门禁），
+                #   而**本门禁只认 Release** ⇒ 必须把 Release 口径的处置**明写**出来，
+                #   否则现场照着通用提示走会得到一个 **Debug** 产出者（假回退）。
+                problems.append("本门禁的产出者必须是 **Release** 构型 ⇒ 处置："
+                                "`bash tools/build_wsl.sh build release`")
+    return problems, evidence
 
 
 def _run_binary(binary: str, args: list[str] | None = None) -> BenchRun:
@@ -995,6 +1180,119 @@ def record_baseline(binary: str, rounds: int, path: str | None = None) -> int:
     return 0
 
 
+# ── rev7：归因与覆盖率 ───────────────────────────────────────────────────────
+@dataclass
+class RootCause:
+    """门禁失效的**根因**（**由证据推导**，不是写死的一句话）。"""
+
+    label: str          # 成因标签（机器可读）
+    because: str        # 证据（实测）
+    remedy: str         # 可执行处置
+
+
+def classify_skips(verdicts: list["Verdict"]) -> dict[str, list["Verdict"]]:
+    """按**证据**给 skip 归类（聚合诊断的归因必须由证据推导，不能写死）。
+
+    ★ **D5**：缺席套件（基线/对照点有、**当前侧测量里没有**）归到
+      `absent_current` ⇒ 归因是「**当前侧产出者**缺该套件」，
+      **不是**「对照点版本尚未实现」（那个方向只对应 `cur_only`）。
+    """
+    buckets: dict[str, list[Verdict]] = {
+        "incomparable": [],    # 两侧测的不是同一件事（守卫拒绝 / 载荷已变更）
+        "absent_current": [],  # 对照点有、**当前侧产出者**里没有
+        "cur_only": [],        # 当前侧有、对照点/库内基线没有 ⇒ 新增套件
+        "untrusted": [],       # 测了但不可信（机器/基线太脏）
+    }
+    for v in verdicts:
+        if v.status != "skip":
+            continue
+        r = v.reason
+        if "完全缺席" in r:
+            buckets["absent_current"].append(v)
+        elif "不可比" in r or "载荷已变更" in r:
+            buckets["incomparable"].append(v)
+        elif "基线版本无此套件" in r or "基线无此套件" in r:
+            buckets["cur_only"].append(v)
+        else:
+            buckets["untrusted"].append(v)
+    return buckets
+
+
+def judgment_coverage(verdicts: list["Verdict"], candidates: set[str]
+                       ) -> tuple[float, int, int]:
+    """**判定覆盖率** = 候选套件中"实际作出判定"的比例。
+
+    返回 (覆盖率, 作出判定的候选套件数, 候选套件总数)。
+
+    ⚠ **候选套件** = **存在对照对象**的套件（A/B：对照点侧有的；
+      降级：库内基线有的）⇒ "当前侧独有的新套件"**不算**候选
+      （它没有可比对象，算进去只会稀释覆盖率、掩盖真正的洞）。
+    """
+    if not candidates:
+        return 0.0, 0, 0
+    judged = sum(1 for v in verdicts if v.status != "skip" and v.name in candidates)
+    return judged / float(len(candidates)), judged, len(candidates)
+
+
+def diagnose_root_cause(*, producer_problems: list[str],
+                         fingerprints: tuple[str, str] | None,
+                         incomparable: list["Verdict"],
+                         absent_current: list["Verdict"],
+                         untrusted: list["Verdict"],
+                         ab_sha: str) -> RootCause:
+    """**由证据推导**门禁失效的根因（★ D2：不得再写死）。
+
+    优先级（从"最硬"的证据往下走，每一级都有**独立**的证据支撑）：
+      ① **当前侧产出者陈旧 / 不同源 / 构型不对** ⇒ "当前侧"的判定其实是对
+         **旧代码**作出的 ⇒ 处置 = 重建 Release 产出者；
+      ② **两侧测量方法指纹不同** ⇒ 两侧测的不是同一件事 ⇒ 处置 = 基线与
+         测量方法**同一次提交**重录；
+      ③ 守卫**逐套件**拒绝、但指纹**相同** ⇒ "方法变了"**不是**成因 ⇒
+         处置 = 看逐条拒绝原因（迭代次数 / 载荷函数体 / 定位失败）；
+      ④ **当前侧产出者缺该套件**（缺席）⇒ 处置 = 重建当前侧产出者；
+      ⑤ 测量做了但**不可信** ⇒ 环境/基线太脏 ⇒ 处置 = 换低负载窗口重录。
+    """
+    if producer_problems:
+        return RootCause(
+            "当前侧产出者陈旧/不同源",
+            "；".join(producer_problems),
+            "重建 **Release** 构型的当前侧产出者 ⇒ "
+            "`bash tools/build_wsl.sh build release`")
+    if fingerprints is not None:
+        fp_base, fp_cur = fingerprints
+        if fp_base != fp_cur:
+            return RootCause(
+                "两侧测量方法不同",
+                "对照点 %s 的测量方法指纹 = %s，当前工作树 = %s ⇒ **不同**"
+                % (ab_sha[:12] if ab_sha else "?", fp_base, fp_cur),
+                "把**基线文件与测量方法改动放进同一次提交**（或在测量方法改动之后"
+                "用新方法重录基线再提交）⇒ 对照点才会前移")
+    if incomparable:
+        return RootCause(
+            "守卫逐套件拒绝（两侧测量方法**相同** ⇒ 「方法变了」不是成因）",
+            "可比性守卫拒掉 %d 个共有套件；两侧测量方法指纹%s"
+            % (len(incomparable),
+               "**相同**（⇒ 拒绝来自逐套件比较：迭代次数 / 载荷函数体 / 定位失败，"
+               "见逐条原因）" if fingerprints and fingerprints[0] == fingerprints[1]
+               else "未取到"),
+            "看上面**逐条**的拒绝原因，按其指向处置（迭代次数或载荷不一致 ⇒ "
+            "基线与测量方法同次提交重录；定位失败 ⇒ 修基准源码的套件注册）")
+    if absent_current:
+        return RootCause(
+            "当前侧产出者缺该套件",
+            "%d 个套件在对照点/库内基线里存在、**当前侧测量中完全缺席**"
+            % len(absent_current),
+            "重建当前侧产出者（`bash tools/build_wsl.sh build release`）并复跑；"
+            "若当前源码里该套件确已删除 ⇒ 重录基线")
+    if untrusted:
+        return RootCause(
+            "机器/基线太脏（测量不可信）",
+            "%d 个套件测了但不可信（离散度/漂移超阈）" % len(untrusted),
+            "换**低负载窗口**重录基线并复跑（不得靠改阈值求绿）")
+    return RootCause("未归类（证据不足）",
+                     "没有可归因的跳过证据", "看逐条跳过原因")
+
+
 # ── 主流程 ─────────────────────────────────────────────────────────────────
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI performance baseline gate (G6)")
@@ -1020,6 +1318,24 @@ def main() -> int:
         print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过；"
               "且**不得**回退到 Debug 构建取数（会得出假回退）。", file=sys.stderr)
         return 77  # ctest 的 SKIP 码（见 CMakeLists 的 SKIP_RETURN_CODE）
+
+    # ★ **rev7 / D4：当前侧产出者必须「同源 + 构型正确 + 是当前构建」**。
+    #   否则"当前侧"的判定其实是对**旧代码**作出的 ⇒ 假绿的真正来源。
+    #   ⇒ 任一不满足 ⇒ **77（判不了）**：不是 0（假绿），也不是 1（1 = 产品缺陷）。
+    producer_problems, producer_evidence = check_producer(binary)
+    for ev in producer_evidence:
+        print("[benchgate] 产出者核验：%s" % ev)
+    if producer_problems:
+        print("[benchgate] 判定覆盖率：**未测**（本轮在产出者核验阶段即判不了 ⇒ "
+              "没有任何套件被测量）", file=sys.stderr)
+        print("[benchgate] SKIPPED: **当前侧产出者不可用** ⇒ 判不了（不是通过）",
+              file=sys.stderr)
+        for p in producer_problems:
+            print("[benchgate]   · %s" % p, file=sys.stderr)
+        print("[benchgate] 处置：重建 **Release** 构型的当前侧产出者 ⇒ "
+              "`bash tools/build_wsl.sh build release`", file=sys.stderr)
+        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
+        return 77
 
     if args.record:
         # ⚠ `--baseline` 对 `--record` 同样生效 ⇒ 负例/试验可以录到别处，
@@ -1050,6 +1366,8 @@ def main() -> int:
     valid_rounds = 0
     crash = ""            # 崩溃说明（非空 ⇒ 基准进程异常退出 ⇒ 引擎崩了）
     ab_sha = ""           # A/B 对照点提交（空 ⇒ 没走 A/B 口径）
+    candidates: set[str] = set()   # ★ rev7：候选套件（有对照对象的套件）
+    ab_fingerprints: tuple[str, str] | None = None   # ★ rev7：(对照点, 当前) 指纹
 
     if args.no_ab:
         ab_note = "已显式禁用 A/B（--no-ab）"
@@ -1086,6 +1404,18 @@ def main() -> int:
                     print("[benchgate] ⚠ 载荷守卫：%s" % guard_note, file=sys.stderr)
                 mode = ("同会话 A/B 紧邻配对测量（基线版本 %s ↔ 当前工作树）" % sha[:12])
                 print("[benchgate] A/B：基线版本 %s；共 %d 个共有套件" % (sha[:12], len(shared)))
+                # ★ **rev7 / D1：两侧测量方法指纹——真的比，两个方向都判**。
+                #   （rev6 之前这里**没有**；聚合诊断里那句"⇒ 不同"是**写死**的。）
+                fp_base = producer_fingerprint_at(sha)
+                fp_cur = producer_fingerprint()
+                ab_fingerprints = (fp_base, fp_cur)
+                if fp_base == fp_cur:
+                    print("[benchgate] A/B 测量方法指纹：对照点 %s ↔ 当前 %s ⇒ **相同**"
+                          "（两侧测的是同一件事）" % (fp_base, fp_cur))
+                else:
+                    print("[benchgate] A/B 测量方法指纹：对照点 %s ↔ 当前 %s ⇒ **不同**"
+                          "（两侧测的不是同一件事 ⇒ 可比性守卫会拒绝）"
+                          % (fp_base, fp_cur))
                 for name in shared:
                     if name in guard:
                         verdicts.append(Verdict(name, "skip", guard[name]))
@@ -1109,6 +1439,9 @@ def main() -> int:
                 #   （旧实现只判"共有套件"⇒ 缺席的套件无判定、无告警）。
                 crash = cur_run.err if cur_run.crashed else ""
                 absent = sorted(set(base_suites) - set(cur_suites))
+                # ★ **rev7**：**候选套件** = 对照点侧有的套件（共有 + 对照点独有）
+                #   ⇒ "当前侧独有的新套件"没有对照对象，**不算**候选。
+                candidates = set(base_suites)
                 for name in absent:
                     verdicts.append(judge_absent_suite(name, crash, "基线版本"))
                 if crash and not absent:
@@ -1131,6 +1464,9 @@ def main() -> int:
         for name in sorted(current_names | set(stored)):
             verdicts.append(judge_stored(name, series, stored, crash))
         absent = sorted(set(stored) - current_names)
+        # ★ **rev7**：降级口径的**候选套件** = 库内基线里有的套件
+        #   （"当前侧独有的新套件"没有对照对象 ⇒ 不算候选）。
+        candidates = set(stored)
         if crash and not absent:
             verdicts.append(judge_crash(crash))
 
@@ -1176,6 +1512,28 @@ def main() -> int:
             print("      %s" % v.detail)
 
     judged = len(verdicts) - len(skipped)
+    # ★ **rev7 / D3：判定覆盖率**——候选套件里**实际作出判定**的比例。
+    #   rev6 只覆盖 `judged == 0` ⇒ "只判了 1/11 个套件"会被当成**通过**（假绿）。
+    coverage, cov_judged, cov_total = judgment_coverage(verdicts, candidates)
+    print("[benchgate] 判定覆盖率：%.1f%%（候选套件 %d 个 ⇒ 实际作出判定 %d 个；"
+          "下限 %.0f%% ⇒ 低于下限即「判不了」(77)）"
+          % (coverage * 100.0, cov_total, cov_judged,
+             MIN_JUDGMENT_COVERAGE * 100.0))
+
+    # ★ **rev7 / D5：按证据给跳过项归类**（不再把"缺席"说成"对照点尚未实现"）。
+    buckets = classify_skips(verdicts)
+    incomparable = buckets["incomparable"]
+    absent_cur = buckets["absent_current"]
+    cur_only = buckets["cur_only"]
+    untrusted = buckets["untrusted"]
+    # ★ **rev7 / D2：根因由证据推导**（`diagnose_root_cause` 是**唯一**归因实现）。
+    root = diagnose_root_cause(producer_problems=producer_problems,
+                                fingerprints=ab_fingerprints,
+                                incomparable=incomparable,
+                                absent_current=absent_cur,
+                                untrusted=untrusted,
+                                ab_sha=ab_sha)
+
     if judged == 0:
         # ⚠ **零判定必须显式**（rev4）：本轮**一个套件都没判**（全部因"不可信 /
         #   不可比 / 无基线"被跳过）⇒ 「没看到回退」在这里**不等于**「没有回退」，
@@ -1188,15 +1546,6 @@ def main() -> int:
               "门禁**没有对任何套件作出判定**" % len(skipped))
         print("[benchgate] ⚠⚠ 「没看到回退」在此**不等于**「没有回退」"
               "（= 什么都没看见）⇒ 本次结果**不得**当作性能达标的证据。")
-        # ⚠ **rev5：聚合诊断**——零判定有两种**成因不同、处置也不同**的形态：
-        #   (a) "对照点不可比"：A/B 对照点的**测量方法**与当前工作树不同 ⇒
-        #       两侧测的不是同一件事 ⇒ 守卫**必须**拒绝 ⇒ 处置是"把基线与测量方法
-        #       同次提交（重录）"，而不是"再等等"；
-        #   (b) "机器太脏 / 基线太脏"：测量做了但不可信 ⇒ 处置是"换低负载窗口重录"。
-        #   ⇒ 不分清这两者，现场就只能靠猜。
-        incomparable = [v for v in verdicts
-                        if v.status == "skip"
-                        and ("不可比" in v.reason or "载荷已变更" in v.reason)]
         if incomparable and valid_rounds == 0:
             print("[benchgate] ⚠ **成因 = A/B 对照点不可比**"
                   "（不是「跑不动」，是「两侧测的不是同一件事」）：")
@@ -1205,18 +1554,32 @@ def main() -> int:
                      ab_sha[:12] if ab_sha else "?"))
             print("[benchgate]   全部 %d 个共有套件都被**可比性守卫**拒绝"
                   " ⇒ 本轮 **0 个套件被测量**。" % len(incomparable))
-            print("[benchgate]   （另有 %d 个套件是「对照点版本尚未实现」⇒ 不参与判定，"
-                  "不是本次的成因）"
-                  % (len(verdicts) - len(incomparable)))
-            print("[benchgate]   根因（实测）：该对照点的**测量方法**"
-                  "（基准载荷源码 / 迭代次数）与当前工作树不同。")
-            if ab_sha:
-                print("[benchgate]   测量方法指纹：对照点 %s vs 当前 %s ⇒ %s"
-                      % (producer_fingerprint_at(ab_sha), producer_fingerprint(),
-                         "不同（⇒ 确证：不是噪声，是方法变了）"))
-            print("[benchgate]   处置：**把基线文件与测量方法改动放进同一次提交**"
-                  "（或在测量方法改动之后用新方法重录基线再提交）"
-                  "⇒ 对照点才会前移，门禁才会有可判定对象。")
+        # ★ **rev7 / D5：其余跳过项按**证据**拆开归因**（方向不再反）**：
+        #   · 缺席（对照点/基线有、**当前侧测量里没有**）⇒ 归因**当前侧产出者**；
+        #   · 「对照点版本尚未实现」只对应"当前侧有、对照点没有"的**新套件**。
+        print("[benchgate]   跳过项构成（按**证据**归类，不是写死的）：")
+        print("[benchgate]     · %d 个「**当前侧产出者缺该套件**」"
+              "（对照点/库内基线有、**当前侧测量中完全缺席**）"
+              " ⇒ 归因：**当前侧产出者**，**不是**「对照点版本尚未实现」"
+              % len(absent_cur))
+        print("[benchgate]     · %d 个「对照点版本尚未实现」"
+              "（当前侧有、对照点没有 ⇒ 新增套件）⇒ 不参与判定" % len(cur_only))
+        print("[benchgate]     · %d 个「不可信」（测了，但机器/基线太脏）"
+              % len(untrusted))
+        # ★ **rev7 / D1：两侧测量方法指纹——真的比，两个方向都判**。
+        if ab_fingerprints is not None:
+            fp_base, fp_cur = ab_fingerprints
+            if fp_base == fp_cur:
+                print("[benchgate]   测量方法指纹：对照点 %s vs 当前 %s ⇒ **相同**"
+                      "（⇒ 两侧的测量方法**没有**变过 ⇒ 「方法变了」**不是**本次成因）"
+                      % (fp_base, fp_cur))
+            else:
+                print("[benchgate]   测量方法指纹：对照点 %s vs 当前 %s ⇒ **不同**"
+                      "（⇒ 确证：不是噪声，是测量方法变了）" % (fp_base, fp_cur))
+        # ★ **rev7 / D2：根因**由证据推导**（不再是写死的一句话）**。
+        print("[benchgate]   根因（**实测**，由证据推导）：%s" % root.label)
+        print("[benchgate]   证据：%s" % root.because)
+        print("[benchgate]   处置：%s" % root.remedy)
 
     if valid_rounds == 0 and not crash:
         # 一轮都没测成 ⇒ **如实登记自己跑不了**，绝不报"OK"（那是假绿）
@@ -1243,7 +1606,21 @@ def main() -> int:
               " ⇒ **不得**当作性能达标的证据（退出码 77 = 判不了，不是通过）",
               file=sys.stderr)
         return ZERO_VERDICT_RC
-    print("[benchgate] OK: 无超阈回退（跳过 %d 项，原因已列明）" % len(skipped))
+    if coverage < MIN_JUDGMENT_COVERAGE:
+        # ★ **rev7 / D3：判定覆盖率不足 ⇒ 77（判不了），不是 0（假绿）**。
+        #   rev6 的 77 只覆盖"一个都没判" ⇒ "只判了 1/11"仍会被读成**通过**。
+        #   ⚠ 位置在 `regressions` 之后 ⇒ "判红 ⇒ 1"的优先级**一字不动**。
+        print("[benchgate] SKIPPED: **判定覆盖率不足** —— 候选套件 %d 个中只有 %d 个"
+              "作出判定（覆盖率 %.1f%% < 下限 %.0f%%）⇒ **判不了**，不是通过"
+              % (cov_total, cov_judged, coverage * 100.0,
+                 MIN_JUDGMENT_COVERAGE * 100.0), file=sys.stderr)
+        print("[benchgate]   根因（**实测**）：%s —— %s"
+              % (root.label, root.because), file=sys.stderr)
+        print("[benchgate]   处置：%s" % root.remedy, file=sys.stderr)
+        print("[benchgate] ⚠ 这是**已登记的门禁空洞**，不得视为通过。", file=sys.stderr)
+        return 77
+    print("[benchgate] OK: 无超阈回退（跳过 %d 项，原因已列明；判定覆盖率 %.1f%%）"
+          % (len(skipped), coverage * 100.0))
     return 0
 
 
