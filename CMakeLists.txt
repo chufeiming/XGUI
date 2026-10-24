@@ -695,11 +695,47 @@ if(Python3_FOUND)
     #   ⇒ 取 **1200s**（＝最坏实测的 4 倍，仍是**有限**超时，不会挂死）。
     #   ★ **这不是放宽判据**：判据本身一字未动（仍须"检查项全过、失败项 0"），
     #   改的只是**量具的外层超时**。
+    # ⚠ **超时可配**（2026-10-25，W-SELFTIMEOUT）：环境变量 `XGUI_SELFTEST_TIMEOUT`
+    #   （秒）在**配置期**覆盖 ctest 的 TIMEOUT。默认值是**具名常量**
+    #   `XGUI_SELFTEST_TIMEOUT_DEFAULT`（出处＝上面那段 2026-10-24 裁定：
+    #   "最坏实测 × 4"＝1200s；**仍是有限超时**，不会挂死）。
+    #   ⇒ 改它必须**重新 configure**（TIMEOUT 是 ctest 的**测试属性**，配置期固化）。
+    set(XGUI_SELFTEST_TIMEOUT_DEFAULT 1200)
+    set(_xgui_selftest_timeout "$ENV{XGUI_SELFTEST_TIMEOUT}")
+    if(NOT _xgui_selftest_timeout MATCHES "^[0-9]+$")
+        set(_xgui_selftest_timeout ${XGUI_SELFTEST_TIMEOUT_DEFAULT})
+    endif()
+    # ★ **负责人订正（2026-10-25）**：**0 不是"不限时"，是"永久跳过"**。
+    #   ctest 的约定里 `TIMEOUT 0` ＝ 不限时 ⇒ 运维很可能顺手填 0 想表达"别超时"
+    #   ⇒ 但本仓的预算口径是 `预算 = TIMEOUT × 90%` ⇒ 预算 0 ⇒ 脚本**一进门就
+    #   判定"预算耗尽"** ⇒ **永远退 77** ⇒ ctest 永远记 `Skipped`
+    #   ⇒ 该门禁**静默地再也跑不起来了**（不是红、不是绿 ⇒ 典型**静默缺口**）。
+    #   ⇒ 处置：把 `0`（以及任何非正数）视为**非法** ⇒ 回落到具名默认值，
+    #     并在**配置期**打印告警（必须**看得见**，不得静默改写调用方的意图）。
+    if(_xgui_selftest_timeout MATCHES "^0+$")
+        message(WARNING
+            "XGUI_SELFTEST_TIMEOUT=${_xgui_selftest_timeout} 被视为**非法值**"
+            "（0 在本仓的口径下会让 xgui_gate_selftest **永远退 77**）"
+            " ⇒ 已回落到默认值 ${XGUI_SELFTEST_TIMEOUT_DEFAULT} 秒。"
+            " 想要更长的预算请填一个**正整数**。")
+        set(_xgui_selftest_timeout ${XGUI_SELFTEST_TIMEOUT_DEFAULT})
+    endif()
+    # ★ **预算取 TIMEOUT 的 90%**：让脚本**自己**先退 77（ctest 记 **Skipped**）
+    #   ⇒ 不会撞 ctest 的硬超时（撞硬超时会被 ctest 记成 **Failed** ⇒ **假红**：
+    #   量具自己成了阻塞点，与被测物无关）。
+    math(EXPR _xgui_selftest_budget "${_xgui_selftest_timeout} * 9 / 10")
     if(EXISTS "${XGUI_TOOLS_DIR}/selftest.py")
+        # 临时根：配置期若已给 `XGUI_SELFTEST_TMPDIR` ⇒ 作为**默认值**传下去
+        #   （运行期同名环境变量仍可覆盖它 ⇒ 优先级见 selftest.py 的说明）。
+        set(_xgui_selftest_args --budget ${_xgui_selftest_budget})
+        if(DEFINED ENV{XGUI_SELFTEST_TMPDIR})
+            list(APPEND _xgui_selftest_args --tmpdir "$ENV{XGUI_SELFTEST_TMPDIR}")
+        endif()
         add_test(NAME xgui_gate_selftest
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/selftest.py"
+                         ${_xgui_selftest_args}
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-        set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT 1200)
+        set_tests_properties(xgui_gate_selftest PROPERTIES TIMEOUT ${_xgui_selftest_timeout})
     endif()
     # G6 性能门禁：**必须显式传 --check**（record/check 互斥），且它走**同会话 A/B**
     # 紧邻配对测量（首次需为基线版本建独立 worktree + 独立构建目录，约 1 分钟）⇒

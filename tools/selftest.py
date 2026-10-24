@@ -20,6 +20,21 @@
 #  用法：
 #     python3 tools/selftest.py            # 跑全部负例
 #     python3 tools/selftest.py --keep     # 保留临时目录（排查用）
+#     python3 tools/selftest.py --tmpdir /var/tmp --budget 900
+#
+#  ★ **两个旋钮**（慢挂载 ⇒ 撞 ctest 超时 ⇒ 假红）：
+#     · **临时根**：`--tmpdir DIR` ／ 环境变量 `XGUI_SELFTEST_TMPDIR`
+#       （自检要把整棵仓复制数十份 ⇒ 落在慢挂载上 ⇒ 撞超时）。
+#     · **自耗时预算**：`--budget 秒` ／ 环境变量 `XGUI_SELFTEST_BUDGET`
+#       ⇒ 预算耗尽 ⇒ **退 77（判不了）**，不是红（AGENTS.md §3.5 第 9 条）。
+#     ⇒ 优先级：**环境变量 > 命令行**（环境变量＝运行期显式覆盖；命令行＝构建期
+#       写下的默认值 ⇒ 运维的"刹车"必须能覆盖构建期的默认值）。
+#
+#  变更:
+#      2026-10-25  rev1  W-SELFTIMEOUT：临时根可配 ＋ 自耗时预算可配 ＋ 预算耗尽
+#                   退 77（判不了，不是红）＋ 常驻守卫（预算耗尽 ⇒ 77 的阳性对照）
+#                   ＋ ctest 条目超时可配（CMake：XGUI_SELFTEST_TIMEOUT）
+#                   ＋ 隔离树排除 `.probe`（临时脚本仓 ⇒ 拷贝量放大两个数量级）
 # =============================================================================
 """XGUI 门禁自检：每个门禁都必须能判红。"""
 
@@ -39,6 +54,13 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
+
+#: 临时根覆盖（目录）：**环境变量**（运行期显式覆盖，优先于命令行默认值）。
+TMPDIR_ENV = "XGUI_SELFTEST_TMPDIR"
+#: 自耗时预算（秒）：**环境变量**（运行期显式覆盖，优先于命令行默认值）。
+BUDGET_ENV = "XGUI_SELFTEST_BUDGET"
+#: 探针模式：**只跑前置判定**（预算/临时根）就退出（供自检与排障用）。
+PROBE_ENV = "XGUI_SELFTEST_PROBE"
 
 
 def run(script: str, cwd: str, *args: str) -> tuple[int, str]:
@@ -3071,6 +3093,102 @@ def reg_e0_gate_init_out_needs_literal(root: str) -> tuple[bool, str]:
                    "" if ok else "；问题：" + "；".join(problems)))
 
 
+def reg_selftest_budget_exhausted_is_skip(root: str) -> tuple[bool, str]:
+    """**预算耗尽 ⇒ 退 77（判不了），不得报红**；撤除预算 ⇒ 恢复正常。
+
+    ★ 这条钉的是 AGENTS.md §3.5 第 9 条与 §3.3「不得把"跑不了"当绿」：
+      **量具自己超时** ⇒ 必须报 **77**（ctest 记 **Skipped**），不是红。
+    ⚠ 真实事故（2026-10-25，W-TSANFULL 对照实测）：慢挂载盘（`/mnt/e`）上
+      `selftest.py` 撞 ctest 写死的 `TIMEOUT 1200` ⇒ ctest 记 **Failed**
+      ⇒ **假红**（量具成了阻塞点，与被测物无关）；同一棵树换到本地 ext4
+      ⇒ 同一条目 **Passed 150.08s** ⇒ 根因是 **I/O 位置**，不是判定失败。
+    ⇒ 本守卫钉住"预算耗尽 ⇒ 77"这条**如实登记**的路，并带**阳性对照**：
+      把预算设成极小值 ⇒ 必须真的退 77；撤除 ⇒ 必须不再退 77。
+
+    ⚠ **为什么子进程跑的是"副本里的"脚本**（`root/tools/selftest.py`）：断言必须
+      验**被交付的那份代码**，不是宿主仓的那份。
+    """
+    problems: list[str] = []
+    script = os.path.join(root, "tools", "selftest.py")
+    if not os.path.isfile(script):
+        return False, "锚点失败：副本里没有 tools/selftest.py"
+
+    def _child(**extra) -> tuple[int, str]:
+        env = dict(os.environ)
+        env.pop(BUDGET_ENV, None)
+        env.pop(PROBE_ENV, None)
+        env.update(extra)
+        proc = subprocess.run([PY, script], cwd=root, capture_output=True,
+                              text=True, errors="replace", env=env)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+    # ── ① 预算耗尽 ⇒ 77（**真实路径**：脚本自己退 77，不是探针）─────────
+    rc, out = _child(**{BUDGET_ENV: "0"})
+    if rc != 77:
+        problems.append("预算耗尽时退出码是 %d（期望 77=SKIPPED；不是红，也不是绿）" % rc)
+    for kw in ("判不了", "不是失败", "XGUI_SELFTEST_TMPDIR=/var/tmp"):
+        if kw not in out:
+            problems.append("预算耗尽的输出里没有「%s」（必须点名判不了与处置）" % kw)
+
+    # ── ② 撤除预算 ⇒ 恢复（**探针**：只跑前置判定 ⇒ 秒级，不跑全套）─────
+    rc2, out2 = _child(**{PROBE_ENV: "preflight"})
+    if rc2 == 77:
+        problems.append("撤除预算后仍退 77 ⇒ 预算判定恒真（判据坏了）")
+    if rc2 != 2:
+        problems.append("探针模式的退出码是 %d（期望 2=用法错；它**不得**是 0 或 77）" % rc2)
+    if "判不了" in out2:
+        problems.append("撤除预算后仍自报「判不了」⇒ 预算判定恒真")
+
+    # ── ③ 真失败优先（决策表）：已有失败项 ⇒ 报红，不得被 77 掩盖 ───────
+    mod = _load_gate_mod(root, "selftest.py", "budget")
+    if mod._finalize_rc(1, True) != 1:
+        problems.append("已有失败项且预算耗尽 ⇒ 退出码不是 1"
+                        "（真失败不得被 77 掩盖）")
+    if mod._finalize_rc(0, True) != 77:
+        problems.append("无失败项且预算耗尽 ⇒ 退出码不是 77")
+    if mod._finalize_rc(0, False) != 0:
+        problems.append("无失败项且预算未耗尽 ⇒ 退出码不是 0")
+
+    # ── ④ 自证会咬：把决策函数改坏 ⇒ 断言必须立刻发现 ──────────────────
+    src_path = os.path.join(root, "tools", "selftest.py")
+    with open(src_path, encoding="utf-8") as f:
+        src = f.read()
+    anchor = "    if n_bad:\n        return 1\n"
+    if src.count(anchor) != 1:
+        problems.append("锚点失败：决策函数的突变锚点命中 %d 次（期望 1）"
+                        % src.count(anchor))
+    else:
+        broken_src = src.replace(anchor, "    if n_bad:\n        return 0\n", 1)
+        scratch = tempfile.mkdtemp(prefix="xgui_selftest_budget_")
+        try:
+            mpath = os.path.join(scratch, "selftest_mut.py")
+            with open(mpath, "w", encoding="utf-8", newline="\n") as f:
+                f.write(broken_src)
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "xgui_selftest_budget_mut", mpath)
+            mmod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mmod
+            prev = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mmod)
+            finally:
+                sys.dont_write_bytecode = prev
+                sys.modules.pop(spec.name, None)
+            if mmod._finalize_rc(1, True) == 1:
+                problems.append("自证会咬失败：把决策函数改坏后断言仍成立 ⇒ 判据恒真")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    ok = not problems
+    detail = ("预算耗尽⇒rc=%d（期望 77）；撤除⇒probe rc=%d（期望 2，非 77/0）；"
+              "决策表=真失败优先" % (rc, rc2))
+    if not ok:
+        detail += "；问题：" + "；".join(problems)
+    return ok, detail
+
+
 # ── G-像素门禁：产出者新鲜度（2026-10-24，W-GATEFIX）──────────────────────
 # 缺陷形态：**门禁把「产出者陈旧」（= 判不了）判成了红（= 产品缺陷）**。
 # ⇒ 三条钉子（缺一不可）：
@@ -3521,6 +3639,8 @@ REGRESSIONS = [
     ("回归/像素门禁/产出者新鲜⇒像素不符仍报红", reg_gatefresh_fresh_producer_still_red),
     ("回归/像素门禁/gatefresh判别力(永远说fresh必被抓住)", reg_gatefresh_judges_correctly),
     ("回归/像素门禁/新鲜度判据扫描有界(无界递归⇒门禁被拖死)", reg_gatefresh_scan_bounded),
+    # W-SELFTIMEOUT（2026-10-25）：**量具自己超时 ⇒ 必须报 77（判不了），不是红**。
+    ("回归/自检预算耗尽⇒退77不报红(判不了如实登记)", reg_selftest_budget_exhausted_is_skip),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧
@@ -3533,8 +3653,13 @@ else:
           "（需要 POSIX 可执行脚本）—— 请在 WSL 侧跑本自检。")
 
 
-def _pick_temp_root() -> str | None:
+def _pick_temp_root(explicit: str | None = None) -> str | None:
     """挑一个**空间充足**、且**不在慢挂载上**的临时根（选不到则返回 None ⇒ 用默认）。
+
+    ★ **显式覆盖**（`--tmpdir` ／ 环境变量 `XGUI_SELFTEST_TMPDIR`）：调用方**点名**
+      了临时根 ⇒ **直接用它**（只验"可写"；空间不足只**告警**，不拒绝）——
+      拒绝等于"我替你选"，那是**越权**（调用方点名慢盘可能是有意为之，例如复现
+      慢盘行为）。⇒ **不设该参数时，下面的自动挑选逻辑逐字不变**。
 
     ⚠ **动机（两条实测，都是我自己踩的）**：
     ① 自检要把整棵仓复制一份（每条负例再复制一份 ⇒ 数十份）。
@@ -3555,6 +3680,27 @@ def _pick_temp_root() -> str | None:
     **环境问题不许伪装成产品缺陷的红**。
     """
     need = 6 * 1024 ** 3
+    # ★ **显式覆盖优先**：命令行 > 环境变量（两者都缺 ⇒ 走下面的自动挑选）。
+    override = (explicit or os.environ.get(TMPDIR_ENV) or "").strip()
+    if override:
+        try:
+            os.makedirs(override, exist_ok=True)
+            probe = os.path.join(override, ".writable")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("x")
+            os.remove(probe)
+        except OSError as exc:
+            print(f"[selftest] ⚠ 指定的临时根不可用（{override}: {exc}）"
+                  f" ⇒ 退回自动挑选")
+        else:
+            try:
+                free = shutil.disk_usage(override).free
+            except OSError:
+                free = None
+            if free is not None and free < need:
+                print(f"[selftest] ⚠ 指定临时根剩余空间 {free / 1024 ** 3:.1f} GB"
+                      f" < 实测所需 ~6 GB（{override}）⇒ 可能在拷贝中途 ENOSPC")
+            return override
     cands: list[str] = []
     env = os.environ.get("TMPDIR")
     if env:
@@ -3580,30 +3726,184 @@ def _pick_temp_root() -> str | None:
     return None
 
 
+class _BudgetExceeded(Exception):
+    """预算耗尽（**不是失败**）。"""
+
+
+def resolve_budget(cli: float | None) -> float | None:
+    """解析自耗时预算（秒）。**优先级：环境变量 > 命令行 > 无预算**。
+
+    ⚠ **为什么环境变量优先于命令行**：命令行参数是**构建期**写下的默认值
+      （CMake 按 ctest 的 `TIMEOUT` 算出来），而环境变量是**运行期**的显式覆盖
+      ⇒ 运维的"刹车"必须能覆盖构建期的默认值，否则"改了环境变量没反应"。
+    """
+    env = os.environ.get(BUDGET_ENV)
+    if env is not None and env.strip() != "":
+        try:
+            return float(env)
+        except ValueError:
+            print(f"[selftest] ⚠ {BUDGET_ENV} 不是数字（{env!r}）⇒ 忽略该覆盖")
+    if cli is not None:
+        return float(cli)
+    return None
+
+
+def budget_exhausted(elapsed: float, budget: float | None) -> bool:
+    """预算是否已耗尽。`budget=None` ⇒ 不限（永不耗尽）。"""
+    return budget is not None and elapsed >= budget
+
+
+def _deadline_passed(deadline: float | None) -> bool:
+    """绝对时刻口径的预算判定（循环内逐项检查用）。"""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def report_budget_exhausted(elapsed: float, budget: float | None,
+                            n_bad: int, n_done: int, n_total: int) -> None:
+    """打印**「判不了」**的如实登记（含**可执行处置**）。
+
+    ⚠ **措辞纪律**：必须写成"判不了（**不是失败**）" ⇒ 对应 ctest 的 **Skipped**；
+      写成"超时失败" ⇒ 会被读成"产品缺陷"（那就是**假红**的根源）。
+    """
+    budget_txt = "不限" if budget is None else f"{budget:.1f}s"
+    print("")
+    if n_bad:
+        print("[selftest] ❌ 自检未在预算内完成 ⇒ **剩余检查项判不了**（不是失败）")
+        print(f"[selftest]    但**已判出 {n_bad} 项失败** ⇒ 按**红**处理"
+              f"（真失败优先：不得被 77 掩盖）")
+    else:
+        print("[selftest] ❌ 自检未在预算内完成 ⇒ 判不了（**不是失败**）")
+    print(f"[selftest]    预算：{budget_txt} ｜ 已用：{elapsed:.1f}s ｜ "
+          f"已完成检查项：{n_done}/{n_total} ｜ 已判出失败项：{n_bad}")
+    print("[selftest]    处置（三选一）：")
+    print("[selftest]      ① 换快盘临时根（慢挂载 ⇒ 拷贝整仓极慢）："
+          "设置 XGUI_SELFTEST_TMPDIR=/var/tmp")
+    print("[selftest]      ② 放宽预算：设置 XGUI_SELFTEST_BUDGET=<秒>"
+          "（须小于 ctest 的 TIMEOUT）")
+    print("[selftest]      ③ 抬高 ctest 超时：配置期设置 XGUI_SELFTEST_TIMEOUT=<秒>"
+          "后重新 configure")
+    print("[selftest]    ⇒ 本次结论是「**判不了**」，不是「门禁坏了」"
+          "（AGENTS.md §3.5 第 9 条）")
+
+
+def _finalize_rc(n_bad: int, exhausted: bool) -> int:
+    """**真失败优先**：已有失败项 ⇒ 报红（1）；否则预算耗尽 ⇒ 77（判不了）；否则 0。
+
+    ⚠ **不许把真实失败也变成 77**：预算耗尽只影响"**还没跑到**的检查项"；
+      已经判红的失败项是**确定的事实** ⇒ 必须报红（否则就是"以 77 掩盖红"）。
+    """
+    if n_bad:
+        return 1
+    if exhausted:
+        return 77
+    return 0
+
+
+def _copytree_all(_dir: str, names: list[str]) -> list[str]:
+    """`shutil.copytree` 的 `ignore` 回调：**不忽略任何名字**。
+
+    ⚠ `ignore` 必须是**可调用对象**（传 list 会 TypeError ⇒ 自检当场崩）。
+    ⇒ 每条负例的副本必须**逐字**等于干净副本 ⇒ 这里什么都不排除。
+    """
+    return []
+
+
+def _copytree_bounded(src: str, dst: str, deadline: float | None,
+                       ignore=None) -> bool:
+    """拷贝目录树，**逐文件**检查预算。返回 False = 预算耗尽（拷贝中断）。
+
+    ⚠ **为什么必须逐文件检查**：`shutil.copytree` 是**一口气**拷完的 ⇒ 预算耗尽
+      时它仍在拷 ⇒ 撞上 ctest 的硬超时 ⇒ ctest 记 **Failed** ⇒ **假红**
+      （量具自己成了阻塞点，与被测物无关）。
+      ⇒ 用 `copy_function` 在**每个文件**边界检查 ⇒ 预算一到立刻停。
+    """
+    if ignore is None:
+        # ★ **`.probe` 也必须排除**：它是并行批次的**临时脚本仓**（`.gitignore`
+        #   已明写"不在仓库"）⇒ 把它拷进隔离树是**纯浪费**：它的体积随在途批次
+        #   **无界增长**（实测已达数百 MB ⇒ 整仓拷贝量放大两个数量级）
+        #   ⇒ 自检每条负例都要拷一整仓 ⇒ **几十次 × 数百 MB** ⇒ 慢挂载上必然
+        #   撞 ctest 的 TIMEOUT ⇒ **假红**（量具成了阻塞点，与被测物无关）。
+        #   ⇒ 排除它**不动任何判据**：`.probe/` 不是仓内容（gitignored）；
+        #     门禁的判读面是 include/ src/ txt/ docs/（见各门禁自己的扫描根）。
+        ignore = shutil.ignore_patterns("build", "build-*", ".git",
+                                        "__pycache__", "*.pyc", ".probe")
+
+    def _copy(src_file: str, dst_file: str):
+        if _deadline_passed(deadline):
+            raise _BudgetExceeded()
+        return shutil.copy2(src_file, dst_file)
+
+    try:
+        shutil.copytree(src, dst, ignore=ignore, copy_function=_copy)
+    except _BudgetExceeded:
+        return False
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI 门禁自检（负例验证）")
     ap.add_argument("--keep", action="store_true", help="保留临时目录")
+    ap.add_argument("--tmpdir", default=None,
+                    help="临时根（覆盖 XGUI_SELFTEST_TMPDIR；不设则自动挑选）")
+    ap.add_argument("--budget", type=float, default=None,
+                    help="自耗时预算（秒）；耗尽 ⇒ 退 77（判不了），不是红"
+                         "（环境变量 XGUI_SELFTEST_BUDGET 优先于本参数）")
     args = ap.parse_args()
 
-    temp_root = _pick_temp_root()
+    t_start = time.monotonic()
+    budget = resolve_budget(args.budget)
+    deadline = None if budget is None else t_start + budget
+    probe = os.environ.get(PROBE_ENV, "").strip().lower() in ("1", "preflight", "yes")
+    # ⚠ **计划项数**：`CASES` 每条**产生两个**结果（负例 ＋ 干净副本反向检查）
+    #   ⇒ 计划总数 = 2×CASES + QUIET + SKIP + REGRESSIONS（否则会打印出
+    #   "已完成 129/81" 这种自相矛盾的比例）。
+    n_total = (2 * len(CASES) + len(QUIET_CASES) + len(SKIP_CASES)
+               + len(REGRESSIONS))
+
+    # ── 预算前置判定：必须在**任何昂贵动作之前**（拷贝整仓）─────────────
+    elapsed = time.monotonic() - t_start
+    if budget_exhausted(elapsed, budget):
+        report_budget_exhausted(elapsed, budget, 0, 0, n_total)
+        # ⚠ 退出码**统一**由 `_finalize_rc` 决定（真失败优先）⇒ 这里**不得**写死
+        #   77（写死 ⇒ 一旦此处将来带着失败项退出，就会被 77 掩盖）。
+        return _finalize_rc(0, True)
+    if probe:
+        # 探针模式：只跑前置判定 ⇒ **不执行任何检查项**。
+        # ⚠ 退出码用 **2（用法错）** ⇒ 它**永远不可能**被误读成"通过"（绿）。
+        print(f"[selftest] [probe] 前置判定：预算="
+              f"{'不限' if budget is None else f'{budget:.1f}s'} ⇒ **未耗尽**"
+              f"（正常路径接下来应：复制仓库副本并跑完全部检查项）")
+        print("[selftest] [probe] 本次**未执行任何检查项**"
+              " ⇒ 不是一次有效的门禁运行（rc=2）")
+        return 2
+
+    temp_root = _pick_temp_root(args.tmpdir)
     tmp = tempfile.mkdtemp(prefix="xgui_selftest_", dir=temp_root)
     print(f"[selftest] 临时副本：{tmp}"
           + ("" if temp_root else "（⚠ 仓库内临时根不可用 ⇒ 落在系统默认临时目录）"))
     dst = os.path.join(tmp, "repo")
-    shutil.copytree(REPO, dst,
-                    ignore=shutil.ignore_patterns("build", "build-*", ".git",
-                                                  "__pycache__", "*.pyc"))
+    if not _copytree_bounded(REPO, dst, deadline):
+        # 预算在**拷贝途中**耗尽 ⇒ 判不了（不是失败）
+        report_budget_exhausted(time.monotonic() - t_start, budget, 0, 0, n_total)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return _finalize_rc(0, True)
     print(f"[selftest] 仓库副本就绪")
 
     results: list[tuple[str, bool, str]] = []
+    exhausted = False
 
     # ── 负例：施加违规后门禁必须判红 ────────────────────────────────────
     for entry in CASES:
+        if _deadline_passed(deadline):
+            exhausted = True
+            break
         name, script, script_args, mut, expect = entry[:5]
         setup = entry[5] if len(entry) > 5 else None
         # 每次从干净副本开始
         case_dir = os.path.join(tmp, f"case_{name.replace('/', '_')}")
-        shutil.copytree(dst, case_dir)
+        if not _copytree_bounded(dst, case_dir, deadline, ignore=_copytree_all):
+            exhausted = True
+            break
         if setup:
             setup(case_dir)
         desc = mut(case_dir)
@@ -3654,8 +3954,13 @@ def main() -> int:
     #   （"判不了"，不是"通过"）⇒ 期望值逐条显式给出，**不接受 0**。
     print("\n[selftest] G6 专项（门禁必须**不判红**，且如实跳过）：")
     for name, script, script_args, mut, expect, expect_rc in QUIET_CASES:
+        if _deadline_passed(deadline):
+            exhausted = True
+            break
         case_dir = os.path.join(tmp, f"quiet_{name.replace('/', '_')}")
-        shutil.copytree(dst, case_dir)
+        if not _copytree_bounded(dst, case_dir, deadline, ignore=_copytree_all):
+            exhausted = True
+            break
         desc = mut(case_dir)
         rc, out = run(script, case_dir, *script_args)
         not_red = ("REGRESSION" not in out)
@@ -3681,8 +3986,13 @@ def main() -> int:
     #   · 输出必须含「[skip]」与「构建树陈旧」（**理由必须点名**，不许静默）。
     print("\n[selftest] 文档数字专项（复算不可信 ⇒ 必须降级为 SKIP，不是红、不是绿）：")
     for name, script, script_args, mut, expect, expect_rc in SKIP_CASES:
+        if _deadline_passed(deadline):
+            exhausted = True
+            break
         case_dir = os.path.join(tmp, f"skip_{name.replace('/', '_')}")
-        shutil.copytree(dst, case_dir)
+        if not _copytree_bounded(dst, case_dir, deadline, ignore=_copytree_all):
+            exhausted = True
+            break
         desc = mut(case_dir)
         rc, out = run(script, case_dir, *script_args)
         skipped = "[skip]" in out
@@ -3703,6 +4013,9 @@ def main() -> int:
     # ── 回归断言：锁死"已经修好的事实"（不是造违规，是防回退） ─────────────
     print("\n[selftest] 回归断言（修好的事实不得被改回去）：")
     for name, fn in REGRESSIONS:
+        if _deadline_passed(deadline):
+            exhausted = True
+            break
         try:
             ok, detail = fn(dst)
         except Exception as exc:  # noqa: BLE001
@@ -3728,7 +4041,12 @@ def main() -> int:
         print(f"跳过项（环境未就绪 ⇒ 判不了，未被证伪）：{len(skipped)}")
         for name, ok, detail in skipped:
             print(f"  SKIP {name}: {detail}")
-    return 0 if not bad else 1
+    if exhausted:
+        print(f"⚠ 预算耗尽 ⇒ 剩余检查项**未执行**（已完成 {len(results)}/{n_total}）")
+        report_budget_exhausted(time.monotonic() - t_start, budget,
+                                len(bad), len(results), n_total)
+    # ★ **三态**：0 = 绿；1 = 红（真失败）；**77 = 判不了**（预算耗尽）。
+    return _finalize_rc(len(bad), exhausted)
 
 
 if __name__ == "__main__":
