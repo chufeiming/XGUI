@@ -123,6 +123,10 @@ XG_TEST(App, ScopeUnboundRegisterLeavesObjectAlive) {
     CHECK(handleAlive(handle));
 
     CHECK_EQ(XgI_AppStore_Destroy(handle), XG_OK);
-    bindEngine();
+    /* ★ 收尾**解绑**（不是 bind）：登记通道是**进程级单例** ⇒ 若在此留下"已绑定"态，
+     *   后续测试文件里"在活动作用域内创建应用实例"的用例会随**文件链接顺序**得到
+     *   不同结果（顺序依赖 ⇒ 潜在 flaky）⇒ 收尾必须把通道复位成进程起点的"未绑定"态。
+     *   （独立验收员 W-V-T4FIX 查出：末例收尾写的是 `bindEngine()` ⇒ 跨文件污染。） */
+    unbindEngine();
     XgI_Scope_Reset();
 }
