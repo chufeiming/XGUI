@@ -168,6 +168,20 @@ python3 tools/boxaudit.py --check    # D-14 硬判据（存量清零后才判红
 python3 tools/boxaudit.py --verify A B  # 逐字节复核：差异只许落在「说明」/「变更」字段
 ```
 
+> ⚠ **慢挂载盘（`/mnt/e`）上跑自检会撞 ctest 的硬超时 ⇒ 假红**（量具成了阻塞点，
+> 与被测物无关）。⇒ `tools/selftest.py` 有**两个旋钮**，ctest 条目的超时也可配：
+> | 旋钮 | 作用 | 取值 |
+> |---|---|---|
+> | `XGUI_SELFTEST_TMPDIR` | 自检的**临时根**（自检要把整棵仓复制数十份） | 目录；**显式指定就直接用**（空间不足只告警不拒绝） |
+> | `XGUI_SELFTEST_BUDGET` | 自检的**自耗时预算**（秒） | 数值；**预算耗尽 ⇒ 退 77（判不了），不是红** |
+> | `XGUI_SELFTEST_TIMEOUT` | ctest 条目的 **TIMEOUT**（秒） | 正整数；**配置期属性 ⇒ 改它须重新 configure**；`0` ＝ **非法**（会让该条目永远退 77） |
+>
+> ⇒ 慢盘上的正确姿势：`XGUI_SELFTEST_TMPDIR=/var/tmp`（本地 ext4）＋
+> `XGUI_SELFTEST_BUDGET=<秒>`（**须小于** ctest 的 `TIMEOUT`）；预算 = `TIMEOUT × 90%`
+> 是**默认值**（CMake 写死）⇒ 脚本会**自己**先退 77（ctest 记 **Skipped**），
+> 不会撞硬超时（撞硬超时会被记成 **Failed** ⇒ 那是**假红**）。
+> ⚠ **`Skipped ≠ 通过`** ⇒ 77 仍是 77，按 §6 对待。
+
 > ⚠ **不要在文档里写死会漂的数字**（门禁项数 / ctest 条目数 / 断言数）：
 > 本仓的纪律是「**会过期的数字写进文档＝自造缺陷**」⇒ **一律改成"以实测为准"
 > ＋ 给出复算命令**。`tools/stalenum.py` 就是这条纪律的机器化守卫。
