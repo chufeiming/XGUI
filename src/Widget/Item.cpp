@@ -31,6 +31,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L7 控件与样式真实实现：Item.h 全部导出）
+ *      2026-10-24  rev2  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/WidgetCore.h"
 
@@ -61,8 +62,6 @@ XgStatus XgItem_Create(XgHandle parent, XgItem* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
-
     XgWNode* parentNode = nullptr;
     if (parent != XG_HANDLE_NULL) {
         XgStatus st = XgWidgetCore_Lookup(parent, &parentNode);
@@ -119,8 +118,6 @@ XgStatus XgItem_AskBounds(XgItem item, XgRectF* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    XgRectF empty = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
-    *out = empty;
     XgWNode* node = nullptr;
     XgStatus st = itemResolve(item, &node);
     if (st != XG_OK) {

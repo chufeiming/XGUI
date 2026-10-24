@@ -46,6 +46,7 @@
  *                    `XgPaintCmdDrawImage.ref`（此前留空 ⇒ 渲染层无法解析，
  *                    像素永远落不了地）
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev5  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ImageImpl.h"
 
@@ -317,15 +318,12 @@ XgStatus XgImageWidget_AskImage(XgImageWidget widget, XgImage* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     ImageState* state = nullptr;
     XgStatus st = lookupImage(widget, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->image;
-    }
+    *out = (state != nullptr) ? state->image : XG_HANDLE_NULL;
     return XG_OK;
 }
 
@@ -349,15 +347,12 @@ XgStatus XgImageWidget_AskScaleMode(XgImageWidget widget, XgImageScaleMode* out)
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = kDefaultScaleMode;
     ImageState* state = nullptr;
     XgStatus st = lookupImage(widget, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->mode;
-    }
+    *out = (state != nullptr) ? state->mode : kDefaultScaleMode;
     return XG_OK;
 }
 
@@ -401,16 +396,17 @@ XgStatus XgImageWidget_AskAltText(XgImageWidget widget, const char** out, int32_
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = "";  /* 无文本时的哨兵：恒非 NULL 的空串（调用方无需判空） */
-    if (len != nullptr) {
-        *len = 0;
-    }
     ImageState* state = nullptr;
     XgStatus st = lookupImage(widget, &state);
     if (st != XG_OK) {
         return st;
     }
     if (state == nullptr || state->alt == nullptr) {
+        /* 无替代文本 ⇒ 空串哨兵（**成功路径**才写；失败不写出参） */
+        *out = "";
+        if (len != nullptr) {
+            *len = 0;
+        }
         return XG_OK;
     }
     *out = state->alt;

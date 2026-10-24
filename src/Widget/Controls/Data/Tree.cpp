@@ -50,6 +50,7 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 树控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Data/TreeImpl.h"
 
@@ -578,8 +579,6 @@ XgStatus XgTree_AddNode(XgTree tree, XgTreeNode parent, const XgTreeNodeOpts* sp
     if (st != XG_OK) {
         return st;
     }
-    *out = XG_HANDLE_NULL;
-
     TreeRegistry& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     purgeStaleLocked(reg);
@@ -881,7 +880,6 @@ XgStatus XgTree_AskNodeAt(XgTree tree, int32_t visibleRow, XgTreeNode* out) {
     if (st != XG_OK) {
         return st;
     }
-    *out = XG_HANDLE_NULL;
     TreeRegistry& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     TreeState* state = acquireTreeStateLocked(reg, tree, nullptr);

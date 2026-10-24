@@ -47,6 +47,13 @@
  *                       不再跟随注册时刻 / 哈希迭代序 ⇒ 修 tools/a11y 的
  *                       SIBLING_ORDER_INDEPENDENCE 与 LATE_PARENT_REGISTRATION
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  失败契约（W-W3）：失败路径**不写**出参（AGENTS §3.2）——
+ *                       `AskName`/`AskValue`/`AskParent`/`AskChildren`/`AskTree`/
+ *                       `ValidateTree` 的入口哨兵下沉到成功路径；
+ *                       `AskDefaultRole` 的 XG_NOT_FOUND 分支不再先写出参。
+ *      2026-10-24  rev5  E0 补漏（W-P0）：`AskRole`/`AskState` 的入口哨兵写
+ *                       下沉到 `XG_PROPAGATE` **之后**（写在之前＝写在失败路径上
+ *                       ⇒ 句柄无效时出参已被改写）；成功路径语义不变。
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/InteractionState.h"
@@ -616,8 +623,12 @@ XgStatus XgA11y_AskRole(XgWidget w, XgA11yRole* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_A11Y_ROLE_NONE;
     XG_PROPAGATE(checkWidget(w));
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：哨兵写必须在
+     *   `XG_PROPAGATE` **之后** —— 写在之前就是"写在失败路径上"（句柄无效时
+     *   出参已被改写 ⇒ 调用方拿不到半写状态）。
+     *   这里是**成功路径**的哨兵：控件未在 a11y 树注册 ⇒ 角色为 NONE。 */
+    *out = XG_A11Y_ROLE_NONE;
     std::lock_guard<std::mutex> lock(gA11y.mutex);
     A11yNode* node = findNode(w);
     if (node != nullptr) {
@@ -630,7 +641,9 @@ XgStatus XgA11y_AskDefaultRole(XgClass cls, XgA11yRole* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_A11Y_ROLE_NONE;
+    /* ⚠ **失败不写出参**（AGENTS §3.2）：XG_NOT_FOUND 分支**不得**先写
+     *   `XG_A11Y_ROLE_NONE` —— 写了，调用方就分不清"该类无默认角色"与
+     *   "默认角色就是 NONE" ⇒ 下面每个**成功**分支各自写出具体角色即可。 */
     switch (cls) {
         case XG_CLASS_WIDGET:
             *out = XG_ROLE_WIDGET_DEFAULT;
@@ -668,10 +681,6 @@ XgStatus XgA11y_AskName(XgWidget w, const char** out, int32_t* len) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = "";
-    if (len != nullptr) {
-        *len = 0;
-    }
     XG_PROPAGATE(checkWidget(w));
     std::lock_guard<std::mutex> lock(gA11y.mutex);
     A11yNode* node = findNode(w);
@@ -704,10 +713,6 @@ XgStatus XgA11y_AskValue(XgWidget w, const char** out, int32_t* len) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = "";
-    if (len != nullptr) {
-        *len = 0;
-    }
     XG_PROPAGATE(checkWidget(w));
     const uint32_t bits = xgui::widget::InteractionStateBits(w);
     std::lock_guard<std::mutex> lock(gA11y.mutex);
@@ -728,6 +733,13 @@ XgStatus XgA11y_AskValue(XgWidget w, const char** out, int32_t* len) {
             if (len != nullptr) {
                 *len = static_cast<int32_t>(strlen(derived));
             }
+        } else {
+            /* 未设值且角色不推导 ⇒ 成功路径上给出"空串 + 0 长度"哨兵
+             * （原入口哨兵承担此语义；失败不写出参 ⇒ 只能挪到成功分支）。 */
+            *out = "";
+            if (len != nullptr) {
+                *len = 0;
+            }
         }
         return XG_OK;
     }
@@ -742,8 +754,11 @@ XgStatus XgA11y_AskState(XgWidget w, uint32_t* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_A11Y_STATE_INVALID;
     XG_PROPAGATE(checkWidget(w));
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：哨兵写必须在
+     *   `XG_PROPAGATE` **之后** —— 写在之前就是"写在失败路径上"。
+     *   这里是**成功路径**的哨兵：控件未在 a11y 树注册 ⇒ 状态为 INVALID。 */
+    *out = XG_A11Y_STATE_INVALID;
     const uint32_t bits = xgui::widget::InteractionStateBits(w);
     std::lock_guard<std::mutex> lock(gA11y.mutex);
     A11yNode* node = findNode(w);
@@ -758,7 +773,6 @@ XgStatus XgA11y_AskParent(XgWidget w, XgHandle* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     XG_PROPAGATE(checkWidget(w));
     std::lock_guard<std::mutex> lock(gA11y.mutex);
     if (findNode(w) == nullptr) {
@@ -766,9 +780,7 @@ XgStatus XgA11y_AskParent(XgWidget w, XgHandle* out) {
     }
     refreshTree();
     A11yNode* node = findNode(w);
-    if (node != nullptr) {
-        *out = node->parent;
-    }
+    *out = (node != nullptr) ? node->parent : XG_HANDLE_NULL;
     return XG_OK;
 }
 
@@ -776,7 +788,6 @@ XgStatus XgA11y_AskChildren(XgWidget w, XgHandle* buf, int32_t cap, int32_t* cou
     if (count == nullptr) {
         return XG_BAD_PARAM;
     }
-    *count = 0;
     if (cap < 0) {
         return XG_BAD_PARAM;
     }
@@ -828,7 +839,6 @@ XgStatus XgA11y_AskTree(XgWidget root, XgHandle* buf, int32_t cap, int32_t* coun
     if (count == nullptr) {
         return XG_BAD_PARAM;
     }
-    *count = 0;
     if (cap < 0) {
         return XG_BAD_PARAM;
     }
@@ -854,11 +864,6 @@ XgStatus XgA11y_AskTree(XgWidget root, XgHandle* buf, int32_t cap, int32_t* coun
 }
 
 XgStatus XgA11y_ValidateTree(XgWidget root, XgA11yTreeIssue* issue) {
-    if (issue != nullptr) {
-        issue->node = XG_HANDLE_NULL;
-        issue->kind = 0;
-        issue->depth = 0;
-    }
     XG_PROPAGATE(checkWidget(root));
     std::lock_guard<std::mutex> lock(gA11y.mutex);
     if (findNode(root) == nullptr) {
@@ -949,8 +954,16 @@ XgStatus XgA11y_ValidateTree(XgWidget root, XgA11yTreeIssue* issue) {
         kv.second.visiting = false;
         kv.second.visited = false;
     }
-    if (result != XG_OK && issue != nullptr) {
-        *issue = found;
+    if (issue != nullptr) {
+        /* 无缺陷时 kind = 0（原入口哨兵的语义，挪到成功路径上产生）；
+         * 失败路径（checkWidget / 未注册）**不写** issue。 */
+        if (result != XG_OK) {
+            *issue = found;
+        } else {
+            issue->node = XG_HANDLE_NULL;
+            issue->kind = 0;
+            issue->depth = 0;
+        }
     }
     return result;
 }

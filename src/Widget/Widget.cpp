@@ -67,6 +67,7 @@
  *                      ——新增 `XgWidgetCore_RetireNode` / `XgWidgetCore_ScopeDestroy`；
  *                      解析路径新增"退役 ⇒ XG_STALE_HANDLE"，释放路径（泵）改用
  *                      **允许命中退役节点**的内部解析 ⇒ 既立刻判失效，又不泄漏
+ *      2026-10-24  rev11  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/A11yCore.h"
 #include "Widget/Internal/Controls/ResetRegistry.h"
@@ -1427,7 +1428,6 @@ XgStatus XgWidget_Create(XgWidgetKind kind, XgHandle parent, XgWidget* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     if (!kindIsValid(kind)) {
         return XG_BAD_PARAM;
     }
@@ -1516,7 +1516,6 @@ XgStatus XgWidget_AskState(XgWidget w, XgWidgetState* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_WIDGET_STATE_CREATED;
     XgWNode* node = nullptr;
     XgStatus st = coreResolve(w, true, &node);
     if (st != XG_OK) {
@@ -1595,15 +1594,12 @@ XgStatus XgWidget_AskParent(XgWidget w, XgHandle* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     XgWNode* node = nullptr;
     XgStatus st = coreResolve(w, true, &node);
     if (st != XG_OK) {
         return st;
     }
-    if (node->parent != nullptr) {
-        *out = node->parent->handle;
-    }
+    *out = (node->parent != nullptr) ? node->parent->handle : XG_HANDLE_NULL;
     return XG_OK;
 }
 
@@ -1611,7 +1607,6 @@ XgStatus XgWidget_AskChildren(XgWidget w, XgHandle* buf, int32_t cap, int32_t* c
     if (count == nullptr) {
         return XG_BAD_PARAM;
     }
-    *count = 0;
     if (cap < 0) {
         return XG_BAD_PARAM;
     }
@@ -1643,7 +1638,6 @@ XgStatus XgWidget_AskKind(XgWidget w, XgWidgetKind* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_WIDGET_KIND_NONE;
     XgWNode* node = nullptr;
     XgStatus st = coreResolve(w, true, &node);
     if (st != XG_OK) {
@@ -1677,8 +1671,6 @@ XgStatus XgWidget_AskBounds(XgWidget w, XgRectF* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    XgRectF empty = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
-    *out = empty;
     XgWNode* node = nullptr;
     XgStatus st = coreResolve(w, true, &node);
     if (st != XG_OK) {
@@ -1836,7 +1828,6 @@ XgStatus XgStyle_AskDefault(XgWidgetKind kind, XgStylePropId prop, XgStyleValue*
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XgStyleValue{};
     if (!kindIsValid(kind)) {
         return XG_BAD_PARAM;
     }

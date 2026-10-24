@@ -61,6 +61,7 @@
  *                      值与元数据相同 ⇒ 两槽恒等）⇒ 写 `background:` 的值能到绘制器
  *                      读的 `BACKGROUND_COLOR` 槽（此前是**死属性**）。另：生效链
  *                      优先级改取**层位**（主题层 = 80）⇒ 主题层换表能正确失效。
+ *      2026-10-24  rev6  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 #include "Widget/Internal/StyleEngine.h"
@@ -2618,7 +2619,6 @@ XgStatus XgStyleSheet_Parse(XgArena* arena, const char* text, int32_t bytes,
     if (arena == nullptr || text == nullptr || out == nullptr || bytes <= 0) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
     if (eng.limits.depth <= 0) {
@@ -2632,7 +2632,6 @@ XgStatus XgStyleSheet_LoadApp(XgArena* arena, const char* text, int32_t bytes,
     if (arena == nullptr || text == nullptr || out == nullptr || bytes <= 0) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
     if (eng.limits.depth <= 0) {
@@ -2656,7 +2655,6 @@ XgStatus XgStyleSheet_LoadUser(XgArena* arena, const char* text, int32_t bytes,
     if (arena == nullptr || text == nullptr || out == nullptr || bytes <= 0) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
     if (eng.limits.depth <= 0) {
@@ -2688,9 +2686,6 @@ XgStatus XgStyleSheet_Compile(XgStyleSheet sheet, XgHandle widget, XgStyleTable*
     *   写满调用方的缓冲区 ⇒ 按旧头编译的调用方被越界写（heap-buffer-overflow）。
     *   逐字段写只碰"当前这三个字段" ⇒ 追加字段不会外溢。
     *   （追加字段的**读取侧**版本守卫见 `XgStyleTable_Get`。） */
-    out->structSize = 0;
-    out->count = 0;
-    out->entries = nullptr;
     StyleEngine& eng = engine();
     std::lock_guard<std::mutex> lock(eng.mutex);
     StyleSheetData* data = nullptr;

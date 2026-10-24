@@ -39,6 +39,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：开关真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ToggleImpl.h"
 
@@ -460,7 +461,6 @@ XgStatus XgToggle_AskCheckState(XgToggle toggle, XgToggleCheckState* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_TOGGLE_CHECK_UNCHECKED;
     XgWidgetKind kind = XG_WIDGET_KIND_NONE;
     XgStatus st = checkToggle(toggle, &kind);
     if (st != XG_OK) {
@@ -490,17 +490,18 @@ XgStatus XgToggle_AskLabel(XgToggle toggle, const char** out, int32_t* len) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = "";
-    if (len != nullptr) {
-        *len = 0;
-    }
     ToggleState* state = nullptr;
     XgStatus st = lookupToggle(toggle, &state);
     if (st != XG_OK) {
         return st;
     }
     if (state == nullptr) {
-        return XG_OK;  /* 尚未设置过标签 ⇒ 空串 */
+        /* 尚未设置过标签 ⇒ 空串（**成功路径**才写；失败不写出参） */
+        *out = "";
+        if (len != nullptr) {
+            *len = 0;
+        }
+        return XG_OK;
     }
     *out = state->label.c_str();  /* borrowed：随控件状态存活，调用方禁止释放 */
     if (len != nullptr) {

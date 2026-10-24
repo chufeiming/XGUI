@@ -53,6 +53,7 @@
  *                      上 ⇒ 角色登记变成了**状态创建顺序**的函数 ⇒ 改为
  *                      幂等地每次都登记（`XgA11y_Register` 对已占用角色不覆盖）。
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/PanelImpl.h"
 
@@ -495,7 +496,6 @@ XgStatus XgPanel_AskContentRect(XgPanel panel, XgRectF* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
     /* ⚠ **只校验一次**：`acquirePanel` 内部已经做了"句柄 + 线程亲和 + 种类"
      *   校验（`checkPanel`）⇒ 这里再单独调一次就是**重复的控件表加锁**。 */
     PanelState* state = nullptr;
@@ -533,15 +533,12 @@ XgStatus XgPanel_AskClipChildren(XgPanel panel, bool* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = false;
     PanelState* state = nullptr;
     XgStatus st = lookupPanel(panel, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->clipChildren;
-    }
+    *out = (state != nullptr) ? state->clipChildren : false;
     return XG_OK;
 }
 

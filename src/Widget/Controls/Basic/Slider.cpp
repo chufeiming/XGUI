@@ -38,6 +38,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 A 组：滑块真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/SliderImpl.h"
 
@@ -420,17 +421,13 @@ XgStatus XgSlider_AskRange(XgSlider slider, double* outMin, double* outMax) {
     if (outMin == nullptr || outMax == nullptr) {
         return XG_BAD_PARAM;
     }
-    *outMin = kDefaultMinimum;
-    *outMax = kDefaultMaximum;
     SliderState* state = nullptr;
     XgStatus st = lookupSlider(slider, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *outMin = state->minimum;
-        *outMax = state->maximum;
-    }
+    *outMin = (state != nullptr) ? state->minimum : kDefaultMinimum;
+    *outMax = (state != nullptr) ? state->maximum : kDefaultMaximum;
     return XG_OK;
 }
 
@@ -456,15 +453,12 @@ XgStatus XgSlider_AskValue(XgSlider slider, double* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = kDefaultMinimum;
     SliderState* state = nullptr;
     XgStatus st = lookupSlider(slider, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->value;
-    }
+    *out = (state != nullptr) ? state->value : kDefaultMinimum;
     return XG_OK;
 }
 
@@ -485,15 +479,12 @@ XgStatus XgSlider_AskStep(XgSlider slider, double* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = kDefaultStep;
     SliderState* state = nullptr;
     XgStatus st = lookupSlider(slider, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->step;
-    }
+    *out = (state != nullptr) ? state->step : kDefaultStep;
     return XG_OK;
 }
 
@@ -517,15 +508,12 @@ XgStatus XgSlider_AskOrientation(XgSlider slider, XgSliderOrientation* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_SLIDER_ORIENT_HORIZONTAL;
     SliderState* state = nullptr;
     XgStatus st = lookupSlider(slider, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->orientation;
-    }
+    *out = (state != nullptr) ? state->orientation : XG_SLIDER_ORIENT_HORIZONTAL;
     return XG_OK;
 }
 
@@ -544,15 +532,12 @@ XgStatus XgSlider_AskDraggable(XgSlider slider, bool* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = true;
     SliderState* state = nullptr;
     XgStatus st = lookupSlider(slider, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->draggable;
-    }
+    *out = (state != nullptr) ? state->draggable : true;
     return XG_OK;
 }
 

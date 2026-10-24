@@ -37,6 +37,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：滚动容器控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/ScrollImpl.h"
 
@@ -435,7 +436,6 @@ XgStatus XgScrollWidget_AskViewport(XgScrollWidget scroll, XgRectF* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XgRectF_Make(0.0f, 0.0f, 0.0f, 0.0f);
     XgWidgetKind kind = XG_WIDGET_KIND_NONE;
     XgStatus st = checkScroll(scroll, &kind);
     if (st != XG_OK) {
@@ -489,15 +489,12 @@ XgStatus XgScrollWidget_AskAxisEnabled(XgScrollWidget scroll, XgScrollAxis axis,
     if (!axisValid(axis) || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = true;
     ScrollState* state = nullptr;
     XgStatus st = lookupScroll(scroll, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->axisEnabled[axisIndex(axis)];
-    }
+    *out = (state != nullptr) ? state->axisEnabled[axisIndex(axis)] : true;
     return XG_OK;
 }
 
@@ -520,15 +517,12 @@ XgStatus XgScrollWidget_AskBarVisible(XgScrollWidget scroll, XgScrollAxis axis, 
     if (!axisValid(axis) || out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = true;
     ScrollState* state = nullptr;
     XgStatus st = lookupScroll(scroll, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->barVisible[axisIndex(axis)];
-    }
+    *out = (state != nullptr) ? state->barVisible[axisIndex(axis)] : true;
     return XG_OK;
 }
 

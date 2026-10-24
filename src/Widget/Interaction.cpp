@@ -39,6 +39,9 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 交互状态机真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
+ *      2026-10-24  rev4  E0 补漏（W-P0）：`AskState` 的入口哨兵写下沉到
+ *                       `XG_PROPAGATE` **之后**（写在之前＝写在失败路径上）。
  *============================================================================*/
 #include "Widget/Internal/InteractionState.h"
 
@@ -434,8 +437,12 @@ XgStatus XgInteraction_AskState(XgWidget w, uint32_t* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_STATE_NONE;
     XG_PROPAGATE(checkWidget(w));
+    /* ⚠ **失败不写出参**（AGENTS §3.2 / 01 篇 §6 的 E0 通则）：哨兵写必须在
+     *   `XG_PROPAGATE` **之后** —— 写在之前就是"写在失败路径上"（句柄无效时
+     *   出参已被改写 ⇒ 调用方拿不到半写状态）。
+     *   这里是**成功路径**的哨兵：该控件无交互状态条目 ⇒ 状态为 NONE。 */
+    *out = XG_STATE_NONE;
     std::lock_guard<std::mutex> lock(gRegistry.mutex);
     auto it = gRegistry.states.find(w);
     if (it != gRegistry.states.end()) {
@@ -477,11 +484,11 @@ XgStatus XgInteraction_AskChildState(XgWidget w, uint32_t mask, bool* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = false;
     XG_PROPAGATE(checkWidget(w));
 
     std::lock_guard<std::mutex> lock(gRegistry.mutex);
     /* 显式栈遍历控件子树（禁递归）；深度超限返回明确错误而不是爆栈 */
+    bool found = false;
     std::vector<std::pair<XgHandle, int32_t>> stack;
     stack.emplace_back(w, 0);
     while (!stack.empty()) {
@@ -494,8 +501,8 @@ XgStatus XgInteraction_AskChildState(XgWidget w, uint32_t mask, bool* out) {
         }
         auto it = gRegistry.states.find(cur);
         if (it != gRegistry.states.end() && (it->second.bits & mask) != 0u) {
-            *out = true;
-            return XG_OK;
+            found = true;
+            break;
         }
         int32_t count = 0;
         if (XgWidget_AskChildren(cur, nullptr, 0, &count) != XG_OK || count <= 0) {
@@ -509,6 +516,8 @@ XgStatus XgInteraction_AskChildState(XgWidget w, uint32_t mask, bool* out) {
             stack.emplace_back(kids[static_cast<size_t>(i)], depth + 1);
         }
     }
+    /* 成功路径才写出参（失败路径一律不写 ⇒ 调用方拿不到半写状态）。 */
+    *out = found;
     return XG_OK;
 }
 

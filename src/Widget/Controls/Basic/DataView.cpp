@@ -40,6 +40,7 @@
  *  变更:
  *      2026-10-21  rev1  初版（L7 基础控件 B 组：数据视图控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Basic/DataViewImpl.h"
 
@@ -417,15 +418,12 @@ XgStatus XgDataView_AskSource(XgDataView view, XgView* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_HANDLE_NULL;
     DataViewState* state = nullptr;
     XgStatus st = lookupDataView(view, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->source;
-    }
+    *out = (state != nullptr) ? state->source : XG_HANDLE_NULL;
     return XG_OK;
 }
 
@@ -450,15 +448,12 @@ XgStatus XgDataView_AskPresentation(XgDataView view, XgDataViewPresentation* out
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = XG_DATAVIEW_PRESENTATION_GRID;
     DataViewState* state = nullptr;
     XgStatus st = lookupDataView(view, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->presentation;
-    }
+    *out = (state != nullptr) ? state->presentation : XG_DATAVIEW_PRESENTATION_GRID;
     return XG_OK;
 }
 
@@ -519,15 +514,12 @@ XgStatus XgDataView_AskColumnCount(XgDataView view, int32_t* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = 0;
     DataViewState* state = nullptr;
     XgStatus st = lookupDataView(view, &state);
     if (st != XG_OK) {
         return st;
     }
-    if (state != nullptr) {
-        *out = state->columnCount;
-    }
+    *out = (state != nullptr) ? state->columnCount : 0;
     return XG_OK;
 }
 

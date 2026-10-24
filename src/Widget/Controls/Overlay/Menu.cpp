@@ -51,6 +51,7 @@
  *                      ）⇒ 此前把整块 bounds 当背景矩形，在引擎把控件平移到树
  *                      空间后会被**再叠一次**父偏移（双偏移，09 篇 §3.1.1）。
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev4  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Overlay/MenuImpl.h"
 
@@ -688,7 +689,6 @@ XgStatus XgMenuWidget_AskLabel(XgMenuWidget menu, XgMenuEntry entry, const char*
     if (out == nullptr || entry == XG_HANDLE_NULL) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     MenuState* state = nullptr;
     XgStatus st = lookupMenu(menu, &state);
     if (st != XG_OK) {

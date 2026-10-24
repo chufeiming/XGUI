@@ -48,6 +48,7 @@
  *  变更:
  *      2026-10-20  rev1  初版（L7 选项卡控件真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-24  rev3  失败契约（W-W3）：失败路径不写出参（§3.2）。
  *============================================================================*/
 #include "Widget/Internal/Controls/Chrome/TabsImpl.h"
 
@@ -677,7 +678,6 @@ XgStatus XgTabs_AskTabLabel(XgTabs tabs, int32_t index, const char** out, int32_
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
-    *out = nullptr;
     TabsState* state = nullptr;
     XgStatus st = lookupTabs(tabs, &state);
     if (st != XG_OK) {
