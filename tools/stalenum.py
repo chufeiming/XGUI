@@ -147,8 +147,18 @@ BUILD_INPUT_DIRS = ("src", "include", "tests")
 #: **构建系统输入**：任意层级的 `CMakeLists.txt`（改了构建规则 ⇒ 产物语义变了）。
 BUILD_INPUT_FILE = "CMakeLists.txt"
 #: 遍历仓库根时**要跳过**的目录（构建产物与版本库 ⇒ 不是构建输入）。
+#: ★ **`.probe` 必须在这里**（2026-10-25 负责人裁定）：它是并行批次的**临时脚本仓**
+#:   （`.gitignore` 已明写"不在仓库"），里面躺着**整棵仓的隔离副本** ⇒ 其中每个
+#:   `CMakeLists.txt` 都会被本函数当成"构建输入"。
+#:   ⚠ **实测过的危害（不是推断）**：`git archive HEAD | tar -x` 会把**所有**文件的
+#:     mtime 设成 **HEAD 的提交时间** ⇒ 落在 `.probe/` 下的隔离树，其
+#:     `CMakeLists.txt` 比 `src/` 的最新文件**更新 16715 秒（4.6 h）** ⇒
+#:     「最新构建输入」被**临时目录**抢走 ⇒ ① 主树的复算可信度**被 `.probe` 决定**
+#:     （它一变，判红/判 77 就跟着变）② 隔离树（不含 `.probe`）与主树给出
+#:     **不同的判决** ⇒ 门禁自检在该条目上变成"测的是另一棵树"。
+#:   ⇒ `.probe` 不是构建输入 ⇒ 必须排除（**排除它不改变任何真实构建输入**）。
 _SKIP_WALK_DIRS = (".git", "__pycache__", "build", "build-release",
-                   "build-asan", "node_modules")
+                   "build-asan", "node_modules", ".probe")
 #: 复算所依赖的**测试二进制**（口径标签, 文件名）—— 唯一名单。
 #: ⚠ 新鲜度判据与 `measure_test_binaries()` 共用这一张 ⇒ 两处口径不许漂移。
 TEST_BINARY_GROUPS = (
