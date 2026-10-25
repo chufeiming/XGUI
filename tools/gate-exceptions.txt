@@ -51,7 +51,12 @@ FAKEIMPL XgString_Assign           src/Text/TextLayout.cpp -  A-051 F-06（L3 �
 FAKEIMPL XgString_Copy             src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
 FAKEIMPL XgString_AskLength        src/Text/TextLayout.cpp -  A-051 F-06（L3 未落地）
 
-# G-5：Draw 的布尔运算（Path 并集）**首发不实现**（05 篇 §11 明写
-#      「布尔（首发不实现）」）⇒ 桩是成文决定，但仍需显式登记，
-#      否则它会一直占着"伪实现"的红色。
-FAKEIMPL XgPath_Union              src/Draw/Path.cpp        -  05篇§11（布尔首发不实现）
+# G-5：Draw 的布尔运算（Path 并集）—— ★ **该例外已失效并删除**（2026-10-25，
+#      批次 9c · W-PATHBOOL）：`XgPath_Union` 已由**真实实现**填实
+#      （平面剖分 ＋ 精确整数谓词，见 `src/Draw/Internal/PathOps.{h,cpp}`）
+#      ⇒ "首发不实现"的成文前提已不成立 ⇒ 留着这条例外 = **过期的登记**
+#      （"头/台账在说谎"同族：文件说"这是桩"，代码说"这是实现"）
+#      ⇒ 删除该行是**如实订正**，不是放宽判据。
+#      ★ 公共面另三个导出（Intersect / Subtract / Xor）**尚未落地** ⇒
+#        它们**不是**桩、而是**不存在** ⇒ 幽灵 API 门禁自会管 ⇒ 此处**不**登记。
+
