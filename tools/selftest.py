@@ -39,6 +39,13 @@
 #                   （⇒ 同源 / 构型 / 新鲜度三条判据真被走到）
 #                   ② 新增常驻守卫 `reg_stalenum_ignores_probe_scratch`
 #                   （钉住 `stalenum` 的「最新构建输入」**不得**被 `.probe/` 抢走）
+#      2026-10-25  rev3  W-SANWIRE：新增三条**接线守卫**（消毒器**全量套件**
+#                   门禁）：① ctest 条目**必须显式带 `--run`** ＋ **不得**落进
+#                   `XGUI_GATE_SCRIPTS` 通用循环（通用循环**无参数** ⇒ 默认
+#                   `--dry-run` ⇒ rc=0 ⇒ **假绿**）② 编排条目**必须显式带
+#                   `--run`** ＋ **与 ctest 同档** ③ ctest 条目名**必须被工具
+#                   自己的 `CTEST_EXCLUDE_RE` 命中**（递归护栏第一道闸）
+#                   ⇒ 三条各带**自证会咬**（人为破坏 ⇒ 判据必须立刻失败）
 # =============================================================================
 """XGUI 门禁自检：每个门禁都必须能判红。"""
 
@@ -3674,6 +3681,166 @@ def reg_stalenum_ignores_probe_scratch(root: str) -> tuple[bool, str]:
     return ok, detail
 
 
+# ── W-SANWIRE：消毒器**全量套件**门禁的接线守卫（防"假绿"）───────────────
+#   ★ **为什么要有这三条守卫**：本门禁的**默认行为是 `--dry-run`**（只打印
+#     计划、**rc=0**）⇒ 任何一处"忘了传 `--run`"都会让这条门禁变成
+#     **"跑了一遍计划就报通过"** ⇒ **假绿**（AGENTS §3.3："全绿本身没有
+#     信息量"）。
+#   ⇒ 三条守卫分别盯着：① ctest 条目 ② 编排条目 ③ 递归护栏的排除式命中。
+#   ⚠ 每条都带**自证会咬**（人为破坏 ⇒ 判据必须立刻失败）⇒ 判据不是空壳。
+
+#: 消毒器全量门禁的**脚本名**（三处同步的锚点）。
+SAN_SUITE_SCRIPT = "sanitizer_suite_gate.py"
+
+
+def _san_suite_ctest_entry(stripped: str) -> tuple[str, str]:
+    """从（已去注释的）根 CMakeLists.txt 里取消毒器全量门禁的 ctest 条目。
+
+    返回 (条目名, 条目体)；找不到 ⇒ ("", "")。
+    ⚠ 条目体的正则**非贪婪**到第一个 `)` ⇒ 与 `tools/selftest.py` 里
+      `ctest_gate_scripts()` 的口径一致（不另抄一份解析规则）。
+    """
+    for m in re.finditer(r"add_test\s*\(\s*NAME\s+(\S+)(.*?)\)", stripped, re.S):
+        name, body = m.group(1), m.group(2)
+        if SAN_SUITE_SCRIPT in body:
+            return name, body
+    return "", ""
+
+
+def _san_suite_in_generic_loop(stripped: str) -> bool:
+    """`sanitizer_suite_gate.py` 是否落在 `XGUI_GATE_SCRIPTS` **通用循环**里。
+
+    ⚠ 通用循环**无参数**运行 ⇒ 本工具会走 `--dry-run` ⇒ **rc=0 假绿**。
+    """
+    names: set[str] = set()
+    for m in re.finditer(r"set\s*\(\s*XGUI_GATE_SCRIPTS\s+(.*?)\)", stripped, re.S):
+        names.update(m.group(1).split())
+    for m in re.finditer(r"list\s*\(\s*APPEND\s+XGUI_GATE_SCRIPTS\s+(.*?)\)",
+                          stripped, re.S):
+        names.update(m.group(1).split())
+    return SAN_SUITE_SCRIPT in names
+
+
+def _san_suite_entry_ok(stripped: str) -> tuple[bool, str]:
+    """判据本体：ctest 条目**必须显式带 `--run`** ＋ **不得**落进通用循环。"""
+    name, body = _san_suite_ctest_entry(stripped)
+    if not name:
+        return False, "根 CMakeLists.txt 里**找不到**消毒器全量门禁的 ctest 条目"
+    if "--run" not in body:
+        return False, ("条目 %s 的命令行里**没有** `--run` ⇒ 本工具默认 "
+                       "`--dry-run`（rc=0）⇒ **假绿**" % name)
+    if _san_suite_in_generic_loop(stripped):
+        return False, ("`%s` 落在 `XGUI_GATE_SCRIPTS` **通用循环**里 ⇒ 该循环"
+                       "**无参数**运行 ⇒ 默认 `--dry-run` ⇒ **假绿**"
+                       % SAN_SUITE_SCRIPT)
+    return True, "条目 %s 显式带 `--run` ＋ 不在通用循环里" % name
+
+
+def reg_san_suite_entry_explicit_run(root: str) -> tuple[bool, str]:
+    """守卫①：ctest 条目**必须显式传 `--run`**（且**不得**落进通用循环）。
+
+    ⚠ **自证会咬**：把条目里的 `--run` 删掉 ⇒ 判据必须立刻失败。
+    """
+    path = os.path.join(root, "CMakeLists.txt")
+    with open(path, encoding="utf-8") as f:
+        stripped = _strip_cmake_comments(f.read())
+    ok, why = _san_suite_entry_ok(stripped)
+    broken = stripped.replace("--run", "", 1)
+    ok2, why2 = _san_suite_entry_ok(broken)
+    bites = (not ok2) and ("--run" in why2)
+    return (ok and bites), ("%s；自证会咬=%s（删掉 --run 后：%s）"
+                            % (why, bites, why2))
+
+
+def _san_suite_cmake_var(stripped: str, name: str) -> str:
+    """取 `set(<name> <值>)` 的**字面值**（只认字面量 ⇒ 不猜）。
+
+    ⚠ **为什么要解析 CMake 变量**：ctest 条目里写的是 `--sanitizer
+      ${XGUI_SAN_SUITE_TIER}` ⇒ 不解析就会把**变量名本身**当成档位
+      （实测踩中：嵌套 ctest 里的自检因此报"档位不一致"⇒ **假红** ⇒ 整条
+      门禁变红）⇒ 档位必须**解析成值**再比。
+    ⚠ **解析不到 ⇒ 返回空串** ⇒ 调用方比出来**不相等** ⇒ 判红
+      （**fail-closed**：不可判定 ≠ 相等）。
+    """
+    m = re.search(r"set\s*\(\s*%s\s+([^\s\)]+)" % re.escape(name), stripped)
+    return m.group(1).strip("\"") if m else ""
+
+
+def _san_suite_ctest_tier(stripped: str) -> str:
+    """ctest 条目里的消毒器档位（**已解析 CMake 变量**）。"""
+    _name, body = _san_suite_ctest_entry(stripped)
+    tier_var = _san_suite_cmake_var(stripped, "XGUI_SAN_SUITE_TIER")
+    body = body.replace("${XGUI_SAN_SUITE_TIER}", tier_var)
+    m = re.search(r"--sanitizer\s+(\S+)", body)
+    return m.group(1) if m else ""
+
+
+def _san_suite_orch_ok(args: list, ctest_tier: str) -> tuple[bool, str]:
+    """判据本体：编排条目**必须显式带 `--run`** ＋ **与 ctest 同档**。"""
+    if "--run" not in args:
+        return False, ("编排条目**没有** `--run` ⇒ 工具默认 `--dry-run`（rc=0）"
+                       "⇒ 编排会把它记成 GREEN ⇒ **假绿**")
+    if "--sanitizer" not in args:
+        return False, "编排条目**没有** `--sanitizer` ⇒ 档位不可判（默认 address）"
+    idx = args.index("--sanitizer")
+    tier = args[idx + 1] if idx + 1 < len(args) else ""
+    if tier != ctest_tier:
+        return False, ("档位不一致：编排=%s / ctest=%s ⇒ 两侧读数**不可比**"
+                       % (tier, ctest_tier))
+    return True, "编排条目显式带 `--run` ＋ 档位与 ctest 一致（%s）" % tier
+
+
+def reg_san_suite_orchestration_explicit_run(root: str) -> tuple[bool, str]:
+    """守卫②：`tools/gates.py` 的编排条目**必须显式传 `--run`** ＋ **与 ctest 同档**。
+
+    ⚠ **自证会咬**：把编排参数里的 `--run` 去掉 ⇒ 判据必须立刻失败。
+    """
+    gates = _load_gates(root)
+    entries = [e for e in gates.GATES if e[1] == SAN_SUITE_SCRIPT]
+    if not entries:
+        return False, ("tools/gates.py 的编排清单里**没有** `%s`（⇒ 编排 ⇄ ctest "
+                       "清单不一致）" % SAN_SUITE_SCRIPT)
+    args = list(entries[0][3]) if len(entries[0]) > 3 and entries[0][3] else []
+    with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
+        stripped = _strip_cmake_comments(f.read())
+    ctest_tier = _san_suite_ctest_tier(stripped)
+    ok, why = _san_suite_orch_ok(args, ctest_tier)
+    broken = [a for a in args if a != "--run"]
+    ok2, why2 = _san_suite_orch_ok(broken, ctest_tier)
+    bites = (not ok2)
+    return (ok and bites), ("%s；自证会咬=%s（去掉 --run 后：%s）"
+                            % (why, bites, why2))
+
+
+def reg_san_suite_entry_recursion_excluded(root: str) -> tuple[bool, str]:
+    """守卫③：ctest 条目名**必须被工具自己的排除式命中**（递归护栏的第一道闸）。
+
+    ★ **为什么**：工具在隔离树里跑**全量 ctest** ⇒ 若本条目也在那个列表里
+      ⇒ 隔离树→ctest→本门禁→隔离树 ⇒ **无限递归**（磁盘被吃光、永不收敛、
+      外层 ctest 被拖到超时 ⇒ 变成一条**恒红**的门禁）。
+      ⇒ 工具的第一道闸是 `ctest -E <CTEST_EXCLUDE_RE>` ⇒ **条目名必须能被它
+      命中** ⇒ 而"改个条目名"是很普通的一件事 ⇒ 它一旦发生，这道闸就**静默**
+      被拆掉 ⇒ 必须有守卫盯着。
+    ⚠ **阳性对照**：排除式本身必须**能命中**一个已知形态的名字 ⇒ 排除式被改坏
+      （例如写成永不匹配的形态）时，这条守卫必须报红（而不是"恰好不匹配"）。
+    """
+    mod = _load_gate_mod(root, SAN_SUITE_SCRIPT, "sangate")
+    exclude = getattr(mod, "CTEST_EXCLUDE_RE", None)
+    if not exclude:
+        return False, "工具里读不到 `CTEST_EXCLUDE_RE` ⇒ 递归护栏口径不可判定"
+    with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
+        stripped = _strip_cmake_comments(f.read())
+    name, _body = _san_suite_ctest_entry(stripped)
+    if not name:
+        return False, "根 CMakeLists.txt 里找不到消毒器全量门禁的 ctest 条目"
+    hit = re.search(exclude, name) is not None
+    positive = re.search(exclude, "xgui_gate_sanitizer_suite") is not None
+    ok = hit and positive
+    return ok, ("条目名 %s %s排除式 %r（阳性对照：已知形态 %s）"
+                % (name, "命中" if hit else "**未命中**", exclude,
+                   "命中" if positive else "**未命中**"))
+
+
 REGRESSIONS = [
     ("回归/L5导出数=49", reg_input_export_count),
     ("回归/函数指针typedef不入导出名单", reg_no_fnptr_in_exports),
@@ -3715,6 +3882,10 @@ REGRESSIONS = [
     # 负责人（2026-10-25）：`stalenum` 的「最新构建输入」**不得**被 `.probe/` 临时仓抢走
     #   （否则主树与隔离树**判读分叉** ⇒ 门禁自检在那一条上**测的是另一棵树**）。
     ("回归/文档数字/最新构建输入不得被.probe临时仓抢走", reg_stalenum_ignores_probe_scratch),
+    # W-SANWIRE（2026-10-25）：消毒器**全量套件**门禁的接线守卫（防"假绿"）。
+    ("回归/消毒器全量门禁/ctest条目必须显式--run且不得落通用循环", reg_san_suite_entry_explicit_run),
+    ("回归/消毒器全量门禁/编排条目必须显式--run且与ctest同档", reg_san_suite_orchestration_explicit_run),
+    ("回归/消毒器全量门禁/条目名必须被工具排除式命中(递归护栏)", reg_san_suite_entry_recursion_excluded),
 ]
 
 # G6「套件完全缺席」负例套件需要**可执行的假基准程序**（POSIX 脚本）⇒ Windows 侧

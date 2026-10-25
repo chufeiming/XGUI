@@ -613,6 +613,68 @@ if(Python3_FOUND)
                      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         endif()
     endforeach()
+    # ── G7 消毒器**全量套件**流程门禁（W-SANWIRE 接线）────────────────────
+    #   ★ **必须显式注册 ＋ 显式传 --run**（两条都是硬要求）：
+    #     ① **绝不**进上面的 `XGUI_GATE_SCRIPTS` 通用循环 —— 该循环**无参数**
+    #        运行 ⇒ 本工具**默认 `--dry-run`**（只打印计划、**rc=0**）
+    #        ⇒ ctest 记 "Passed"、`tools/gates.py` 编排记 "GREEN"
+    #        ⇒ **假绿**（"跑了一遍 dry-run"被读成"消毒器全量复测通过"）。
+    #     ② `--run` **必须出现在命令行里** ⇒ 任何人读这条 ctest 条目就能看出
+    #        它跑的是**真跑**（判据："条目上看得见 --run"）⇒ 不依赖读日志。
+    #   ★ **三档互斥**（address / undefined / thread，一次只能跑一档）
+    #     ⇒ 这里**只注册一档**；换档必须**同时**改下面的档位与
+    #       `tools/gates.py` 的编排条目（两侧同档 ⇒ 口径可比）。
+    #   ★ **递归护栏是工具自带的**（隔离树里的 ctest 用 `-E` 排除本条目 ＋
+    #     环境标记 `XGUI_SAN_SUITE_NESTED`）⇒ **不要**自己再发明一套。
+    #     ⇒ 副作用：条目名必须能被工具的 `CTEST_EXCLUDE_RE` 命中 ⇒ 由
+    #       `tools/selftest.py` 的守卫 `reg_san_suite_entry_recursion_excluded` 盯着。
+    #   ★ "跑不了" ⇒ 工具退 **77** ⇒ 由下方统一的 SKIP_RETURN_CODE 77 声明
+    #     显示为 "Skipped"（**不得当绿**）。
+    #   · 档位选择与代价实测见 `.probe/w-sanwire/report.md`（负责人裁定项）。
+    if(EXISTS "${XGUI_TOOLS_DIR}/sanitizer_suite_gate.py")
+        # 消毒器档位（**三档互斥 ⇒ 一次一档**）。
+        set(XGUI_SAN_SUITE_TIER "address")
+        # 工作根（隔离树 / 构建树 / 日志 / JSON 摘要的落点）。
+        # ⚠ **必须在仓库之外**：仓内 ⇒ `tools/selftest.py` 要拷整仓（慢挂载 ⇒
+        #   撞硬超时 ⇒ **假红**）⇒ 且 `tools/stalenum.py` 的"最新构建输入"
+        #   会被它抢走 ⇒ 判读分叉。
+        set(_xgui_san_suite_work_root "$ENV{XGUI_SAN_SUITE_WORK_ROOT}")
+        if(NOT _xgui_san_suite_work_root)
+            set(_xgui_san_suite_work_root "/var/tmp/xgui_san_suite")
+        endif()
+        # 外层 ctest 超时：按"最坏实测 × 4"定（与 `xgui_gate_selftest` 同族口径）。
+        # ★ **必须大于工具自己的两个内层超时之和** ⇒ 让**工具自己**先退 77
+        #   （ctest 记 "Skipped"）而不是撞外层硬超时（ctest 记 "Failed"
+        #   ⇒ **假红**：量具自己成了阻塞点，与被测物无关）。
+        # ★ 超时**可配**（配置期属性 ⇒ 改它必须**重新 configure**）。
+        set(XGUI_SAN_SUITE_TIMEOUT_DEFAULT 3600)
+        set(_xgui_san_suite_timeout "$ENV{XGUI_SAN_SUITE_TIMEOUT}")
+        if(NOT _xgui_san_suite_timeout MATCHES "^[1-9][0-9]*$")
+            set(_xgui_san_suite_timeout ${XGUI_SAN_SUITE_TIMEOUT_DEFAULT})
+        endif()
+        math(EXPR _xgui_san_suite_build_timeout "${_xgui_san_suite_timeout} / 2")
+        math(EXPR _xgui_san_suite_ctest_timeout "${_xgui_san_suite_timeout} / 3")
+        add_test(NAME xgui_gate_sanitizer_suite
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/sanitizer_suite_gate.py"
+                         --run
+                         --sanitizer ${XGUI_SAN_SUITE_TIER}
+                         --build-timeout ${_xgui_san_suite_build_timeout}
+                         --ctest-timeout ${_xgui_san_suite_ctest_timeout}
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        # ⚠ **工作根用环境变量传**，不用 `--work-dir`：工具的默认行为是**每次
+        #   新建**一个工作根（`tempfile.mkdtemp`）⇒ ① 读数永远新鲜（不会有
+        #   陈旧产物被当成新代码）② 编排与 ctest **并发跑也不会互相踩**
+        #   （各自一个目录）⇒ 代价：每次留约 0.5 GB 在盘上（可定期清理）。
+        # ★ **TMPDIR 一并指到工作根**（实测踩中）：本机 `/tmp`（16 GB tmpfs）
+        #   被别的在途任务占满 ⇒ 编译器写不出临时汇编文件
+        #   （"error writing to /tmp/ccXXXX.s: No space left on device"）
+        #   ⇒ 构建失败 ⇒ 门禁退 77 ⇒ **判不了**（不是红，但也没有凭据）。
+        #   ⇒ 门禁的**全部**临时文件都落在自己的工作根上 ⇒ 与系统 /tmp 解耦。
+        set_tests_properties(xgui_gate_sanitizer_suite PROPERTIES
+            TIMEOUT ${_xgui_san_suite_timeout}
+            LABELS "sanitizer"
+            ENVIRONMENT "XGUI_SAN_SUITE_TMPDIR=${_xgui_san_suite_work_root};TMPDIR=${_xgui_san_suite_work_root}")
+    endif()
     # 黄金快照门禁：**必须显式传 --check**。通用门禁列表不传参数，而
     # golden.py 的三种模式（record/check/report）互斥且都需要显式指定——
     # 漏传会走到"既非 record 也非 check"的分支而报错退出。

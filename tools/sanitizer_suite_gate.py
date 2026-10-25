@@ -64,6 +64,17 @@
 #                     记 "Skipped"，由仓内统一 SKIP_RETURN_CODE 77 兜住）
 #                     另：摘要 JSON 的 `version` 改为**从盒式头自读** rev ⇒
 #                     版本号不再与代码漂移
+#      2026-10-25  rev4  W-SANWIRE：★ **默认清理**（磁盘单调增长的清偿）——
+#                     跑完（绿/红/77 都一样）后清理**自己的工作根**（隔离树 ＋
+#                     构建树 ＋ 中间日志）⇒ 每次全量 ctest **不再净漏 ~0.5 GB**
+#                     ⇒ 门禁自己不能成为阻塞点（磁盘被占满 ⇒ 别的门禁假红）。
+#                     **保留**：JSON 摘要 ＋ 精简日志（`sangate-run.log`）；
+#                     `--keep-work-dir` ⇒ **原样保留现场**（排障用；与
+#                     `tools/selftest.py --keep` 同族口径；也是「清理不是无条件
+#                     删」的阳性对照）。★ 清理**只删带标记文件**的目录（复用
+#                     `safe_rmtree` 的既有机制）⇒ **不引入**无保护的 rmtree。
+#                     ⚠ **判定语义一字未动**（退出码口径 / 三分类口径 / 计数
+#                     自校验全部保持原样；清理只发生在结论落定**之后**）。
 # =============================================================================
 """XGUI 消毒器全量复测门禁（隔离树 · 插桩证实 · 诊断三分类 · 三态退出）。"""
 
@@ -218,6 +229,13 @@ PROBE_RUNTIME_FATAL_RE = re.compile(
     r"|failed to mmap|CHECK failed|AddressSanitizer failed to allocate"
     r"|unexpected memory mapping|FATAL: ThreadSanitizer")
 
+#: **本工具造过**的目录的标记文件（⇒ 清理时**只删带它的目录**）。
+#:   ★ **单一事实源**：`safe_rmtree` 与清理阶段都读它 ⇒ 两处不会漂移。
+MARKER = ".xgui_san_suite_marker"
+
+#: 工作根里**必须保留**的判读产物（精简日志的文件名）。
+SLIM_LOG_NAME = "sangate-run.log"
+
 
 # ── 小工具 ────────────────────────────────────────────────────────────────
 def tool_rev():
@@ -323,9 +341,143 @@ def safe_rmtree(path):
     """只删**自己造过**的目录（带标记文件才删 ⇒ 不会误删用户目录）。"""
     if not os.path.isdir(path):
         return
-    if not os.path.isfile(os.path.join(path, ".xgui_san_suite_marker")):
+    if not os.path.isfile(os.path.join(path, MARKER)):
         return
     shutil.rmtree(path, ignore_errors=True)
+
+
+def mark_created(path):
+    """给**本工具造过**的目录打标记（⇒ 之后 `safe_rmtree` 才敢删它）。
+
+    ⚠ **只给"确实是本工具造的"目录打** ⇒ 用户自带的目录**不会**被接管
+      ⇒ 清理阶段也就**不会**误删它们。
+    """
+    try:
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, MARKER), "w", encoding="utf-8") as f:
+            f.write("XGUI sanitizer_suite_gate managed directory\n")
+    except OSError:
+        pass
+
+
+def own_dir(path):
+    """把目录**接管**为本工具的。返回是否接管。
+
+    ⚠ **"已存在但没有标记"的目录 ⇒ 不接管**（可能是用户/别的进程的东西）
+      ⇒ 清理阶段**不会**碰它 ⇒ **宁可漏删，也不得误删**。
+    """
+    if os.path.isdir(path):
+        return os.path.isfile(os.path.join(path, MARKER))
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return False
+    mark_created(path)
+    return True
+
+
+# ── 跑完后的清理（磁盘单调增长的清偿）────────────────────────────────────
+def _slim_log_text(summary, json_path):
+    """精简日志正文（**判读所需的全部结论**）。"""
+    verdict = summary.get("verdict") or {}
+    config = summary.get("config") or {}
+    ctest = summary.get("ctest") or {}
+    diag = summary.get("diagnostics") or {}
+    lines = ["XGUI sanitizer_suite_gate —— 精简日志"
+             "（判读结论；原始隔离树/构建树已清理）"]
+    lines.append("工具版本: %s ｜ 档位: %s ｜ 模式: %s ｜ 注入: %s"
+                 % (summary.get("version"), config.get("sanitizer"),
+                    summary.get("mode"), config.get("inject_fault") or "无"))
+    lines.append("判定: %s（退出码 %s）"
+                 % (verdict.get("status"), verdict.get("exit_code")))
+    for r in verdict.get("reasons") or []:
+        lines.append("  理由: %s" % r)
+    if verdict.get("note"):
+        lines.append("  备注: %s" % verdict["note"])
+    counts = ctest.get("counts")
+    if counts:
+        lines.append("全量 ctest 计数: %s" % json.dumps(counts, ensure_ascii=False))
+    sc = ctest.get("selfcheck")
+    if sc:
+        lines.append("计数自校验: %s（%s）" % ("OK" if sc.get("ok") else "失败",
+                                             sc.get("detail")))
+    dc = diag.get("counts")
+    if dc:
+        lines.append("诊断分类（产品/工具探针/良性/未归因）: %s"
+                     % json.dumps(dc, ensure_ascii=False))
+    for kind in ("product", "unattributed"):
+        for it in (diag.get("items") or {}).get(kind) or []:
+            lines.append("  · [%s] %s:%s 线程=%s 访问=%s 变量=%s 缺happens-before=%s"
+                         % (it.get("entry"), it.get("file") or "?",
+                            it.get("line") or "?", it.get("thread") or "-",
+                            it.get("access") or "-",
+                            it.get("variable") or it.get("location") or "-",
+                            it.get("missing_happens_before") or "-"))
+    lines.append("完整 JSON 摘要: %s" % json_path)
+    lines.append("（本日志是**判读所需的全部产物**；隔离树/构建树/中间日志已按默认"
+                 "清理策略删除 ⇒ 需要现场请用 --keep-work-dir）")
+    return "\n".join(lines) + "\n"
+
+
+def cleanup_after_run(summary, json_path):
+    """跑完（绿/红/77 都一样）后清理**自己的工作根**。
+
+    ★ **为什么必须清**：隔离树只在下一次运行**开头**被删，**构建树（约 0.5 GB）
+      从不清** ⇒ 每次全量 ctest **净漏约 0.5 GB** ⇒ **磁盘单调增长** ⇒ 而磁盘
+      被占满会让**别的门禁开始假红**（编译器写不出临时汇编 ⇒ 构建失败 ⇒ 退 77
+      ⇒ 别的门禁判不了）⇒ **本门禁自己不能成为阻塞点**（与 AGENTS §3.5 第 9 条
+      同族："门禁在隔离树里的行为必须是判不了就跳过"，不能反过来拖累别人）。
+    ★ **只删自己造过的东西**：每个要删的目录都**必须带标记文件**（复用
+      `safe_rmtree` 的既有机制）⇒ **不引入**无保护的 rmtree ⇒ 用户目录安全。
+    ★ **保留判读产物**：① 写到 `--json` 指定路径的那份 JSON 摘要
+      ② 一份**精简日志**（`sangate-run.log`）。
+    ★ `--keep-work-dir` ⇒ **原样保留现场**（排障用；与 `tools/selftest.py --keep`
+      同族口径）⇒ 同时也是"清理不是无条件删"的**阳性对照**。
+    ⚠ **判定语义一字未动**：退出码口径（0/1/77/2）、三分类口径、计数自校验
+      全部保持原样；本函数只在**结论落定之后**删产物。
+    """
+    config = summary.get("config") or {}
+    work_dir = config.get("work_dir") or ""
+    info = {"keep_work_dir": bool(config.get("keep_work_dir")),
+            "removed": [], "skipped": [], "kept_files": []}
+    if info["keep_work_dir"]:
+        info["note"] = ("带 --keep-work-dir ⇒ 工作根**原样保留**（排障用；"
+                        "这也是「清理不是无条件删」的阳性对照）")
+        summary["cleanup"] = info
+        return info
+    if not work_dir or not os.path.isdir(work_dir):
+        info["note"] = "工作根不存在 ⇒ 无需清理"
+        summary["cleanup"] = info
+        return info
+    # ① 精简日志（**先写**，再删重物）
+    slim = os.path.join(work_dir, SLIM_LOG_NAME)
+    try:
+        with open(slim, "w", encoding="utf-8") as f:
+            f.write(_slim_log_text(summary, json_path))
+        info["kept_files"].append(slim)
+    except OSError:
+        pass
+    # ② 删重物（**只删带标记的** ⇒ 用户目录不受影响）
+    targets = [config.get("iso_dir"), config.get("build_dir"),
+               os.path.join(work_dir, "logs"), os.path.join(work_dir, "probe")]
+    for d in targets:
+        if not d or not os.path.isdir(d):
+            continue
+        if os.path.isfile(os.path.join(d, MARKER)):
+            safe_rmtree(d)
+            info["removed"].append(d)
+        else:
+            info["skipped"].append(d)
+    info["note"] = ("隔离树/构建树/中间日志已清理；JSON 摘要与精简日志保留在工作根"
+                    "（需要现场请用 --keep-work-dir）")
+    summary["cleanup"] = info
+    return info
+
+
+def _finish(summary, json_path):
+    """收尾：**先清理**再落 JSON 摘要（⇒ JSON 里能记下清理结果）。"""
+    cleanup_after_run(summary, json_path)
+    _dump(summary, json_path)
 
 
 # ── 隔离树 ────────────────────────────────────────────────────────────────
@@ -373,7 +525,7 @@ def prepare_isolated_tree(repo, iso_dir):
         if not ok:
             missing.append(rel)
     try:
-        with open(os.path.join(iso_dir, ".xgui_san_suite_marker"), "w",
+        with open(os.path.join(iso_dir, MARKER), "w",
                   encoding="utf-8") as f:
             f.write("XGUI sanitizer_suite_gate isolated tree\n")
     except OSError:
@@ -612,7 +764,7 @@ def verify_instrumentation(build_dir, sanitizer, cc, work_dir, build_summary):
     ev["probe_flags"] = probe_flags
 
     probe_dir = os.path.join(work_dir, "probe")
-    os.makedirs(probe_dir, exist_ok=True)
+    own_dir(probe_dir)
     rc, out, built = run_probe(cc, probe_flags, PROBE_SOURCES[sanitizer],
                                 probe_dir, "probe_san")
     ev["positive"] = {"flags": probe_flags, "rc": rc, "compiled": built,
@@ -1168,7 +1320,7 @@ def _dump(summary, path):
 def _verdict(summary, code, status, reasons, json_path):
     summary["verdict"] = {"exit_code": code, "status": status,
                           "reasons": reasons}
-    _dump(summary, json_path)
+    _finish(summary, json_path)
     return code
 
 
@@ -1197,6 +1349,10 @@ def main(argv=None):
     ap.add_argument("--ctest-timeout", type=int, default=7200,
                     help="ctest 超时（秒）")
     ap.add_argument("--json", default=None, help="JSON 摘要输出路径")
+    ap.add_argument("--keep-work-dir", action="store_true",
+                    help="保留工作根（隔离树＋构建树＋中间日志）供排障"
+                         "（**默认跑完即清理** ⇒ 磁盘不单调增长；"
+                         "与 tools/selftest.py 的 --keep 同族口径）")
     ap.add_argument("--inject-fault", default=None,
                     choices=("address", "undefined", "thread", "benign"),
                     help="在**隔离树副本**里注入缺陷或良性样本"
@@ -1226,7 +1382,10 @@ def main(argv=None):
     build_dir = os.path.abspath(args.build_dir or os.path.join(work_dir, "build"))
     json_path = os.path.abspath(args.json or os.path.join(work_dir, "summary.json"))
     log_dir = os.path.join(work_dir, "logs")
-    os.makedirs(log_dir, exist_ok=True)
+    # ★ **接管**这两个目录（打标记 ⇒ 跑完可安全清理；**已经存在且没有标记的
+    #   目录不接管** ⇒ 用户目录绝不会被误删）。
+    own_dir(build_dir)
+    own_dir(log_dir)
 
     summary = {
         "tool": "sanitizer_suite_gate", "version": tool_rev(),
@@ -1236,7 +1395,8 @@ def main(argv=None):
                    "iso_dir": iso_dir, "build_dir": build_dir,
                    "build_type": "Debug", "generator": "Ninja",
                    "jobs": args.jobs, "inject_fault": args.inject_fault,
-                   "cc": args.cc, "cmake": args.cmake},
+                   "cc": args.cc, "cmake": args.cmake,
+                   "keep_work_dir": args.keep_work_dir},
         "isolation": {}, "build": {}, "instrumentation": {}, "ctest": {},
         "diagnostics": {}, "verdict": {},
     }
@@ -1255,7 +1415,7 @@ def main(argv=None):
         print_plan(args, sanitizer, iso_dir, build_dir, work_dir)
         summary["verdict"] = {"exit_code": 0, "status": "dry-run",
                               "reasons": ["未显式 --run ⇒ 只打印计划（默认不阻断）"]}
-        _dump(summary, json_path)
+        _finish(summary, json_path)
         print("[sangate] 摘要 JSON：%s" % json_path)
         return 0
 
@@ -1443,7 +1603,7 @@ def main(argv=None):
                           "reasons": reasons,
                           "note": "良性输出 %d 条、工具自带故意探针 %d 条 ⇒ 不算产品缺陷"
                                   % (len(cls["benign"]), len(cls["tool_probe"]))}
-    _dump(summary, json_path)
+    _finish(summary, json_path)
 
     print("[sangate] 诊断分类：产品 %d / 工具探针 %d / 良性 %d / 未归因 %d"
           % (len(product), len(cls["tool_probe"]), len(cls["benign"]),
@@ -1456,7 +1616,10 @@ def main(argv=None):
                  it["missing_happens_before"] or "-"))
     print("[sangate] 退出码 %d（%s）" % (code, status))
     print("[sangate] 摘要 JSON：%s" % json_path)
-    print("[sangate] 工作根（隔离树/构建树/日志）：%s" % work_dir)
+    print("[sangate] 工作根（判读产物：JSON 摘要 ＋ 精简日志）：%s" % work_dir)
+    if (summary.get("cleanup") or {}).get("removed"):
+        print("[sangate] 已清理：隔离树/构建树/中间日志"
+              "（保留现场请用 --keep-work-dir）")
     return code
 
 

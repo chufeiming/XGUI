@@ -61,6 +61,21 @@ TOOLS = os.path.join(REPO, "tools")
 #:   ★ 扫描面为空（起点就是 HEAD）⇒ 工具返回 **77（判不了）**，**不得当绿**。
 COMMITMSG_BASELINE = "commitmsg-baseline"
 
+#: 消毒器**全量套件**门禁的**档位**（三档互斥 ⇒ 一次一档）。
+#:   ★ **必须与根 CMakeLists.txt 的 `XGUI_SAN_SUITE_TIER` 同档** ⇒ 两侧口径
+#:     可比；改档必须**同笔**改两处（守卫
+#:     `reg_san_suite_orchestration_explicit_run` 盯着"两侧档位一致"）。
+SAN_SUITE_TIER = "address"
+
+#: 消毒器全量门禁的**工作根**（隔离树 / 构建树 / 日志 / JSON 摘要的落点）。
+#:   ★ 与根 CMakeLists.txt 的同名旋钮**同源**（环境变量 > 默认值）⇒ 两侧落在
+#:     同一片盘上（便于一起清理）。
+#:   ⚠ 工具在**每次运行**里**新建**一个子目录（`tempfile.mkdtemp`）⇒
+#:     ① 读数永远新鲜（不会有陈旧产物被当成新代码）② 编排与 ctest **并发跑
+#:     也不会互相踩**（各自一个目录）⇒ 代价：每次留约 0.5 GB 在盘上。
+SAN_SUITE_WORK_ROOT = (os.environ.get("XGUI_SAN_SUITE_WORK_ROOT")
+                       or "/var/tmp/xgui_san_suite")
+
 
 def _default_build_dir() -> str:
     """默认构建目录 —— **必须与 `examplesnap_gate.py` 的默认值一致**。
@@ -129,6 +144,18 @@ GATES = [
     ("G7", "asan_gate.py", "消毒器旗串落位核验（断言 ASan 旗真落到**每一条**编译/链接命令；探针只配置不编译；跑不了报 77=SKIPPED，不是绿）"),
     ("G-未定义行为", "ubsan_gate.py", "UBSan 转硬 + 旗串落位 + 运行层扫描；跑不了报 77=SKIPPED，不是绿"),
     ("G-线程", "tsan_gate.py", "TSan 旗串落位 + 判别力自检（故意数据竞争必须被抓住且退出码非 0）+ 运行层扫描；跑不了报 77=SKIPPED，不是绿"),
+    # G7 消毒器**全量套件**流程门禁（W-SANWIRE 接线）：**必须显式传 --run**。
+    #   ⚠ 本工具**默认 `--dry-run`**（只打印计划、**rc=0**）⇒ 无参调用 ⇒ 编排
+    #     把它记成 "GREEN" ⇒ **假绿**（"跑了一遍 dry-run"被读成"消毒器全量
+    #     复测通过"）⇒ 与根 CMakeLists.txt 的 ctest 条目**同一条纪律**
+    #     （两侧都显式传 `--run` ＋ 都**不**进 `XGUI_GATE_SCRIPTS` 通用循环）。
+    #   ⚠ **三档互斥**（address / undefined / thread，一次只能跑一档）⇒
+    #     这里只跑一档，且**必须与 ctest 条目同档**（否则两侧读数不可比）。
+    #   · "跑不了" ⇒ 工具退 77 ⇒ 编排按 A/B 两档如实登记（**不得当绿**）。
+    ("G7-全量", "sanitizer_suite_gate.py",
+     "消毒器**全量套件**复测（隔离树 + 插桩三证 + 全量 ctest + 诊断三分类；"
+     "跑不了报 77=SKIPPED，不是绿）",
+     ("--run", "--sanitizer", SAN_SUITE_TIER)),
     ("G-自检", "selftest.py", "门禁自检（负例验证：每个门禁都必须**能判红**；故意制造红灯，自身不调用本编排 ⇒ 不递归）"),
     # G-提交信息：**提交信息的 `Changed-Paths:` trailer ⇄ 该笔 diff 的文件集**。
     #   这是纪律 12（「提交信息必须与该笔实际内容逐项对应」）的**机械化**：
@@ -370,6 +397,36 @@ def _probe_toolchain(ctx):
     return (_PROBE_OK, "", "本机有 cmake + 可用 C++ 编译器")
 
 
+def _probe_san_suite(ctx):
+    """消毒器**全量套件**门禁：需要 cmake + ctest + git + 可用 C++ 编译器 ＋ 够用的盘。
+
+    ⚠ 口径与 `tools/sanitizer_suite_gate.py` 自己的工具链核验**对齐**
+      （它逐个核 cmake / ctest / git / 编译器 ⇒ 缺一即退 77）⇒ 编排的
+      "环境未就绪"分档（A 档）才不会与工具自己的退出码**分叉**。
+    """
+    missing = [t for t in ("cmake", "ctest", "git") if shutil.which(t) is None]
+    if missing:
+        return (_PROBE_NO,
+                "本次环境缺工具链：%s（消毒器全量门禁要现场构建 ＋ 跑全量 ctest）"
+                % "、".join(missing),
+                "本机有 cmake + ctest + git + 可用 C++ 编译器")
+    if not any(shutil.which(c) for c in ("cc", "gcc", "clang", "c++", "g++", "clang++")):
+        return (_PROBE_NO, "本次环境缺 C++ 编译器（消毒器全量门禁要现场构建消毒器构型）",
+                "本机有 cmake + ctest + git + 可用 C++ 编译器")
+    root = ctx.get("san_suite_work_root") or SAN_SUITE_WORK_ROOT
+    try:
+        os.makedirs(root, exist_ok=True)
+        free = shutil.disk_usage(root).free
+    except OSError:
+        free = None
+    if free is not None and free < 2 * 1024 ** 3:
+        return (_PROBE_NO,
+                "本次环境的工作根剩余空间 %d MB < 2 GB（工具契约：不足即退 77）"
+                % (free // (1024 ** 2)),
+                "工作根剩余空间 ≥ 2 GB")
+    return (_PROBE_OK, "", "本机有 cmake + ctest + git + 可用 C++ 编译器 ＋ 盘够用")
+
+
 def _probe_none(ctx):
     """无环境前置条件的门禁（纯静态分析）⇒ 前置条件恒满足。"""
     return (_PROBE_OK, "", "")
@@ -383,6 +440,7 @@ ENV_PROBES = {
     "asan_gate.py": _probe_toolchain,
     "ubsan_gate.py": _probe_toolchain,
     "tsan_gate.py": _probe_toolchain,
+    "sanitizer_suite_gate.py": _probe_san_suite,
 }
 
 
@@ -557,7 +615,8 @@ def main() -> int:
     build_dir = os.path.abspath(args.build_dir or _default_build_dir())
 
     registry = parse_hole_registry(REPO)
-    ctx = {"build_dir": build_dir}
+    ctx = {"build_dir": build_dir,
+           "san_suite_work_root": SAN_SUITE_WORK_ROOT}
 
     failed = []
     skipped = []
@@ -608,6 +667,16 @@ def main() -> int:
         if script == "golden.py":
             child_env = dict(os.environ)
             child_env["XGUI_GOLDEN_BIN_DIR"] = build_dir
+        elif script == "sanitizer_suite_gate.py":
+            # ⚠ **工作根用环境变量传**（工具自己每次**新建**一个子目录）⇒ 与
+            #   根 CMakeLists.txt 的 ctest 条目**同一口径**（同一片盘 ＋ 都不落
+            #   仓库内 ⇒ 自检拷贝量与"最新构建输入"都不被污染）。
+            child_env = dict(os.environ)
+            child_env["XGUI_SAN_SUITE_TMPDIR"] = SAN_SUITE_WORK_ROOT
+            # ★ **TMPDIR 一并指到工作根**（与 ctest 条目同口径）：系统 `/tmp`
+            #   被占满 ⇒ 编译器写不出临时文件 ⇒ 构建失败 ⇒ 门禁退 77
+            #   ⇒ 判不了（不是红，但也没有凭据）⇒ 门禁的临时文件必须自给自足。
+            child_env["TMPDIR"] = SAN_SUITE_WORK_ROOT
         try:
             proc = subprocess.run(gate_args, cwd=REPO, capture_output=True,
                                   text=True, env=child_env)
