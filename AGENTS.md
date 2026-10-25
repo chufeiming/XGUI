@@ -181,6 +181,15 @@ python3 tools/boxaudit.py --verify A B  # 逐字节复核：差异只许落在�
 > 是**默认值**（CMake 写死）⇒ 脚本会**自己**先退 77（ctest 记 **Skipped**），
 > 不会撞硬超时（撞硬超时会被记成 **Failed** ⇒ 那是**假红**）。
 > ⚠ **`Skipped ≠ 通过`** ⇒ 77 仍是 77，按 §6 对待。
+>
+> ⚠ ★ **ctest 的 "100% tests passed" 那行会把 `Skipped` 算进 "passed"** ——
+> 实测（2026-10-25，负责人独立复核）：一个**判不了（Skipped）**的条目，ctest 仍然打印
+> `100% tests passed, 0 tests failed out of 1` ⇒ ⇒ **不得**用那一行判断"全绿"。
+> ⇒ 读数必须**分列** Passed / Skipped / Failed，并以 ctest 输出里的
+> **`The following tests did not run:`** 段 ＋ 逐条 `***Skipped` 行为准。
+> ⇒ 本仓有**九条以上**门禁以 **77 = 判不了** 退出（asan/ubsan/tsan 档、性能档、
+> 提交信息档、消毒器全量档…）⇒ 这条纪律对它们**全部**适用；
+> ⚠ **"100% tests passed" 本身没有信息量**（"全绿"同族）。
 
 > ⚠ **不要在文档里写死会漂的数字**（门禁项数 / ctest 条目数 / 断言数）：
 > 本仓的纪律是「**会过期的数字写进文档＝自造缺陷**」⇒ **一律改成"以实测为准"
