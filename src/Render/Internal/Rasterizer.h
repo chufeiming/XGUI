@@ -35,8 +35,10 @@
  *          裁剪变化 / 样式字体主题变化 / **DPI 变化** / 渲染目标尺寸变化 /
  *          AA 模式变化（07 篇 §8.3）。
  *------------------------------------------------------------------------------
- *  依赖:   core/mem、core/status、draw/blend、draw/image、render/cpuraster
- *  导出:   XgRaster*（内部符号；仅本层与白盒测试可见）
+ *  依赖:   core/mem、core/status、draw/blend、draw/image、render/cpuraster、
+ *          render/rendergraph
+ *  导出:   XgRaster*（内部符号；仅本层与白盒测试可见）、XgRenderBackend_Create/
+ *          Destroy、XgRender_AskGraphCommandCount
  *  不变量: 路径视图不可变；覆盖率缓冲的游程与间隙长度之和恒等于**本行覆盖范围
  *          宽度**（**不含行首空隙**——故混合必须从首个覆盖像素起步，见
  *          CPURaster.cpp 的 blitRow）；混合后像素满足 C <= A（预乘不变量）；
@@ -49,6 +51,8 @@
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev3  失败契约：`XgRasterPathBuilder_Init` 明写「init 型出参」
  *                    ——失败时该对象视为**未初始化/不可用**，调用方不得使用
+ *      2026-10-25  rev4  增补层内入口 `XgRender_AskGraphCommandCount`（读构帧命令
+ *                    总数 ⇒ 帧调度判"本帧有无内容"；公共面零新增，W-VSYNC）
  *============================================================================*/
 #ifndef XGUI_RENDER_INTERNAL_RASTERIZER_H
 #define XGUI_RENDER_INTERNAL_RASTERIZER_H
@@ -63,6 +67,7 @@
 #include "XGUI/Draw/Brush.h"
 #include "XGUI/Draw/Image.h"
 #include "XGUI/Render/CPURaster.h"
+#include "XGUI/Render/RenderGraph.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -304,6 +309,20 @@ XgStatus XgRenderBackend_Create(XgHandle* out);
  * @brief 销毁渲染后端（**内部入口**）。
  */
 XgStatus XgRenderBackend_Destroy(XgHandle backend);
+
+/**
+ * @brief 读渲染图的**命令总数**（**内部入口**；帧调度用它判"本帧有无内容"）。
+ * @param[in]  graph 渲染图。
+ * @param[out] out   命令总数（**失败时不写**）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM graph/out 为空。
+ * @note **为什么不能用 pass 数**：XgRenderGraph_Build 总会开一个 SCENE pass ⇒
+ *       pass 数恒 >= 1 ⇒ 用它判"有无内容"**恒为有内容**（判据无牙）⇒ 事实源是
+ *       **构帧时的命令条数**（空命令流 ⇒ 0）。
+ * @note **公共面零新增**：公共头 RenderGraph.h 只暴露 AskPassCount/AskPass ⇒
+ *       外部拿不到"这一帧画了多少命令"⇒ 公共面缺口（见交付报告「提请裁定」）。
+ */
+XgStatus XgRender_AskGraphCommandCount(const XgRenderGraph* graph, uint32_t* out);
 
 #ifdef __cplusplus
 } /* extern "C" */

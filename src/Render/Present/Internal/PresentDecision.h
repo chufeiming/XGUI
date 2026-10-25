@@ -3,12 +3,13 @@
  *------------------------------------------------------------------------------
  *  文件:   PresentDecision.h
  *  模块:   render（L4 渲染与合成） / present（呈现策略）
- *  职责:   呈现决策（纯函数）的层内契约：模式语义、时刻注入点与跳过理由
+ *  职责:   呈现决策（纯函数）的层内契约：模式语义、时刻注入点、节奏输入与跳过理由
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
  *      **决策是纯函数**：入参＝呈现模式 ＋ 当前时刻 ＋ 上一次呈现时刻 ＋ 刷新
- *      间隔，出参＝呈现/跳过 ＋ 跳过理由 ＋ 下一次允许呈现的最早时刻。**时刻由
+ *      间隔 ＋ **本帧有无内容** ＋ **有无垂直同步能力**，出参＝呈现/跳过 ＋ 跳过
+ *      理由 ＋ 下一次允许呈现的最早时刻 ＋ **是否走了降级路径**。**时刻由
  *      调用方注入** ⇒ 单测可注入**层内假时钟**逐帧断言，判据不依赖真实时钟
  *      （依赖真实时钟的判据必然 flaky，且"等待 N 毫秒再断言"是伪绿灯）。
  *      **模式的范围判定必须 UB-free**：C++ [dcl.enum]p8 规定无固定底层类型的枚
@@ -23,6 +24,11 @@
  *      MAILBOX 提交后立即返回、显示端取最新（恒呈现，掉帧发生在显示端而非本
  *      层）；FIFO 像 vsync 但允许排队（间隔判定与 VSYNC 同，差别在"排队而非丢
  *      弃"）。间隔缺省取 60 Hz（07 篇 §6.5「16 ms/帧基线正是 VSync 60 Hz 的预算」）。
+ *      **两条追加语义**（W-VSYNC）：① **本帧无内容**（空渲染图）⇒ 不呈现、
+ *      **不占刷新槽**（"无变化时的跳帧"）⇒ 跳过理由与"未到间隔"**分列**（否则
+ *      两种跳帧在统计里混成一类 ⇒ 排障时分不出来）；② **无垂直同步能力** ⇒
+ *      VSYNC/FIFO **降级为立即呈现**（04 篇 §2：降级不得阻塞等待）⇒ 既不节流
+ *      也不排队，且降级在出参里**可见**（degraded）⇒ 不是静默的 60 Hz 节流。
  *
  *      **公共面零新增**：呈现模式仍由公共头 Backend.h 的 XgPresentMode 承载，
  *      本头只补"怎么用该模式做决策"的层内契约；它是**私有头**，只在本层可见
@@ -37,7 +43,9 @@
  *          XgPresent_RawMode、XgPresent_IsKnownMode、XgPresent_NormalizeNowNs
  *  不变量: 决策不修改任何输入、不读真实时钟、不写全局状态；失败不写出参；
  *          IMMEDIATE/MAILBOX 恒呈现；VSYNC/FIFO 在间隔未到时必跳过；
- *          越界模式被 UB-free 地拒绝（实现侧不做枚举 lvalue 的取值）
+ *          无内容时**恒**不呈现且**不动**对齐锚点（**首帧除外**：没有锚点时仍
+ *          必呈现）；无垂直同步能力时 VSYNC/FIFO 恒呈现且标记降级；越界模式被
+ *          UB-free 地拒绝（实现侧不做枚举 lvalue 的取值）
  *  线程:   thread-safe（纯函数，无共享状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -48,6 +56,10 @@
  *                      [expr.static.cast]p10 ＋ [basic.types]（盒式头「说明」段
  *                      ＋ XgPresent_RawMode 的 @note；W-V-D 入库条件 C2：
  *                      只订正标签，技术结论与代码逻辑不动）
+ *      2026-10-25  rev4  决策输入补两项节奏事实（hasContent/hasVsync）＋ 出参补
+ *                      降级标记（degraded）＋ 跳过理由补「无变化」（W-VSYNC：
+ *                      落地 07 篇 §6.5 的「到点未到 ⇒ 跳过、不排队、不累积」
+ *                      与 04 篇 §2 的「无垂直同步能力 ⇒ 降级为立即返回」）
  *============================================================================*/
 #ifndef XGUI_RENDER_PRESENT_INTERNAL_PRESENTDECISION_H
 #define XGUI_RENDER_PRESENT_INTERNAL_PRESENTDECISION_H
@@ -116,13 +128,16 @@ typedef struct XgPresentInput {
     int64_t       lastPresentNs;  ///< 上一次呈现时刻（纳秒；hasLastPresent 为假时无意义）
     int64_t       intervalNs;     ///< 刷新间隔（纳秒；必须 > 0）
     bool          hasLastPresent; ///< lastPresentNs 是否有效（首帧为假 ⇒ 无对齐锚点）
+    bool          hasContent;     ///< 本帧**有无内容**（空渲染图为假 ⇒ 无新东西可显示）
+    bool          hasVsync;       ///< 是否**具备垂直同步能力**（假 ⇒ VSYNC/FIFO 降级为立即呈现）
 } XgPresentInput;
 
 /// 跳过理由（present 为真时必为 XG_PRESENT_SKIP_NONE）。
 typedef enum XgPresentSkipReason {
     XG_PRESENT_SKIP_NONE     = 0,  ///< 不跳过（本次呈现）
     XG_PRESENT_SKIP_INTERVAL = 1,  ///< 未到刷新间隔（VSYNC：本次不呈现）
-    XG_PRESENT_SKIP_QUEUED   = 2   ///< 未到刷新间隔（FIFO：本帧排队至下一槽）
+    XG_PRESENT_SKIP_QUEUED   = 2,  ///< 未到刷新间隔（FIFO：本帧排队至下一槽）
+    XG_PRESENT_SKIP_NO_CHANGE = 3  ///< 本帧**无内容**（空渲染图 ⇒ 无新东西可显示，不占刷新槽）
 } XgPresentSkipReason;
 
 /// 呈现决策的结果。
@@ -130,18 +145,29 @@ typedef struct XgPresentDecision {
     bool                present;       ///< 本次是否呈现
     XgPresentSkipReason reason;        ///< 跳过理由（present 为真时为 NONE）
     int64_t             nextPresentNs; ///< 下一次允许呈现的最早时刻（纳秒）
+    bool                degraded;      ///< 本次是否走了**降级路径**（无垂直同步能力 ⇒ 立即呈现）
 } XgPresentDecision;
 
 /**
  * @brief 呈现决策（**纯函数**：不改输入、不读真实时钟、不写全局状态）。
- * @param[in]  in  决策输入（模式 ＋ 时刻 ＋ 上次呈现时刻 ＋ 刷新间隔）。
- * @param[out] out 决策结果（呈现/跳过 ＋ 跳过理由 ＋ 下一次可呈现时刻）。
+ * @param[in]  in  决策输入（模式 ＋ 时刻 ＋ 上次呈现时刻 ＋ 刷新间隔 ＋ 有无内容
+ *                  ＋ 有无垂直同步能力）。
+ * @param[out] out 决策结果（呈现/跳过 ＋ 跳过理由 ＋ 下一次可呈现时刻 ＋ 降级标记）。
  * @return XgStatus 成功返回 XG_OK。
  * @retval XG_BAD_PARAM in/out 为空；mode 越界；intervalNs 非正；nowNs 为负；
  *         hasLastPresent 为真而 lastPresentNs 为负或晚于 nowNs（时钟倒流）。
  * @note **失败不写出参**（01 篇 §6）：失败时 *out 保持调用方原值。
  * @note 首帧（hasLastPresent 为假）**必呈现**——没有对齐锚点时丢弃首帧等于
  *       开局黑屏；首帧呈现后即成为对齐锚点。
+ * @note **无内容优先于间隔判定**：hasContent 为假**且已有对齐锚点** ⇒ 先判
+ *       "无变化" ⇒ 跳过理由是 XG_PRESENT_SKIP_NO_CHANGE（与"未到间隔"分列）
+ *       ⇒ 且**不动**对齐锚点（⇒ 不排队、不累积：被跳过的帧不会积压到下一槽）。
+ *       ★ **首帧例外**：没有对齐锚点时（hasLastPresent 为假）**仍必呈现**
+ *       （沿用"首帧必呈现"的不变量）⇒ 且首帧会把**目标清空**（窗口 resize 后
+ *       目标重建 ⇒ 首帧若被跳过 ⇒ 旧像素留在屏幕上）⇒ 首帧无论有无内容都呈现。
+ * @note **降级不是错误**：hasVsync 为假且模式为 VSYNC/FIFO ⇒ **恒呈现**（立即
+ *       呈现，绝不阻塞等待，04 篇 §2）⇒ 出参 degraded 置真 ⇒ 调用方据此**记诊断**
+ *       （07 篇 §6.1：每次降级记 XgDiag）⇒ 降级可见，不是静默节流。
  */
 XgStatus XgPresent_Decide(const XgPresentInput* in, XgPresentDecision* out);
 

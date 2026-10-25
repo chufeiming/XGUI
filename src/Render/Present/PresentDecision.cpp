@@ -22,6 +22,10 @@
  *      **模式语义取自公共头枚举注释与 07 篇 §6.5**：VSYNC/FIFO 按刷新间隔对
  *      齐（间隔未到则跳过；FIFO 的跳过含义是"排队至下一槽"而非丢弃）；IMME-
  *      DIATE/MAILBOX 恒呈现（MAILBOX 的掉帧发生在显示端，不在本层）。
+ *      **两条追加语义**（W-VSYNC）：① 无内容 ⇒ 跳过（理由"无变化"）且**不动**
+ *      对齐锚点（**首帧除外**：无锚点时仍必呈现 ⇒ 首帧把目标清空）；② 无垂直
+ *      同步能力 ⇒ VSYNC/FIFO **降级为立即呈现**（绝不阻塞等待，04 篇 §2）⇒
+ *      出参 degraded 置真 ⇒ 降级可见。
  *
  *      **失败不写出参**（01 篇 §6）：入参非法时返回 XG_BAD_PARAM 且**不碰**
  *      *out —— 调用方拿不到半写状态。饱和加法防的是 nowNs + intervalNs 溢出
@@ -32,7 +36,9 @@
  *  导出:   XgPresent_Decide、XgPresent_NowNs、XgPresent_RawMode、
  *          XgPresent_IsKnownMode、XgPresent_NormalizeNowNs
  *  不变量: 决策不改入参；IMMEDIATE/MAILBOX 恒呈现；VSYNC/FIFO 间隔未到必跳过；
- *          越界模式被 UB-free 地拒绝（实现侧不做枚举 lvalue 的取值）
+ *          无内容且已有锚点时恒跳过且不动锚点（首帧除外 ⇒ 必呈现）；无垂直同
+ *          步能力时 VSYNC/FIFO 恒呈现且标记降级；越界模式被 UB-free 地拒绝
+ *          （实现侧不做枚举 lvalue 的取值）
  *  线程:   thread-safe（无共享状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -43,6 +49,10 @@
  *      2026-10-24  rev3  盒式头「说明」段的 UB 条款标签订正：[basic.lval] →
  *                      [dcl.enum]p8 ＋ [expr.static.cast]p10 ＋ [basic.types]
  *                      （W-V-D 入库条件 C2：只订正标签，技术结论与代码逻辑不动）
+ *      2026-10-25  rev4  决策补两条节奏语义：无内容 ⇒ 跳过（理由"无变化"、锚点
+ *                      不动）＋ 无垂直同步能力 ⇒ 降级为立即呈现（degraded 标记）
+ *                      （W-VSYNC：落地 07 篇 §6.5 的「不排队、不累积」与 04 篇 §2
+ *                      的「无垂直同步能力 ⇒ 降级为立即返回」）
  *============================================================================*/
 #include "Render/Present/Internal/PresentDecision.h"
 
@@ -109,9 +119,39 @@ XgStatus XgPresent_Decide(const XgPresentInput* in, XgPresentDecision* out) {
     dec.present = true;
     dec.reason = XG_PRESENT_SKIP_NONE;
     dec.nextPresentNs = in->nowNs;
+    dec.degraded = false;
+
+    /* ① **无内容 ⇒ 不呈现**（"无变化时的跳帧"）：没有新东西可显示 ⇒ 不占刷新
+     *    槽。⚠ 这一条**先于**间隔判定：跳过理由必须能区分"没东西可画"与"没到
+     *    点"⇒ 否则统计里两种跳帧混成一类 ⇒ 排障时分不出来。
+     *    ⚠ **首帧例外**（没有对齐锚点时仍必呈现）：沿用既有不变量"首帧必呈
+     *    现"（丢弃首帧＝开局黑屏）⇒ 且首帧会把**目标清空**（窗口 resize 后
+     *    目标重建 ⇒ 若首帧被跳过 ⇒ 旧像素会留在屏幕上）⇒ 首帧无论有无内容
+     *    都呈现 ⇒ 此后才按"无内容 ⇒ 跳过"。
+     *    ⚠ **锚点不动**：被跳过的帧**不排队、不累积**（07 篇 §6.5 的 2026-10-24
+     *    裁定）⇒ 下一个有内容的帧仍然对齐到上一次**真实**呈现。 */
+    if (in->hasLastPresent && !in->hasContent) {
+        dec.present = false;
+        dec.reason = XG_PRESENT_SKIP_NO_CHANGE;
+        dec.nextPresentNs = saturatingAdd(in->lastPresentNs, in->intervalNs);
+        *out = dec;
+        return XG_OK;
+    }
 
     if (rawMode == static_cast<uint32_t>(XG_PRESENT_VSYNC) ||
         rawMode == static_cast<uint32_t>(XG_PRESENT_FIFO)) {
+        if (!in->hasVsync) {
+            /* ② **无垂直同步能力 ⇒ 降级为「立即呈现」**（04 篇 §2：降级不是错误，
+             *    且**绝不阻塞等待**——阻塞会卡死 UI 线程）⇒ 既不节流也不排队。
+             *    ⚠ 若不降级而是照常按间隔跳过 ⇒ 在无 vsync 的平台（离屏 / 部分
+             *    X11 / 无 compositor）上**静默把渲染循环限到 60 Hz** ⇒ 表现为
+             *    "界面发黏"且无处可查 ⇒ 这正是"如实降级"要防的那件事。
+             *    ⚠ 降级在出参里**可见**（degraded）⇒ 调用方据此记诊断。 */
+            dec.degraded = true;
+            dec.nextPresentNs = in->nowNs;
+            *out = dec;
+            return XG_OK;
+        }
         if (in->hasLastPresent) {
             const int64_t elapsedNs = in->nowNs - in->lastPresentNs;
             if (elapsedNs < in->intervalNs) {

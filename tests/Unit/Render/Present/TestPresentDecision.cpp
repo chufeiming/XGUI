@@ -51,6 +51,7 @@
 #include "Render/Internal/Rasterizer.h"
 #include "Render/Present/Internal/PresentBackend.h"
 #include "Render/Present/Internal/PresentDecision.h"
+#include "Render/Present/Internal/PresentEnv.h"
 
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Status.h"
@@ -64,6 +65,20 @@ namespace {
 
 /// 刷新间隔（缺省 60 Hz ≈ 16.67 ms；与层内缺省同源）。
 constexpr int64_t kIntervalNs = XG_PRESENT_DEFAULT_INTERVAL_NS;
+
+/// 注入的呈现环境（白盒替身）：**有垂直同步能力 ＋ 60 Hz**。
+///
+/// ⚠ **必须显式注入**：后端默认的环境来自**平台事实**（XgPlatform_HasCap ＋
+///   显示器刷新率）⇒ 同一进程里"平台是否已初始化"会改变它 ⇒ 判据若依赖默认
+///   环境就**不确定**（另一个用例先初始化平台 ⇒ 本用例读到不同的环境 ⇒ 假红/
+///   假绿）⇒ 一律注入 ⇒ 判据确定。
+XgPresentEnv injectedEnv() {
+    XgPresentEnv env;
+    env.hasVsync = true;
+    env.refreshHz = 60.0f;
+    env.source = XG_PRESENT_ENV_SOURCE_INJECTED;
+    return env;
+}
 
 /// 半个间隔（5 ms）——落在间隔内 ⇒ VSYNC/FIFO 必跳过。
 constexpr int64_t kHalfNs = 5000000LL;
@@ -173,7 +188,7 @@ SeqResult runSequence(XgPresentMode mode, const FrameFixture& fixture) {
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = fakeClock;
     cfg.clockUser = nullptr;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
     CHECK_EQ(XgBackend_SetPresentMode(backend, mode), XG_OK);
 
@@ -200,6 +215,10 @@ SeqResult runSequence(XgPresentMode mode, const FrameFixture& fixture) {
 XG_TEST(RenderPresent, ImmediateAlwaysPresents) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_IMMEDIATE;
     in.intervalNs = kIntervalNs;
     in.nowNs = kHalfNs;
@@ -230,6 +249,10 @@ XG_TEST(RenderPresent, ImmediateAlwaysPresents) {
 XG_TEST(RenderPresent, MailboxAlwaysPresents) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_MAILBOX;
     in.intervalNs = kIntervalNs;
     in.nowNs = kHalfNs;
@@ -258,6 +281,10 @@ XG_TEST(RenderPresent, MailboxAlwaysPresents) {
 XG_TEST(RenderPresent, VsyncSkipsInsideIntervalAndPresentsAtBoundary) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_VSYNC;
     in.intervalNs = kIntervalNs;
     in.lastPresentNs = 0;
@@ -292,6 +319,10 @@ XG_TEST(RenderPresent, VsyncSkipsInsideIntervalAndPresentsAtBoundary) {
 XG_TEST(RenderPresent, FifoMatchesVsyncTimingButQueues) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_FIFO;
     in.intervalNs = kIntervalNs;
     in.lastPresentNs = 0;
@@ -317,6 +348,10 @@ XG_TEST(RenderPresent, FifoMatchesVsyncTimingButQueues) {
 XG_TEST(RenderPresent, FirstFrameAlwaysPresents) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.intervalNs = kIntervalNs;
     in.nowNs = kHalfNs;
     in.hasLastPresent = false;  /* 首帧：没有对齐锚点 */
@@ -338,6 +373,10 @@ XG_TEST(RenderPresent, FirstFrameAlwaysPresents) {
 XG_TEST(RenderPresent, DecisionIsPureAndDoesNotTouchInput) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_VSYNC;
     in.intervalNs = kIntervalNs;
     in.nowNs = kHalfNs;
@@ -361,6 +400,10 @@ XG_TEST(RenderPresent, DecisionIsPureAndDoesNotTouchInput) {
 XG_TEST(RenderPresent, BadInputRejectedWithoutWritingOut) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_VSYNC;
     in.intervalNs = kIntervalNs;
     in.nowNs = 100;
@@ -409,7 +452,7 @@ XG_TEST(RenderPresent, BackendVsyncSkipsInsideInterval) {
     XgPresentConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = fakeClock;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
     CHECK_EQ(XgBackend_SetPresentMode(backend, XG_PRESENT_VSYNC), XG_OK);
 
@@ -441,7 +484,7 @@ XG_TEST(RenderPresent, BackendModeChangeTakesEffect) {
     XgPresentConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = fakeClock;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
 
     const FrameFixture fixture = makeFrame();
@@ -542,11 +585,11 @@ XG_TEST(RenderPresent, BackendStatsRejectBadParams) {
     XgPresentConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = fakeClock;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(XG_HANDLE_NULL, &cfg), XG_BAD_PARAM);
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
-    /* 间隔非正 ⇒ 取缺省（不猜、不静默用 0）。 */
-    cfg.intervalNs = 0;
+    /* 刷新率未知（<= 0）⇒ 取缺省 60 Hz（不猜、不静默用 0）。 */
+    cfg.env.refreshHz = 0.0f;
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
 
     CHECK_EQ(XgRenderBackend_Destroy(backend), XG_OK);
@@ -562,6 +605,10 @@ XG_TEST(RenderPresent, BackendStatsRejectBadParams) {
 XG_TEST(RenderPresent, OutOfRangeModeRejectedWithoutUndefinedBehavior) {
     XgPresentInput in;
     memset(&in, 0, sizeof(in));
+    /* 决策输入的**两项节奏事实**（W-VSYNC）：本帧**有内容** ＋ **有垂直同步能力**
+     * ⇒ 走"正常路径"（无内容 ⇒ 跳帧；无垂直同步能力 ⇒ 降级为立即呈现）。 */
+    in.hasContent = true;
+    in.hasVsync = true;
     in.mode = XG_PRESENT_VSYNC;
     in.intervalNs = kIntervalNs;
     in.nowNs = 100;
@@ -605,7 +652,7 @@ XG_TEST(RenderPresent, SetPresentModeRejectsOutOfRangeAndKeepsPathAlive) {
     XgPresentConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = fakeClock;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
     CHECK_EQ(XgBackend_SetPresentMode(backend, XG_PRESENT_VSYNC), XG_OK);
 
@@ -664,7 +711,7 @@ XG_TEST(RenderPresent, NegativeClockReadingDoesNotPoisonPath) {
     XgPresentConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.clock = negativeClock;
-    cfg.intervalNs = kIntervalNs;
+    cfg.env = injectedEnv();
     CHECK_EQ(XgRenderPresent_Configure(backend, &cfg), XG_OK);
     CHECK_EQ(XgBackend_SetPresentMode(backend, XG_PRESENT_VSYNC), XG_OK);
 

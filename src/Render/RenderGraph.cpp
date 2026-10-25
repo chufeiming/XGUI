@@ -25,18 +25,28 @@
  *      XG_RENDER_GRAPH_CYCLE（SERIOUS），由上层修正场景，而不是让后端去猜。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、render/paintcmd、render/rendergraph
- *  导出:   XgRenderGraph_Create/Build/ResolveBarriers/AskPassCount/AskPass
+ *  导出:   XgRenderGraph_Create/Build/ResolveBarriers/AskPassCount/AskPass、
+ *          XgRender_AskGraphCommandCount
  *  不变量: pass 的依赖关系无环；同一资源在同一 pass 内不被"先写后读"；
- *          屏障序列与 pass 顺序一致；pass 数 <= XG_PAINT_MAX_LAYERS*2+1
+ *          屏障序列与 pass 顺序一致；pass 数 <= XG_PAINT_MAX_LAYERS*2+1；
+ *          构帧的命令总数恒等于命令流的条数（cmdTotal）
  *  线程:   ctx-confined（一个渲染图同一时刻仅一个线程使用）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L4 渲染层真实实现）
  *      2026-10-23  rev2  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-25  rev3  记录构帧的**命令总数**并增补层内读点
+ *                      XgRender_AskGraphCommandCount（帧调度判"本帧有无内容"；
+ *                      pass 数恒 >= 1 ⇒ 不能当"有无内容"的判据，W-VSYNC）
  *============================================================================*/
 #include "XGUI/Render/RenderGraph.h"
 
 #include <string.h>
+
+/* ⚠ **必须包含声明头**：`XgRender_AskGraphCommandCount` 在层内头里带
+ *   `extern "C"` ⇒ 定义处若看不到该声明 ⇒ 定义拿到 **C++ 链接名** ⇒ 调用方
+ *   按 C 链接名找 ⇒ **链接期 undefined reference**（符号在、名字对不上）。 */
+#include "Render/Internal/Rasterizer.h"
 
 #include "XGUI/Core/Diag.h"
 #include "XGUI/Core/Handle.h"
@@ -72,6 +82,7 @@ struct XgRenderGraphImpl {
     uint32_t            useCount;
     uint32_t            useCap;
     uint32_t            barrierCount;
+    uint32_t            cmdTotal;   ///< 构帧时的**命令总数**（"本帧有无内容"的判据）
     bool                built;
 };
 
@@ -228,7 +239,14 @@ XgStatus XgRenderGraph_Build(XgRenderGraph* graph, const XgPaintCmdStream* strea
     impl->passCount = 0u;
     impl->useCount = 0u;
     impl->barrierCount = 0u;
+    impl->cmdTotal = 0u;
     impl->built = false;
+
+    /* ⚠ **命令总数**（不是 pass 数）：pass 数恒 >= 1（Build 总会开一个 SCENE
+     *   pass）⇒ 用 pass 数判"本帧有无内容"**恒为有内容** ⇒ 判据无牙；而
+     *   `stream->count` 才是"这一帧画了多少条命令"的事实源 ⇒ 记下来供帧调度
+     *   读（XgRender_AskGraphCommandCount，层内入口）。 */
+    impl->cmdTotal = stream->count;
 
     /* 层栈：合成层的包围盒（设备空间）。层深度上限由命令流自身保证。 */
     XgRectI layerStack[XG_PAINT_MAX_LAYERS];
@@ -317,6 +335,15 @@ XgStatus XgRenderGraph_AskPassCount(const XgRenderGraph* graph, uint32_t* count)
         return XG_BAD_PARAM;
     }
     *count = graph->impl.passCount;
+    return XG_OK;
+}
+
+XgStatus XgRender_AskGraphCommandCount(const XgRenderGraph* graph, uint32_t* out) {
+    if (graph == nullptr || out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    /* ⚠ 失败不写出参：上面的 BAD_PARAM 在写 *out 之前返回（E0 通则）。 */
+    *out = graph->impl.cmdTotal;
     return XG_OK;
 }
 
