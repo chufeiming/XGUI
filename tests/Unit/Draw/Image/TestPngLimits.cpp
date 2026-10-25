@@ -25,6 +25,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L2 内置 PNG 解码器的对抗路径测试）
+ *      2026-10-25  rev2  补**新增格式变体**的炸弹限额负例（调色板 / 16 位 /
+ *                    隔行 / 灰度+A / 解压炸弹）
  *============================================================================*/
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -424,4 +426,123 @@ XG_TEST(DrawPngRegistry, DuplicateRegistrationStillReportsAlreadyExists) {
     /* 第一次成功（或已被同名占用），第二次**必须**是 XG_ALREADY_EXISTS */
     CHECK(first == XG_OK || first == XG_ALREADY_EXISTS);
     CHECK_EQ(second, XG_ALREADY_EXISTS);
+}
+
+/* ── 新增格式变体**同样**受炸弹限额保护 ────────────────────────────────
+ * 每种变体都要有自己的"声明巨大尺寸"负例：限额闸门读的是 IHDR 声明，
+ * 与色彩类型/位深/隔行无关 ⇒ 变体若绕过了某条闸门，这里必红。
+ * ---------------------------------------------------------------------- */
+
+/// 造一张"只声明尺寸"的 PNG（IHDR 任意 + 极小 IDAT）：用于限额负例。
+///
+/// ⚠ **不能走夹具的行数据路径**：夹具的 `adam7Groups` 会按 `spec.height` 遍历
+///   行数组 ⇒ 声明 1e9 行而只给 1 行会**越界**（实测直接 abort）。而限额负例
+///   要的正是"声明尺寸与实际数据量无关" ⇒ 这里手工拼字节。
+std::vector<uint8_t> declaredSizePng(uint32_t width, uint32_t height, uint8_t colorType,
+                                     uint8_t bitDepth, uint8_t interlace) {
+    std::vector<uint8_t> out = pngfix::signature();
+    std::vector<uint8_t> ihdr(13, 0u);
+    ihdr[0] = static_cast<uint8_t>((width >> 24) & 0xFFu);
+    ihdr[1] = static_cast<uint8_t>((width >> 16) & 0xFFu);
+    ihdr[2] = static_cast<uint8_t>((width >> 8) & 0xFFu);
+    ihdr[3] = static_cast<uint8_t>(width & 0xFFu);
+    ihdr[4] = static_cast<uint8_t>((height >> 24) & 0xFFu);
+    ihdr[5] = static_cast<uint8_t>((height >> 16) & 0xFFu);
+    ihdr[6] = static_cast<uint8_t>((height >> 8) & 0xFFu);
+    ihdr[7] = static_cast<uint8_t>(height & 0xFFu);
+    ihdr[8] = bitDepth;
+    ihdr[9] = colorType;
+    ihdr[10] = 0u;
+    ihdr[11] = 0u;
+    ihdr[12] = interlace;
+    pngfix::appendChunkData(out, "IHDR", ihdr);
+    if (colorType == 3u) {
+        pngfix::appendChunkData(out, "PLTE", std::vector<uint8_t>{255u, 0u, 0u});
+    }
+    /* 极小 IDAT（空的 zlib 流）：内容不合法也无妨 —— 限额闸门在解码之前生效 */
+    pngfix::appendChunkData(out, "IDAT", pngfix::zlibStored(std::vector<uint8_t>()));
+    pngfix::appendChunkData(out, "IEND", std::vector<uint8_t>());
+    return out;
+}
+
+/// 断言"声明巨大尺寸的变体 PNG"在**任何分配之前**被限额拒绝。
+void checkHugeVariantRejected(const std::vector<uint8_t>& bomb) {
+    CHECK(bomb.size() < 4096u);
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(1u << 20, &arena), XG_OK);
+    size_t usedBefore = 0u;
+    size_t usedAfter = 0u;
+    XgArena_AskUsage(arena, &usedBefore, nullptr);
+    XgImageData* image = nullptr;
+    const XgStatus st = XgImage_Decode(bomb.data(), bomb.size(), nullptr, arena, &image);
+    XgArena_AskUsage(arena, &usedAfter, nullptr);
+    CHECK_EQ(st, XG_DRAW_IMAGE_LIMIT);
+    CHECK(image == nullptr);
+    CHECK_EQ(usedAfter, usedBefore);
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(DrawPngLimit, HugeDeclaredSizeInPaletteVariantIsRejected) {
+    checkHugeVariantRejected(declaredSizePng(1000000000u, 1000000000u, 3u, 8u, 0u));
+}
+
+XG_TEST(DrawPngLimit, HugeDeclaredSizeInSixteenBitVariantIsRejected) {
+    checkHugeVariantRejected(declaredSizePng(1000000000u, 1000000000u, 6u, 16u, 0u));
+}
+
+XG_TEST(DrawPngLimit, HugeDeclaredSizeInInterlacedVariantIsRejected) {
+    checkHugeVariantRejected(declaredSizePng(1000000000u, 1000000000u, 6u, 8u, 1u));
+}
+
+XG_TEST(DrawPngLimit, HugeDeclaredSizeInGrayAlphaVariantIsRejected) {
+    checkHugeVariantRejected(declaredSizePng(1000000000u, 1000000000u, 4u, 8u, 0u));
+}
+
+XG_TEST(DrawPngLimit, PixelCountOverLimitIsRejectedForSixteenBitVariant) {
+    /* 16 位 RGBA 的 2×2 图：像素总数 4 ⇒ 用 maxPixels = 2 拦住 */
+    pngfix::Spec spec;
+    spec.width = 2u;
+    spec.height = 2u;
+    spec.colorType = 6u;
+    spec.bitDepth = 16u;
+    spec.channels = 8u;
+    std::vector<std::vector<uint8_t>> rows;
+    rows.push_back(std::vector<uint8_t>(16u, 0u));
+    rows.push_back(std::vector<uint8_t>(16u, 0u));
+    const std::vector<uint8_t> png = pngfix::build(spec, rows);
+
+    XgDecodeLimits limits;
+    CHECK_EQ(XgImage_AskDefaultLimits(&limits), XG_OK);
+    limits.maxPixels = 2u;
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(1u << 20, &arena), XG_OK);
+    size_t usedBefore = 0u;
+    size_t usedAfter = 0u;
+    XgArena_AskUsage(arena, &usedBefore, nullptr);
+    XgImageData* image = nullptr;
+    const XgStatus st = XgImage_Decode(png.data(), png.size(), &limits, arena, &image);
+    XgArena_AskUsage(arena, &usedAfter, nullptr);
+    CHECK_EQ(st, XG_DRAW_IMAGE_LIMIT);
+    CHECK(image == nullptr);
+    CHECK_EQ(usedAfter, usedBefore);
+    XgArena_Destroy(arena);
+}
+
+XG_TEST(DrawPngLimit, DecompressionBombIsRejectedForPaletteVariant) {
+    /* 调色板变体 + 巨量 IDAT：解压输出的上限由"声明尺寸算出的原始字节数"决定
+     * ⇒ 体积很小但声明巨大 ⇒ 仍在分配前被拒。 */
+    const std::vector<uint8_t> png = declaredSizePng(100000u, 100000u, 3u, 8u, 0u);
+
+    XgArena* arena = nullptr;
+    CHECK_EQ(XgArena_Create(1u << 20, &arena), XG_OK);
+    size_t usedBefore = 0u;
+    size_t usedAfter = 0u;
+    XgArena_AskUsage(arena, &usedBefore, nullptr);
+    XgImageData* image = nullptr;
+    const XgStatus st = XgImage_Decode(png.data(), png.size(), nullptr, arena, &image);
+    XgArena_AskUsage(arena, &usedAfter, nullptr);
+    CHECK_EQ(st, XG_DRAW_IMAGE_LIMIT);
+    CHECK(image == nullptr);
+    CHECK_EQ(usedAfter, usedBefore);
+    XgArena_Destroy(arena);
 }

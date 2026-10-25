@@ -23,6 +23,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L2 内置 PNG 解码器的单元测试夹具）
+ *      2026-10-25  rev2  加 packSamples（亚字节位深 1/2/4 位的样本打包）
  *============================================================================*/
 #ifndef XGUI_TESTS_UNIT_DRAW_IMAGE_PNGFIXTURE_H
 #define XGUI_TESTS_UNIT_DRAW_IMAGE_PNGFIXTURE_H
@@ -284,6 +285,49 @@ inline std::vector<uint8_t> build(const Spec& spec,
     }
     if (!spec.omitIend) {
         appendChunk(out, "IEND", nullptr, 0u);
+    }
+    return out;
+}
+
+/// 把样本按位深**打包**成一行字节（亚字节位深：1/2/4 位 ⇒ 每字节 8/4/2 个样本）。
+///
+/// @param[in] samples  样本值（1/2/4/8 位时取低 bitDepth 位；16 位取全 16 位）。
+/// @param[in] bitDepth 位深（1/2/4/8/16）。
+/// @return 打包后的行字节（长度 = ceil(样本数 × bitDepth / 8)）。
+///
+/// ⚠ **打包顺序必须与解码器一致**：PNG 的亚字节样本是**高位在前**
+///   （每字节从最高位开始放），本函数与层内解码器的取样位序严格对应。
+inline std::vector<uint8_t> packSamples(const std::vector<uint32_t>& samples, uint8_t bitDepth) {
+    std::vector<uint8_t> out;
+    if (bitDepth == 16u) {
+        for (uint32_t s : samples) {
+            out.push_back(static_cast<uint8_t>((s >> 8) & 0xFFu));
+            out.push_back(static_cast<uint8_t>(s & 0xFFu));
+        }
+        return out;
+    }
+    if (bitDepth == 8u) {
+        for (uint32_t s : samples) {
+            out.push_back(static_cast<uint8_t>(s & 0xFFu));
+        }
+        return out;
+    }
+    const uint32_t perByte = 8u / static_cast<uint32_t>(bitDepth);
+    const uint32_t mask = (1u << static_cast<uint32_t>(bitDepth)) - 1u;
+    uint8_t acc = 0u;
+    uint32_t filled = 0u;
+    for (uint32_t s : samples) {
+        const uint32_t shift = 8u - static_cast<uint32_t>(bitDepth) * (filled + 1u);
+        acc = static_cast<uint8_t>(acc | static_cast<uint8_t>((s & mask) << shift));
+        filled += 1u;
+        if (filled == perByte) {
+            out.push_back(acc);
+            acc = 0u;
+            filled = 0u;
+        }
+    }
+    if (filled != 0u) {
+        out.push_back(acc);
     }
     return out;
 }
