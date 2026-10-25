@@ -1,0 +1,2809 @@
+XGUI/App/Application.h	FUNC	XgApplication_AskConfig	XgApplication app, XgAppConfig* out
+XGUI/App/Application.h	FUNC	XgApplication_AskLoop	XgApplication app, XgLoop** out
+XGUI/App/Application.h	FUNC	XgApplication_Create	const XgAppConfig* config, XgApplication* out
+XGUI/App/Application.h	FUNC	XgApplication_Destroy	XgApplication app
+XGUI/App/Application.h	FUNC	XgApplication_ProcessEvents	XgApplication app
+XGUI/App/Application.h	FUNC	XgApplication_SetConfig	XgApplication app, const XgAppConfig* config
+XGUI/App/Application.h	STRUCT	XgAppConfig	appName	const char*
+XGUI/App/Application.h	STRUCT	XgAppConfig	argc	int32_t
+XGUI/App/Application.h	STRUCT	XgAppConfig	orgName	const char*
+XGUI/App/Application.h	STRUCT	XgAppConfig	platformName	const char*
+XGUI/App/Application.h	STRUCT	XgAppConfig	reserved	int32_t
+XGUI/App/Application.h	STRUCT	XgAppConfig	structSize	int32_t
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_FEW	3
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_MANY	4
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_ONE	1
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_OTHER	5
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_TWO	2
+XGUI/App/Locale.h	ENUM	XgPluralCategory	XG_PLURAL_ZERO	0
+XGUI/App/Locale.h	ENUM	XgTextStretch	XG_STRETCH_AUTO	3
+XGUI/App/Locale.h	ENUM	XgTextStretch	XG_STRETCH_CONDENSE	2
+XGUI/App/Locale.h	ENUM	XgTextStretch	XG_STRETCH_EXPAND	1
+XGUI/App/Locale.h	ENUM	XgTextStretch	XG_STRETCH_NONE	0
+XGUI/App/Locale.h	FUNC	XgLocale_AskCalendar	XgLocale locale, const char* language, const char** out
+XGUI/App/Locale.h	FUNC	XgLocale_AskCaretPolicy	XgLocale locale, const char* language, int32_t* out
+XGUI/App/Locale.h	FUNC	XgLocale_AskCurrent	XgLocale locale, XgLocaleDesc* out
+XGUI/App/Locale.h	FUNC	XgLocale_AskDirection	XgLocale locale, int32_t* direction
+XGUI/App/Locale.h	FUNC	XgLocale_AskGeneration	XgLocale locale, uint64_t* generation
+XGUI/App/Locale.h	FUNC	XgLocale_AskInputProfile	XgLocale locale, const char* language, XgLocaleDesc* out
+XGUI/App/Locale.h	FUNC	XgLocale_AskMissing	XgLocale locale, const char* key, bool* found
+XGUI/App/Locale.h	FUNC	XgLocale_AskPluralCategory	XgLocale locale, const char* language, double n, int32_t* out
+XGUI/App/Locale.h	FUNC	XgLocale_AskTextStretch	XgLocale locale, const char* language, int32_t* out
+XGUI/App/Locale.h	FUNC	XgLocale_ClearDirectionOverride	XgLocale locale
+XGUI/App/Locale.h	FUNC	XgLocale_Close	XgLocale locale
+XGUI/App/Locale.h	FUNC	XgLocale_FormatDateTime	XgLocale locale, int32_t y, int32_t m, int32_t d, int32_t h, int32_t mi, int32_t s, const char* style, char* buf, int32_t cap, int32_t* len
+XGUI/App/Locale.h	FUNC	XgLocale_FormatNumber	XgLocale locale, double value, const char* style, char* buf, int32_t cap, int32_t* len
+XGUI/App/Locale.h	FUNC	XgLocale_Open	const XgLocaleDesc* desc, XgLocale* out
+XGUI/App/Locale.h	FUNC	XgLocale_RegisterChangeCallback	XgLocale locale, XgLocaleChangedFn fn, void* user
+XGUI/App/Locale.h	FUNC	XgLocale_SetCurrent	XgLocale locale, const char* language
+XGUI/App/Locale.h	FUNC	XgLocale_SetDirection	XgLocale locale, int32_t direction
+XGUI/App/Locale.h	MACRO	XG_DIRECTION_AUTO	2
+XGUI/App/Locale.h	MACRO	XG_DIRECTION_LTR	0
+XGUI/App/Locale.h	MACRO	XG_DIRECTION_RTL	1
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	direction	int32_t
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	language	const char*
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	region	const char*
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	reserved	int32_t
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	script	const char*
+XGUI/App/Locale.h	STRUCT	XgLocaleDesc	structSize	int32_t
+XGUI/App/Loop.h	ENUM	XgLoopResult	XG_LOOP_ERROR	3
+XGUI/App/Loop.h	ENUM	XgLoopResult	XG_LOOP_EVENT	1
+XGUI/App/Loop.h	ENUM	XgLoopResult	XG_LOOP_IDLE	0
+XGUI/App/Loop.h	ENUM	XgLoopResult	XG_LOOP_QUIT	2
+XGUI/App/Loop.h	FUNC	XgLoop_Create	XgLoop** out
+XGUI/App/Loop.h	FUNC	XgLoop_Destroy	XgLoop* loop
+XGUI/App/Loop.h	FUNC	XgLoop_ProcessEvents	XgLoop* loop, int32_t maxEvents, int32_t* processed
+XGUI/App/Loop.h	FUNC	XgLoop_ProcessOnce	XgLoop* loop, int32_t timeoutMs, XgLoopResult* result
+XGUI/App/Loop.h	FUNC	XgLoop_Quit	XgLoop* loop
+XGUI/App/Loop.h	FUNC	XgLoop_QuitRequested	XgLoop* loop
+XGUI/App/Loop.h	FUNC	XgLoop_Run	XgLoop* loop
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_A11Y_BRIDGE	4
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_COUNT	6
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_IMAGE_DECODER	2
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_LAYOUT_MGR	5
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_PLATFORM	0
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_TEXT_SHAPING	1
+XGUI/App/Plugin.h	ENUM	XgExtensionPoint	XG_EXTENSION_POINT_THEME	3
+XGUI/App/Plugin.h	FUNC	XgPlugin_AskCapability	XgPluginId plugin, uint32_t* caps
+XGUI/App/Plugin.h	FUNC	XgPlugin_AskExtension	XgExtensionPoint point, const void** impl, uint32_t* implSize
+XGUI/App/Plugin.h	FUNC	XgPlugin_RegisterCapability	XgPluginId plugin, uint32_t caps
+XGUI/App/Plugin.h	FUNC	XgPlugin_RegisterExtension	XgPluginId plugin, XgExtensionPoint point, const void* impl, uint32_t implSize
+XGUI/App/Plugin.h	STRUCT	XgHostApi	abiVersion	uint32_t
+XGUI/App/Plugin.h	STRUCT	XgHostApi	alloc	void*(*)(size_t size)
+XGUI/App/Plugin.h	STRUCT	XgHostApi	log	void(*)(int32_t level,const char*msg)
+XGUI/App/Plugin.h	STRUCT	XgHostApi	queryCap	int32_t(*)(uint32_t capId)
+XGUI/App/Plugin.h	STRUCT	XgHostApi	release	void(*)(void*ptr)
+XGUI/App/Plugin.h	STRUCT	XgHostApi	size	uint32_t
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	abiVersion	uint32_t
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	author	const char*
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	name	const char*
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	providedCaps	uint32_t
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	requiredCaps	uint32_t
+XGUI/App/Plugin.h	STRUCT	XgPluginDesc	version	const char*
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_BASELINE	2
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_COUNT	4
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_EXTENDED	3
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_PORTABLE	1
+XGUI/App/PluginAbi.h	ENUM	XgArchLevel	XG_ARCH_UNKNOWN	0
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_ARCH_UNKNOWN	5
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_ARCH_UNSUPPORTED	6
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_CAPABILITY_MISSING	7
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_COUNT	10
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_METADATA_CONFLICT	3
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_NONE	0
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_POLICY	9
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_STRUCT_TOO_SMALL	4
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_SYMBOL_MISSING	8
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_VERSION_INCOMPATIBLE	1
+XGUI/App/PluginAbi.h	ENUM	XgPluginReject	XG_PLUGIN_REJECT_VERSION_TOO_NEW	2
+XGUI/App/PluginAbi.h	FUNC	XgPluginAbi_Explain	uint32_t reason
+XGUI/App/PluginAbi.h	FUNC	XgPluginAbi_Verify	uint32_t hostAbiVersion, uint32_t hostArchLevel, uint32_t hostCaps, const XgPluginAbiInfo* info, const XgPluginDesc* desc, XgPluginAbiVerdict* verdict
+XGUI/App/PluginAbi.h	MACRO	XG_PLUGIN_ABI_INFO_SYMBOL	"xg_plugin_abi_info_v1"
+XGUI/App/PluginAbi.h	MACRO	XG_PLUGIN_ENTRY_SYMBOL	"xg_plugin_entry_v1"
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	abiVersion	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	archLevel	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	flags	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiInfo	structSize	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	archLevel	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	hostAbiVersion	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	missingCaps	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	pluginAbiVersion	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	providedExtensions	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	rejectReason	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	requiredCaps	uint32_t
+XGUI/App/PluginAbi.h	STRUCT	XgPluginAbiVerdict	structSize	uint32_t
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_FONT	2
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_KIND_IMAGE	1
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_LAYOUT	5
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_RAW	7
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_STYLE	3
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_TEXT	6
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_THEME	4
+XGUI/App/Resource.h	ENUM	XgResourceKind	XG_RESOURCE_UNKNOWN	0
+XGUI/App/Resource.h	FUNC	XgResource_Close	XgResourceBundle bundle
+XGUI/App/Resource.h	FUNC	XgResource_Find	const char* path, XgResourceKind* kind
+XGUI/App/Resource.h	FUNC	XgResource_Mount	XgResourceBundle bundle
+XGUI/App/Resource.h	FUNC	XgResource_Open	const char* path, XgResourceBundle* out
+XGUI/App/Resource.h	FUNC	XgResource_ReadBytes	const char* path, void* buf, int32_t cap, int32_t* len
+XGUI/App/Resource.h	FUNC	XgResource_Unmount	XgResourceBundle bundle
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_ACCESSIBLE	14
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_ACCESSIBLE_ROLE	17
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_APPLICATION	16
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_CURSOR	12
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_FONT	8
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_IMAGE	9
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_IME_CTX	13
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_INVALID	0
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_ITEM	3
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_LAYOUT	6
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_OBJECT	1
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_PAINTER	11
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_STYLESHEET	7
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_SURFACE	5
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_TEXTURE	10
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_TIMER	15
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_VIEW	18
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_WIDGET	2
+XGUI/Core/Class.h	ENUM	XgClass	XG_CLASS_WINDOW	4
+XGUI/Core/Class.h	FUNC	XgClass_IsWidget	XgClass cls
+XGUI/Core/Class.h	FUNC	XgClass_Text	XgClass cls
+XGUI/Core/Class.h	FUNC	XgObject_Affinity	XgObject obj, XgThreadId* out
+XGUI/Core/Class.h	FUNC	XgObject_Class	XgObject obj, XgClass* out
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_DEBUG	1
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_ERROR	4
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_FATAL	5
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_INFO	2
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_TRACE	0
+XGUI/Core/Diag.h	ENUM	XgDiagLevel	XG_DIAG_WARN	3
+XGUI/Core/Diag.h	FUNC	XgDiag_Emit	XgDiagLevel level, XgStatus status, const char* message, const char* file, int32_t line
+XGUI/Core/Diag.h	FUNC	XgDiag_Fail	const char* cond, XgStatus status, const char* file, int32_t line
+XGUI/Core/Diag.h	FUNC	XgDiag_SetHandler	XgDiagFn fn, void* user
+XGUI/Core/Diag.h	FUNC	XgDiag_SetLevel	XgDiagLevel level
+XGUI/Core/Diag.h	MACRO	XG_ASSERT_VOID	(cond) \
+XGUI/Core/Diag.h	MACRO	XG_CHECK	(cond, status) \
+XGUI/Core/Diag.h	MACRO	XG_PROPAGATE	(st) \
+XGUI/Core/Diag.h	MACRO	XG_STATIC_ASSERT	(cond, msg) typedef char xgStaticAssert_##__LINE__[(cond) ? 1 : -1]
+XGUI/Core/Diag.h	MACRO	XG_UNREACHABLE	() \
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	file	const char*
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	level	XgDiagLevel
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	line	int32_t
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	message	const char*
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	segment	int32_t
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	status	XgStatus
+XGUI/Core/Diag.h	STRUCT	XgDiagRecord	threadId	uint32_t
+XGUI/Core/Handle.h	FUNC	XgHandle_AskGen	XgHandle h
+XGUI/Core/Handle.h	FUNC	XgHandle_AskPartition	XgHandle h
+XGUI/Core/Handle.h	FUNC	XgHandle_AskSlot	XgHandle h
+XGUI/Core/Handle.h	FUNC	XgHandle_Equal	XgHandle a, XgHandle b
+XGUI/Core/Handle.h	FUNC	XgHandle_IsNull	XgHandle h
+XGUI/Core/Handle.h	FUNC	XgHandle_Make	uint32_t slot, uint8_t gen, uint32_t partition
+XGUI/Core/Handle.h	MACRO	XG_HANDLE_GEN_BITS	8
+XGUI/Core/Handle.h	MACRO	XG_HANDLE_NULL	((XgHandle)0)
+XGUI/Core/Handle.h	MACRO	XG_HANDLE_PARTITION_BITS	24
+XGUI/Core/Handle.h	MACRO	XG_HANDLE_SLOT_BITS	32
+XGUI/Core/Mem.h	FUNC	XgArena_Alloc	XgArena* arena, size_t size, void** out
+XGUI/Core/Mem.h	FUNC	XgArena_AskUsage	const XgArena* arena, size_t* used, size_t* peak
+XGUI/Core/Mem.h	FUNC	XgArena_Create	size_t capacity, XgArena** out
+XGUI/Core/Mem.h	FUNC	XgArena_Destroy	XgArena* arena
+XGUI/Core/Mem.h	FUNC	XgArena_Reset	XgArena* arena
+XGUI/Core/Mem.h	FUNC	XgArena_SetCapacity	XgArena* arena, size_t capacity
+XGUI/Core/Mem.h	FUNC	XgMem_Alloc	size_t size, void** out
+XGUI/Core/Mem.h	FUNC	XgMem_Free	void* ptr
+XGUI/Core/Mem.h	FUNC	XgMem_Realloc	void* ptr, size_t size, void** out
+XGUI/Core/Mem.h	FUNC	XgMem_ResetStats	void
+XGUI/Core/Mem.h	FUNC	XgMem_SetAllocator	XgAllocFn fn, void* user
+XGUI/Core/Mem.h	FUNC	XgMem_Stats	XgMemStats* out
+XGUI/Core/Mem.h	STRUCT	XgMemStats	allocCount	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	arenaCount	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	arenaLiveBytes	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	freeCount	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	liveBytes	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	overLimitCount	int64_t
+XGUI/Core/Mem.h	STRUCT	XgMemStats	peakBytes	int64_t
+XGUI/Core/Scope.h	FUNC	XgScope_Pop	void
+XGUI/Core/Scope.h	FUNC	XgScope_Push	XgScopeEpoch* out
+XGUI/Core/Scope.h	FUNC	XgScope_Register	XgHandle h, XgScopeDestroyFn destroy, void* user
+XGUI/Core/Scope.h	MACRO	XG_SCOPE_MAX_DEPTH	8u
+XGUI/Core/Scope.h	MACRO	XG_SCOPE_NO_EPOCH	((XgScopeEpoch)0)
+XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_FATAL	3
+XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_MILD	1
+XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_NONE	0
+XGUI/Core/Status.h	ENUM	XgSeverity	XG_SEV_SERIOUS	2
+XGUI/Core/Status.h	FUNC	XgStatus_Number	XgStatus st
+XGUI/Core/Status.h	FUNC	XgStatus_Segment	XgStatus st
+XGUI/Core/Status.h	FUNC	XgStatus_Severity	XgStatus st
+XGUI/Core/Status.h	FUNC	XgStatus_Text	XgStatus st
+XGUI/Core/Status.h	MACRO	XG_A11Y_MAPPING_MISSING	XG_MAKE_STATUS(XG_SEG_A11Y, 4)
+XGUI/Core/Status.h	MACRO	XG_A11Y_NOT_REGISTERED	XG_MAKE_STATUS(XG_SEG_A11Y, 5)
+XGUI/Core/Status.h	MACRO	XG_A11Y_NO_SEMANTIC	XG_MAKE_STATUS(XG_SEG_A11Y, 1)
+XGUI/Core/Status.h	MACRO	XG_A11Y_ROLE_LOCKED	XG_MAKE_STATUS(XG_SEG_A11Y, 6)
+XGUI/Core/Status.h	MACRO	XG_A11Y_TREE_BROKEN	XG_MAKE_STATUS(XG_SEG_A11Y, 2)
+XGUI/Core/Status.h	MACRO	XG_A11Y_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_A11Y, 3)
+XGUI/Core/Status.h	MACRO	XG_ALREADY_EXISTS	XG_MAKE_STATUS(XG_SEG_CORE, 14)
+XGUI/Core/Status.h	MACRO	XG_APP_IO_OPEN_FAILED	XG_MAKE_STATUS(XG_SEG_APP, 1)
+XGUI/Core/Status.h	MACRO	XG_BAD_PARAM	XG_MAKE_STATUS(XG_SEG_CORE, 1)
+XGUI/Core/Status.h	MACRO	XG_BUSY	XG_MAKE_STATUS(XG_SEG_CORE, 17)
+XGUI/Core/Status.h	MACRO	XG_CANCELLED	XG_MAKE_STATUS(XG_SEG_CORE, 11)
+XGUI/Core/Status.h	MACRO	XG_DRAW_DEGENERATE	XG_MAKE_STATUS(XG_SEG_DRAW, 5)
+XGUI/Core/Status.h	MACRO	XG_DRAW_EMPTY_PATH	XG_MAKE_STATUS(XG_SEG_DRAW, 1)
+XGUI/Core/Status.h	MACRO	XG_DRAW_IMAGE_DECODE	XG_MAKE_STATUS(XG_SEG_DRAW, 3)
+XGUI/Core/Status.h	MACRO	XG_DRAW_IMAGE_LIMIT	XG_MAKE_STATUS(XG_SEG_DRAW, 4)
+XGUI/Core/Status.h	MACRO	XG_DRAW_IMAGE_OFFSET	XG_MAKE_STATUS(XG_SEG_DRAW, 6)
+XGUI/Core/Status.h	MACRO	XG_DRAW_UNSUPPORTED_BLEND	XG_MAKE_STATUS(XG_SEG_DRAW, 2)
+XGUI/Core/Status.h	MACRO	XG_INPUT_CLIPBOARD_BUSY	XG_MAKE_STATUS(XG_SEG_INPUT, 4)
+XGUI/Core/Status.h	MACRO	XG_INPUT_EVENT_REJECTED	XG_MAKE_STATUS(XG_SEG_INPUT, 10)
+XGUI/Core/Status.h	MACRO	XG_INPUT_GESTURE_REJECTED	XG_MAKE_STATUS(XG_SEG_INPUT, 9)
+XGUI/Core/Status.h	MACRO	XG_INPUT_IME_REJECTED	XG_MAKE_STATUS(XG_SEG_INPUT, 3)
+XGUI/Core/Status.h	MACRO	XG_INPUT_IME_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_INPUT, 8)
+XGUI/Core/Status.h	MACRO	XG_INPUT_KEY_UNMAPPED	XG_MAKE_STATUS(XG_SEG_INPUT, 6)
+XGUI/Core/Status.h	MACRO	XG_INPUT_NO_DEVICE	XG_MAKE_STATUS(XG_SEG_INPUT, 1)
+XGUI/Core/Status.h	MACRO	XG_INPUT_NO_IME	XG_MAKE_STATUS(XG_SEG_INPUT, 2)
+XGUI/Core/Status.h	MACRO	XG_INPUT_PHASE_INVALID	XG_MAKE_STATUS(XG_SEG_INPUT, 7)
+XGUI/Core/Status.h	MACRO	XG_INPUT_QUEUE_OVERFLOW	XG_MAKE_STATUS(XG_SEG_INPUT, 5)
+XGUI/Core/Status.h	MACRO	XG_INPUT_TOUCH_LIMIT	XG_MAKE_STATUS(XG_SEG_INPUT, 11)
+XGUI/Core/Status.h	MACRO	XG_IN_USE	XG_MAKE_STATUS(XG_SEG_CORE, 8)
+XGUI/Core/Status.h	MACRO	XG_LAYOUT_CYCLE	XG_MAKE_STATUS(XG_SEG_LAYOUT, 1)
+XGUI/Core/Status.h	MACRO	XG_LAYOUT_DEPTH_LIMIT	XG_MAKE_STATUS(XG_SEG_LAYOUT, 3)
+XGUI/Core/Status.h	MACRO	XG_LAYOUT_INFEASIBLE	XG_MAKE_STATUS(XG_SEG_LAYOUT, 2)
+XGUI/Core/Status.h	MACRO	XG_MAKE_STATUS	(seg, no) (((int32_t)(seg) << 16) | (int32_t)(no))
+XGUI/Core/Status.h	MACRO	XG_NOT_FOUND	XG_MAKE_STATUS(XG_SEG_CORE, 13)
+XGUI/Core/Status.h	MACRO	XG_NOT_IMPLEMENTED	XG_MAKE_STATUS(XG_SEG_CORE, 5)
+XGUI/Core/Status.h	MACRO	XG_OK	((XgStatus)0)
+XGUI/Core/Status.h	MACRO	XG_OOM	XG_MAKE_STATUS(XG_SEG_CORE, 2)
+XGUI/Core/Status.h	MACRO	XG_OVERFLOW	XG_MAKE_STATUS(XG_SEG_CORE, 6)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_BACKEND_FAIL	XG_MAKE_STATUS(XG_SEG_PLATFORM, 3)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_BACKEND_MISMATCH	XG_MAKE_STATUS(XG_SEG_PLATFORM, 11)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_CLIPBOARD_UNAVAILABLE	XG_MAKE_STATUS(XG_SEG_PLATFORM, 10)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_CURSOR_UNAVAILABLE	XG_MAKE_STATUS(XG_SEG_PLATFORM, 9)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_DISPLAY_CHANGED	XG_MAKE_STATUS(XG_SEG_PLATFORM, 12)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_INPUT_CONTEXT_FAIL	XG_MAKE_STATUS(XG_SEG_PLATFORM, 15)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_NO_BACKEND	XG_MAKE_STATUS(XG_SEG_PLATFORM, 13)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_NO_DISPLAY	XG_MAKE_STATUS(XG_SEG_PLATFORM, 1)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_NO_SURFACE	XG_MAKE_STATUS(XG_SEG_PLATFORM, 4)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_SCALE_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_PLATFORM, 7)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_SURFACE_LOST	XG_MAKE_STATUS(XG_SEG_PLATFORM, 6)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_THEME_UNAVAILABLE	XG_MAKE_STATUS(XG_SEG_PLATFORM, 8)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_VSYNC_UNAVAILABLE	XG_MAKE_STATUS(XG_SEG_PLATFORM, 14)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_WINDOW_CREATE_FAIL	XG_MAKE_STATUS(XG_SEG_PLATFORM, 5)
+XGUI/Core/Status.h	MACRO	XG_PLATFORM_WINDOW_LOST	XG_MAKE_STATUS(XG_SEG_PLATFORM, 2)
+XGUI/Core/Status.h	MACRO	XG_QUEUE_FULL	XG_MAKE_STATUS(XG_SEG_CORE, 12)
+XGUI/Core/Status.h	MACRO	XG_RANGE	XG_MAKE_STATUS(XG_SEG_CORE, 16)
+XGUI/Core/Status.h	MACRO	XG_READONLY	XG_MAKE_STATUS(XG_SEG_CORE, 15)
+XGUI/Core/Status.h	MACRO	XG_RENDER_BACKEND_LOST	XG_MAKE_STATUS(XG_SEG_RENDER, 1)
+XGUI/Core/Status.h	MACRO	XG_RENDER_COMMAND_LIMIT	XG_MAKE_STATUS(XG_SEG_RENDER, 3)
+XGUI/Core/Status.h	MACRO	XG_RENDER_DEVICE_RESET	XG_MAKE_STATUS(XG_SEG_RENDER, 7)
+XGUI/Core/Status.h	MACRO	XG_RENDER_GRAPH_CYCLE	XG_MAKE_STATUS(XG_SEG_RENDER, 5)
+XGUI/Core/Status.h	MACRO	XG_RENDER_NO_BATCH	XG_MAKE_STATUS(XG_SEG_RENDER, 6)
+XGUI/Core/Status.h	MACRO	XG_RENDER_NO_TARGET	XG_MAKE_STATUS(XG_SEG_RENDER, 2)
+XGUI/Core/Status.h	MACRO	XG_RENDER_PRESENT_FAIL	XG_MAKE_STATUS(XG_SEG_RENDER, 8)
+XGUI/Core/Status.h	MACRO	XG_RENDER_TEXTURE_LIMIT	XG_MAKE_STATUS(XG_SEG_RENDER, 4)
+XGUI/Core/Status.h	MACRO	XG_SEG_A11Y	0x000A
+XGUI/Core/Status.h	MACRO	XG_SEG_APP	0x0009
+XGUI/Core/Status.h	MACRO	XG_SEG_CORE	0x0000
+XGUI/Core/Status.h	MACRO	XG_SEG_DRAW	0x0002
+XGUI/Core/Status.h	MACRO	XG_SEG_EXT	0x0FFF
+XGUI/Core/Status.h	MACRO	XG_SEG_INPUT	0x0005
+XGUI/Core/Status.h	MACRO	XG_SEG_LAYOUT	0x0006
+XGUI/Core/Status.h	MACRO	XG_SEG_PLATFORM	0x0001
+XGUI/Core/Status.h	MACRO	XG_SEG_RENDER	0x0004
+XGUI/Core/Status.h	MACRO	XG_SEG_SHELL	0x0008
+XGUI/Core/Status.h	MACRO	XG_SEG_TEXT	0x0003
+XGUI/Core/Status.h	MACRO	XG_SEG_WIDGET	0x0007
+XGUI/Core/Status.h	MACRO	XG_STALE_HANDLE	XG_MAKE_STATUS(XG_SEG_CORE, 3)
+XGUI/Core/Status.h	MACRO	XG_SUCCEEDED	(st) (((st) & 0xFFFF) == 0)
+XGUI/Core/Status.h	MACRO	XG_TEXT_ENCODING	XG_MAKE_STATUS(XG_SEG_TEXT, 2)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_LIMIT	XG_MAKE_STATUS(XG_SEG_TEXT, 7)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_PARSE	XG_MAKE_STATUS(XG_SEG_TEXT, 6)
+XGUI/Core/Status.h	MACRO	XG_TEXT_FONT_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_TEXT, 8)
+XGUI/Core/Status.h	MACRO	XG_TEXT_GLYPH_MISSING	XG_MAKE_STATUS(XG_SEG_TEXT, 5)
+XGUI/Core/Status.h	MACRO	XG_TEXT_LAYOUT_LIMIT	XG_MAKE_STATUS(XG_SEG_TEXT, 4)
+XGUI/Core/Status.h	MACRO	XG_TEXT_NO_FONT	XG_MAKE_STATUS(XG_SEG_TEXT, 1)
+XGUI/Core/Status.h	MACRO	XG_TEXT_TOO_LONG	XG_MAKE_STATUS(XG_SEG_TEXT, 3)
+XGUI/Core/Status.h	MACRO	XG_TIMEOUT	XG_MAKE_STATUS(XG_SEG_CORE, 10)
+XGUI/Core/Status.h	MACRO	XG_UNSUPPORTED	XG_MAKE_STATUS(XG_SEG_CORE, 9)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_BUSY	XG_MAKE_STATUS(XG_SEG_WIDGET, 6)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_DEPTH_EXCEEDED	XG_MAKE_STATUS(XG_SEG_WIDGET, 5)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_HOOK_CONFLICT	XG_MAKE_STATUS(XG_SEG_WIDGET, 8)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_KIND_LOCKED	XG_MAKE_STATUS(XG_SEG_WIDGET, 7)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_LAYOUT_CONFLICT	XG_MAKE_STATUS(XG_SEG_WIDGET, 3)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_REPARENTED	XG_MAKE_STATUS(XG_SEG_WIDGET, 1)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_STATE_MUTATED	XG_MAKE_STATUS(XG_SEG_WIDGET, 4)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_STYLE_INVALID	XG_MAKE_STATUS(XG_SEG_WIDGET, 2)
+XGUI/Core/Status.h	MACRO	XG_WIDGET_VIEW_RANGE_INVALID	XG_MAKE_STATUS(XG_SEG_WIDGET, 9)
+XGUI/Core/Status.h	MACRO	XG_WRONG_PARTITION	XG_MAKE_STATUS(XG_SEG_CORE, 4)
+XGUI/Core/Status.h	MACRO	XG_WRONG_THREAD	XG_MAKE_STATUS(XG_SEG_CORE, 7)
+XGUI/Core/Thread.h	FUNC	XgThread_AssertAffinity	XgThreadId id
+XGUI/Core/Thread.h	FUNC	XgThread_Current	void
+XGUI/Core/Thread.h	FUNC	XgThread_IsMain	XgThreadId id
+XGUI/Core/Thread.h	FUNC	XgThread_Main	void
+XGUI/Core/Thread.h	FUNC	XgThread_Name	XgThreadId id, char* buf, int32_t cap, int32_t* len
+XGUI/Core/Thread.h	FUNC	XgThread_SetName	const char* name
+XGUI/Core/Thread.h	MACRO	XG_THREAD_INVALID	((XgThreadId)0)
+XGUI/Draw/AA.h	ENUM	XgGeometryAAMode	XG_GEOM_AA_ANALYTIC	2
+XGUI/Draw/AA.h	ENUM	XgGeometryAAMode	XG_GEOM_AA_GRAY	1
+XGUI/Draw/AA.h	ENUM	XgGeometryAAMode	XG_GEOM_AA_NONE	0
+XGUI/Draw/AA.h	ENUM	XgTextAAMode	XG_TEXT_AA_GRAY	1
+XGUI/Draw/AA.h	ENUM	XgTextAAMode	XG_TEXT_AA_LCD	2
+XGUI/Draw/AA.h	ENUM	XgTextAAMode	XG_TEXT_AA_NONE	0
+XGUI/Draw/AA.h	FUNC	XgAA_QuerySubsampleWeights	uint8_t* weights
+XGUI/Draw/AA.h	FUNC	XgAlpha_CatchOverflow	uint16_t a
+XGUI/Draw/AA.h	FUNC	XgAlpha_Compose	uint8_t src, uint8_t dst
+XGUI/Draw/AA.h	MACRO	XG_AA_COVERAGE_MAX	255
+XGUI/Draw/AA.h	MACRO	XG_AA_LCD_PHASE_COUNT	3
+XGUI/Draw/AA.h	MACRO	XG_AA_SUBSAMPLE_COUNT	4
+XGUI/Draw/AA.h	MACRO	XG_AA_SUBSAMPLE_SHIFT	2
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_CLEAR	0
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_COLOR	27
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_COLOR_BURN	19
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_COLOR_DODGE	18
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_COUNT	29
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DARKEN	16
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DESTINATION	2
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DESTINATION_ATOP	10
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DESTINATION_IN	6
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DESTINATION_OUT	8
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DESTINATION_OVER	4
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_DIFFERENCE	22
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_EXCLUSION	23
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_HARD_LIGHT	20
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_HUE	25
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_LIGHTEN	17
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_LUMINOSITY	28
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_MODULATE	13
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_MULTIPLY	24
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_OVERLAY	15
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_PLUS	12
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SATURATION	26
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SCREEN	14
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOFT_LIGHT	21
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOURCE	1
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOURCE_ATOP	9
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOURCE_IN	5
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOURCE_OUT	7
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_SOURCE_OVER	3
+XGUI/Draw/Blend.h	ENUM	XgBlendMode	XG_BLEND_XOR	11
+XGUI/Draw/Blend.h	FUNC	XgBlend_IsNonSeparable	XgBlendMode mode
+XGUI/Draw/Blend.h	FUNC	XgBlend_IsPorterDuff	XgBlendMode mode
+XGUI/Draw/Blend.h	FUNC	XgBlend_IsSeparable	XgBlendMode mode
+XGUI/Draw/Blend.h	FUNC	XgBlend_QueryFactors	XgBlendMode mode, XgBlendFactors* f
+XGUI/Draw/Blend.h	FUNC	XgBlend_Text	XgBlendMode mode
+XGUI/Draw/Blend.h	STRUCT	XgBlendFactors	fb	float
+XGUI/Draw/Blend.h	STRUCT	XgBlendFactors	fs	float
+XGUI/Draw/Brush.h	ENUM	XgBrushType	XG_BRUSH_CONICAL	3
+XGUI/Draw/Brush.h	ENUM	XgBrushType	XG_BRUSH_LINEAR	1
+XGUI/Draw/Brush.h	ENUM	XgBrushType	XG_BRUSH_PATTERN	4
+XGUI/Draw/Brush.h	ENUM	XgBrushType	XG_BRUSH_RADIAL	2
+XGUI/Draw/Brush.h	ENUM	XgBrushType	XG_BRUSH_SOLID	0
+XGUI/Draw/Brush.h	ENUM	XgSpread	XG_SPREAD_MIRROR	3
+XGUI/Draw/Brush.h	ENUM	XgSpread	XG_SPREAD_PAD	0
+XGUI/Draw/Brush.h	ENUM	XgSpread	XG_SPREAD_REFLECT	2
+XGUI/Draw/Brush.h	ENUM	XgSpread	XG_SPREAD_REPEAT	1
+XGUI/Draw/Brush.h	FUNC	XgBrush_AskBlendMode	const XgBrush* brush, XgBlendMode* mode
+XGUI/Draw/Brush.h	FUNC	XgBrush_AskLinearGradient	const XgBrush* brush, XgLinearGradient* out
+XGUI/Draw/Brush.h	FUNC	XgBrush_AskSolidColor	const XgBrush* brush, XgColor* color
+XGUI/Draw/Brush.h	FUNC	XgBrush_AskType	const XgBrush* brush, XgBrushType* type
+XGUI/Draw/Brush.h	FUNC	XgBrush_CreateConical	XgArena* arena, const XgConicalGradient* grad, XgBrush** out
+XGUI/Draw/Brush.h	FUNC	XgBrush_CreateLinear	XgArena* arena, const XgLinearGradient* grad, XgBrush** out
+XGUI/Draw/Brush.h	FUNC	XgBrush_CreatePattern	XgArena* arena, const XgPattern* pattern, XgBrush** out
+XGUI/Draw/Brush.h	FUNC	XgBrush_CreateRadial	XgArena* arena, const XgRadialGradient* grad, XgBrush** out
+XGUI/Draw/Brush.h	FUNC	XgBrush_CreateSolid	XgArena* arena, const XgColor* color, XgBrush** out
+XGUI/Draw/Brush.h	FUNC	XgBrush_SetBlendMode	XgBrush* brush, XgBlendMode mode
+XGUI/Draw/Brush.h	MACRO	XG_GRADIENT_MAX_STOPS	256
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	center	XgPointF
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	localToUser	XgMatrix3
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	spread	XgSpread
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	startRad	float
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	stopCount	uint32_t
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	stops	const XgGradientStop*
+XGUI/Draw/Brush.h	STRUCT	XgConicalGradient	sweepRad	float
+XGUI/Draw/Brush.h	STRUCT	XgGradientStop	color	XgColor
+XGUI/Draw/Brush.h	STRUCT	XgGradientStop	pos	float
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	end	XgPointF
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	localToUser	XgMatrix3
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	spread	XgSpread
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	start	XgPointF
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	stopCount	uint32_t
+XGUI/Draw/Brush.h	STRUCT	XgLinearGradient	stops	const XgGradientStop*
+XGUI/Draw/Brush.h	STRUCT	XgPattern	filter	XgFilter
+XGUI/Draw/Brush.h	STRUCT	XgPattern	image	XgHandle
+XGUI/Draw/Brush.h	STRUCT	XgPattern	localToUser	XgMatrix3
+XGUI/Draw/Brush.h	STRUCT	XgPattern	spread	XgSpread
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	center	XgPointF
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	localToUser	XgMatrix3
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	radius	float
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	spread	XgSpread
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	stopCount	uint32_t
+XGUI/Draw/Brush.h	STRUCT	XgRadialGradient	stops	const XgGradientStop*
+XGUI/Draw/Color.h	ENUM	XgColorSpace	XG_COLORSPACE_LINEAR_SRGB	1
+XGUI/Draw/Color.h	ENUM	XgColorSpace	XG_COLORSPACE_SRGB	0
+XGUI/Draw/Color.h	FUNC	XgColor_AskSpace	const XgColor* c, XgColorSpace* space
+XGUI/Draw/Color.h	FUNC	XgColor_Equal	const XgColor* a, const XgColor* b
+XGUI/Draw/Color.h	FUNC	XgColor_FromLinear	const XgColor* c, XgColor* out
+XGUI/Draw/Color.h	FUNC	XgColor_FromPremul	uint8_t r, uint8_t g, uint8_t b, uint8_t a
+XGUI/Draw/Color.h	FUNC	XgColor_FromRgba	uint8_t r, uint8_t g, uint8_t b, uint8_t a
+XGUI/Draw/Color.h	FUNC	XgColor_Lerp	const XgColor* c0, const XgColor* c1, float t, XgColorSpace space, XgColor* out
+XGUI/Draw/Color.h	FUNC	XgColor_Premultiply	const XgColor* c, XgColor* out
+XGUI/Draw/Color.h	FUNC	XgColor_SetSpace	XgColor* c, XgColorSpace space
+XGUI/Draw/Color.h	FUNC	XgColor_ToLinear	const XgColor* c, XgColor* out
+XGUI/Draw/Color.h	FUNC	XgColor_ToStraight	const XgColor* c, XgColor* out
+XGUI/Draw/Color.h	FUNC	XgColor_Unpremultiply	const XgColor* c, XgColor* out
+XGUI/Draw/Color.h	MACRO	XG_COLOR_LUT_SIZE	256
+XGUI/Draw/Color.h	STRUCT	XgColor	a	uint8_t
+XGUI/Draw/Color.h	STRUCT	XgColor	b	uint8_t
+XGUI/Draw/Color.h	STRUCT	XgColor	g	uint8_t
+XGUI/Draw/Color.h	STRUCT	XgColor	r	uint8_t
+XGUI/Draw/Color.h	STRUCT	XgColor	space	XgColorSpace
+XGUI/Draw/Image.h	ENUM	XgFilter	XG_FILTER_BILINEAR	1
+XGUI/Draw/Image.h	ENUM	XgFilter	XG_FILTER_LANCZOS3	3
+XGUI/Draw/Image.h	ENUM	XgFilter	XG_FILTER_MITCHELL	2
+XGUI/Draw/Image.h	ENUM	XgFilter	XG_FILTER_NEAREST	0
+XGUI/Draw/Image.h	ENUM	XgImageFormat	XG_IMAGE_FORMAT_BMP	3
+XGUI/Draw/Image.h	ENUM	XgImageFormat	XG_IMAGE_FORMAT_JPEG	2
+XGUI/Draw/Image.h	ENUM	XgImageFormat	XG_IMAGE_FORMAT_PNG	1
+XGUI/Draw/Image.h	ENUM	XgImageFormat	XG_IMAGE_FORMAT_UNKNOWN	0
+XGUI/Draw/Image.h	ENUM	XgTextureFormat	XG_TEXFMT_A8	3
+XGUI/Draw/Image.h	ENUM	XgTextureFormat	XG_TEXFMT_BGRA8	1
+XGUI/Draw/Image.h	ENUM	XgTextureFormat	XG_TEXFMT_R8	4
+XGUI/Draw/Image.h	ENUM	XgTextureFormat	XG_TEXFMT_RGBA8	0
+XGUI/Draw/Image.h	ENUM	XgTextureFormat	XG_TEXFMT_RGBX8	2
+XGUI/Draw/Image.h	FUNC	XgImage_AskData	XgImage image, const XgImageData** outData, uint32_t* outVersion
+XGUI/Draw/Image.h	FUNC	XgImage_AskDefaultLimits	XgDecodeLimits* out
+XGUI/Draw/Image.h	FUNC	XgImage_AskInfo	const XgImageData* src, XgImageInfo* info
+XGUI/Draw/Image.h	FUNC	XgImage_AskPixels	const XgImageData* src, const uint8_t** data, int32_t* stride, XgTextureFormat* format
+XGUI/Draw/Image.h	FUNC	XgImage_Create	const XgImageData* data, XgImage* out
+XGUI/Draw/Image.h	FUNC	XgImage_Decode	const void* data, size_t size, const XgDecodeLimits* limits, XgArena* arena, XgImageData** out
+XGUI/Draw/Image.h	FUNC	XgImage_Destroy	XgImage image
+XGUI/Draw/Image.h	FUNC	XgImage_RegisterDecoder	const XgImageDecoderVTable* vtable, void* self
+XGUI/Draw/Image.h	FUNC	XgImage_Scale	XgArena* arena, const XgImageData* src, uint32_t dstW, uint32_t dstH, XgFilter filter, XgImageData** out
+XGUI/Draw/Image.h	MACRO	XG_IMAGE_ATLAS_DEFAULT_SIZE	2048u
+XGUI/Draw/Image.h	MACRO	XG_IMAGE_DEFAULT_MAX_BYTES	(64u * 1024u * 1024u)
+XGUI/Draw/Image.h	MACRO	XG_IMAGE_DEFAULT_MAX_DIMENSION	16384u
+XGUI/Draw/Image.h	MACRO	XG_IMAGE_DEFAULT_MAX_PIXELS	16777216u
+XGUI/Draw/Image.h	MACRO	XG_IMAGE_DEFAULT_MAX_TIME_MS	500u
+XGUI/Draw/Image.h	STRUCT	XgDecodeLimits	maxBytes	uint64_t
+XGUI/Draw/Image.h	STRUCT	XgDecodeLimits	maxDimension	uint32_t
+XGUI/Draw/Image.h	STRUCT	XgDecodeLimits	maxPixels	uint64_t
+XGUI/Draw/Image.h	STRUCT	XgDecodeLimits	maxTimeMs	uint32_t
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	abiVersion	uint32_t
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	decode	XgImageDecoderDecode
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	decodeHeader	XgImageDecoderHeader
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	destroy	XgImageDecoderDestroy
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	name	const char*
+XGUI/Draw/Image.h	STRUCT	XgImageDecoderVTable	probe	XgImageDecoderProbe
+XGUI/Draw/Image.h	STRUCT	XgImageInfo	format	XgImageFormat
+XGUI/Draw/Image.h	STRUCT	XgImageInfo	hasAlpha	bool
+XGUI/Draw/Image.h	STRUCT	XgImageInfo	height	uint32_t
+XGUI/Draw/Image.h	STRUCT	XgImageInfo	space	XgColorSpace
+XGUI/Draw/Image.h	STRUCT	XgImageInfo	width	uint32_t
+XGUI/Draw/Path.h	ENUM	XgPathVerb	XG_PATH_VERB_CLOSE	4
+XGUI/Draw/Path.h	ENUM	XgPathVerb	XG_PATH_VERB_CUBIC	3
+XGUI/Draw/Path.h	ENUM	XgPathVerb	XG_PATH_VERB_LINE	1
+XGUI/Draw/Path.h	ENUM	XgPathVerb	XG_PATH_VERB_MOVE	0
+XGUI/Draw/Path.h	ENUM	XgPathVerb	XG_PATH_VERB_QUAD	2
+XGUI/Draw/Path.h	FUNC	XgPath_AddArc	XgPath* path, float cx, float cy, float rx, float ry, float startRad, float sweepRad
+XGUI/Draw/Path.h	FUNC	XgPath_ArcTo	XgPath* path, float cx, float cy, float rx, float ry, float sweepRad
+XGUI/Draw/Path.h	FUNC	XgPath_AskPoint	const XgPath* p, uint32_t index, XgPointF* pt
+XGUI/Draw/Path.h	FUNC	XgPath_AskSegment	const XgPath* p, uint32_t index, XgPathVerb* verb, uint32_t* count
+XGUI/Draw/Path.h	FUNC	XgPath_AskSegmentCount	const XgPath* p, uint32_t* n
+XGUI/Draw/Path.h	FUNC	XgPath_AskVersion	const XgPath* p
+XGUI/Draw/Path.h	FUNC	XgPath_Close	XgPath* path
+XGUI/Draw/Path.h	FUNC	XgPath_Contains	const XgPath* p, float x, float y
+XGUI/Draw/Path.h	FUNC	XgPath_Create	XgArena* arena, XgPath** out
+XGUI/Draw/Path.h	FUNC	XgPath_CubicTo	XgPath* path, float c1x, float c1y, float c2x, float c2y, float x, float y
+XGUI/Draw/Path.h	FUNC	XgPath_Equal	const XgPath* a, const XgPath* b
+XGUI/Draw/Path.h	FUNC	XgPath_GetBounds	const XgPath* p, XgRectF* out
+XGUI/Draw/Path.h	FUNC	XgPath_GetTightBounds	const XgPath* p, XgRectF* out
+XGUI/Draw/Path.h	FUNC	XgPath_Hash	const XgPath* p
+XGUI/Draw/Path.h	FUNC	XgPath_LineTo	XgPath* path, float x, float y
+XGUI/Draw/Path.h	FUNC	XgPath_MoveTo	XgPath* path, float x, float y
+XGUI/Draw/Path.h	FUNC	XgPath_QuadTo	XgPath* path, float cx, float cy, float x, float y
+XGUI/Draw/Path.h	FUNC	XgPath_Simplify	const XgPath* p, float eps, XgPath* dst
+XGUI/Draw/Path.h	FUNC	XgPath_Transform	const XgPath* src, const XgMatrix3* m, XgPath* dst
+XGUI/Draw/Path.h	FUNC	XgPath_Union	const XgPath* a, const XgPath* b, XgPath* dst
+XGUI/Draw/Path.h	MACRO	XG_PATH_MAX_POINTS	262144
+XGUI/Draw/Path.h	MACRO	XG_PATH_MAX_SEGMENTS	65536
+XGUI/Draw/Path.h	MACRO	XG_PATH_MAX_SUBDIVISION	64
+XGUI/Draw/Pen.h	ENUM	XgLineCap	XG_CAP_BUTT	0
+XGUI/Draw/Pen.h	ENUM	XgLineCap	XG_CAP_ROUND	1
+XGUI/Draw/Pen.h	ENUM	XgLineCap	XG_CAP_SQUARE	2
+XGUI/Draw/Pen.h	ENUM	XgLineJoin	XG_JOIN_BEVEL	2
+XGUI/Draw/Pen.h	ENUM	XgLineJoin	XG_JOIN_MITER	0
+XGUI/Draw/Pen.h	ENUM	XgLineJoin	XG_JOIN_ROUND	1
+XGUI/Draw/Pen.h	ENUM	XgStrokeWidthMode	XG_STROKE_WIDTH_DEVICE	1
+XGUI/Draw/Pen.h	ENUM	XgStrokeWidthMode	XG_STROKE_WIDTH_USER	0
+XGUI/Draw/Pen.h	FUNC	XgPen_AskBlendMode	const XgPen* pen, XgBlendMode* mode
+XGUI/Draw/Pen.h	FUNC	XgPen_AskDash	const XgPen* pen, XgDashPattern* pattern
+XGUI/Draw/Pen.h	FUNC	XgPen_AskJoinCap	const XgPen* pen, XgLineJoin* join, XgLineCap* cap
+XGUI/Draw/Pen.h	FUNC	XgPen_AskWidth	const XgPen* pen, float* width
+XGUI/Draw/Pen.h	FUNC	XgPen_AskWidthMode	const XgPen* pen, XgStrokeWidthMode* mode
+XGUI/Draw/Pen.h	FUNC	XgPen_Create	XgArena* arena, const XgStrokeOpts* opts, XgPen** out
+XGUI/Draw/Pen.h	FUNC	XgPen_SetBlendMode	XgPen* pen, XgBlendMode mode
+XGUI/Draw/Pen.h	FUNC	XgPen_SetDash	XgPen* pen, const XgDashPattern* pattern
+XGUI/Draw/Pen.h	FUNC	XgPen_SetJoinCap	XgPen* pen, XgLineJoin join, XgLineCap cap
+XGUI/Draw/Pen.h	FUNC	XgPen_SetMiterLimit	XgPen* pen, float miterLimit
+XGUI/Draw/Pen.h	FUNC	XgPen_SetWidth	XgPen* pen, float width
+XGUI/Draw/Pen.h	FUNC	XgPen_SetWidthMode	XgPen* pen, XgStrokeWidthMode mode
+XGUI/Draw/Pen.h	MACRO	XG_STROKE_DEFAULT_MITER_LIMIT	4.0f
+XGUI/Draw/Pen.h	MACRO	XG_STROKE_MAX_WIDTH	16384.0f
+XGUI/Draw/Pen.h	STRUCT	XgDashPattern	count	uint32_t
+XGUI/Draw/Pen.h	STRUCT	XgDashPattern	dashes	const float*
+XGUI/Draw/Pen.h	STRUCT	XgDashPattern	phase	float
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	cap	XgLineCap
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	flags	uint32_t
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	join	XgLineJoin
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	miterLimit	float
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	structSize	int32_t
+XGUI/Draw/Pen.h	STRUCT	XgStrokeOpts	widthMode	XgStrokeWidthMode
+XGUI/Draw/Rect.h	FUNC	XgRectF_Contains	const XgRectF* r, float x, float y
+XGUI/Draw/Rect.h	FUNC	XgRectF_ContainsRect	const XgRectF* outer, const XgRectF* inner
+XGUI/Draw/Rect.h	FUNC	XgRectF_Intersect	const XgRectF* a, const XgRectF* b, XgRectF* out
+XGUI/Draw/Rect.h	FUNC	XgRectF_Intersects	const XgRectF* a, const XgRectF* b
+XGUI/Draw/Rect.h	FUNC	XgRectF_IsEmpty	const XgRectF* r
+XGUI/Draw/Rect.h	FUNC	XgRectF_Make	float x, float y, float width, float height
+XGUI/Draw/Rect.h	FUNC	XgRectF_ToRectI	const XgRectF* r, XgRectI* out
+XGUI/Draw/Rect.h	FUNC	XgRectF_Union	const XgRectF* a, const XgRectF* b, XgRectF* out
+XGUI/Draw/Rect.h	FUNC	XgRectI_Contains	const XgRectI* r, int32_t x, int32_t y
+XGUI/Draw/Rect.h	FUNC	XgRectI_ContainsRect	const XgRectI* outer, const XgRectI* inner
+XGUI/Draw/Rect.h	FUNC	XgRectI_Inflate	const XgRectI* r, int32_t dx, int32_t dy, XgRectI* out
+XGUI/Draw/Rect.h	FUNC	XgRectI_Intersect	const XgRectI* a, const XgRectI* b, XgRectI* out
+XGUI/Draw/Rect.h	FUNC	XgRectI_Intersects	const XgRectI* a, const XgRectI* b
+XGUI/Draw/Rect.h	FUNC	XgRectI_IsEmpty	const XgRectI* r
+XGUI/Draw/Rect.h	FUNC	XgRectI_Make	int32_t x, int32_t y, int32_t width, int32_t height
+XGUI/Draw/Rect.h	FUNC	XgRectI_ToRectF	const XgRectI* r, XgRectF* out
+XGUI/Draw/Rect.h	FUNC	XgRectI_Union	const XgRectI* a, const XgRectI* b, XgRectI* out
+XGUI/Draw/Rect.h	FUNC	XgVectorF_Add	const XgVectorF* a, const XgVectorF* b, XgVectorF* out
+XGUI/Draw/Rect.h	FUNC	XgVectorF_Scale	const XgVectorF* a, float s, XgVectorF* out
+XGUI/Draw/Rect.h	STRUCT	XgPointF	x	float
+XGUI/Draw/Rect.h	STRUCT	XgPointF	y	float
+XGUI/Draw/Rect.h	STRUCT	XgPointI	x	int32_t
+XGUI/Draw/Rect.h	STRUCT	XgPointI	y	int32_t
+XGUI/Draw/Rect.h	STRUCT	XgRectF	origin	XgPointF
+XGUI/Draw/Rect.h	STRUCT	XgRectF	size	XgSizeF
+XGUI/Draw/Rect.h	STRUCT	XgRectI	origin	XgPointI
+XGUI/Draw/Rect.h	STRUCT	XgRectI	size	XgSizeI
+XGUI/Draw/Rect.h	STRUCT	XgSizeF	height	float
+XGUI/Draw/Rect.h	STRUCT	XgSizeF	width	float
+XGUI/Draw/Rect.h	STRUCT	XgSizeI	height	int32_t
+XGUI/Draw/Rect.h	STRUCT	XgSizeI	width	int32_t
+XGUI/Draw/Rect.h	STRUCT	XgVectorF	x	float
+XGUI/Draw/Rect.h	STRUCT	XgVectorF	y	float
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_Decompose	const XgMatrix3* m, XgTransformParts* parts
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_Determinant	const XgMatrix3* m
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_InitIdentity	XgMatrix3* m
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_Invert	const XgMatrix3* m, XgMatrix3* out
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_MakeRotate	float rad, XgMatrix3* m
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_MakeScale	float sx, float sy, XgMatrix3* m
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_MakeTranslate	float tx, float ty, XgMatrix3* m
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_MapPoint	const XgMatrix3* m, float x, float y, float* ox, float* oy
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_MapVector	const XgMatrix3* m, float x, float y, float* ox, float* oy
+XGUI/Draw/Transform.h	FUNC	XgMatrix3_Multiply	XgMatrix3* out, const XgMatrix3* a, const XgMatrix3* b
+XGUI/Draw/Transform.h	FUNC	XgTransformSnapshot_AskMatrix	const XgTransformSnapshot* snap, XgMatrix3* out
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_AskCurrent	const XgTransformStack* stack, XgMatrix3* out
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_AskDepth	const XgTransformStack* stack
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_Create	XgArena* arena, XgTransformStack* outStack
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_Pop	XgTransformStack* stack
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_Push	XgTransformStack* stack, const XgMatrix3* local
+XGUI/Draw/Transform.h	FUNC	XgTransformStack_Snapshot	const XgTransformStack* stack, XgTransformSnapshot* snap
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m00	float
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m01	float
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m02	float
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m10	float
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m11	float
+XGUI/Draw/Transform.h	STRUCT	XgMatrix3	m12	float
+XGUI/Draw/Transform.h	STRUCT	XgTransformParts	rotate	float
+XGUI/Draw/Transform.h	STRUCT	XgTransformParts	scale	XgVectorF
+XGUI/Draw/Transform.h	STRUCT	XgTransformParts	shear	XgVectorF
+XGUI/Draw/Transform.h	STRUCT	XgTransformParts	translate	XgPointF
+XGUI/Input/Dispatcher.h	ENUM	XgPostFlags	XG_POST_DEFAULT	0x00000000
+XGUI/Input/Dispatcher.h	ENUM	XgPostFlags	XG_POST_HIGH	0x00000002
+XGUI/Input/Dispatcher.h	ENUM	XgPostFlags	XG_POST_LOW	0x00000004
+XGUI/Input/Dispatcher.h	ENUM	XgPostFlags	XG_POST_NO_MERGE	0x00000001
+XGUI/Input/Dispatcher.h	ENUM	XgPostFlags	XG_POST_REPLACE	0x00000008
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_AskCount	void
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_AskMergeStats	XgMergeStats* out
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_Dispatch	XgHandle target, XgEvent* event
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_DispatchPhase	XgHandle target, XgEvent* event, XgDispatchPhase phase
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_Post	XgHandle target, XgEvent* event, XgPostFlags flags
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_PostToThread	XgThreadId tid, XgEvent* event, XgPostFlags flags
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_RegisterHandler	XgHandle target, XgEventHandlerFn fn, void* user
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_SetLimits	int64_t queueLimit, int64_t poolCapacity
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_SetTrace	bool enabled
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_Take	XgEvent* out, int32_t max, int32_t* taken
+XGUI/Input/Dispatcher.h	FUNC	XgEventQueue_UnregisterHandler	XgHandle target
+XGUI/Input/Dispatcher.h	MACRO	XG_DISPATCH_DEPTH_MAX	64
+XGUI/Input/Dispatcher.h	MACRO	XG_EVENT_QUEUE_LIMIT	4096
+XGUI/Input/Dispatcher.h	STRUCT	XgMergeStats	dispatchedCount	int64_t
+XGUI/Input/Dispatcher.h	STRUCT	XgMergeStats	mergedCount	int64_t
+XGUI/Input/Dispatcher.h	STRUCT	XgMergeStats	postedCount	int64_t
+XGUI/Input/Dispatcher.h	STRUCT	XgMergeStats	queuePeak	int64_t
+XGUI/Input/Dispatcher.h	STRUCT	XgMergeStats	rejectedCount	int64_t
+XGUI/Input/Event.h	ENUM	XgDispatchPhase	XG_PHASE_BUBBLE	2
+XGUI/Input/Event.h	ENUM	XgDispatchPhase	XG_PHASE_CAPTURE	0
+XGUI/Input/Event.h	ENUM	XgDispatchPhase	XG_PHASE_COUNT	3
+XGUI/Input/Event.h	ENUM	XgDispatchPhase	XG_PHASE_TARGET	1
+XGUI/Input/Event.h	ENUM	XgDispatchResult	XG_DISPATCH_ACCEPT	2
+XGUI/Input/Event.h	ENUM	XgDispatchResult	XG_DISPATCH_CONTINUE	0
+XGUI/Input/Event.h	ENUM	XgDispatchResult	XG_DISPATCH_REJECT	3
+XGUI/Input/Event.h	ENUM	XgDispatchResult	XG_DISPATCH_STOP	1
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_CAPTURED	0x00000004
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_IME_ACTIVE	0x00000008
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_MERGED	0x00000002
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_NONE	0x00000000
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_PLUGIN	0x00000020
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_PROPAGATE	0x00000010
+XGUI/Input/Event.h	ENUM	XgEventFlags	XG_EVENT_FLAG_SYNTHETIC	0x00000001
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_ASYNC_COMPLETE	0x0801
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_CHILD_ADDED	0x0003
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_CHILD_REMOVED	0x0004
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_DEAD_KEY	0x0204
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_FOCUS_IN	0x0006
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_FOCUS_OUT	0x0007
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_GESTURE_BEGIN	0x0400
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_GESTURE_CANCEL	0x0403
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_GESTURE_END	0x0402
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_GESTURE_UPDATE	0x0401
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_IME_CANDIDATES	0x0502
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_IME_COMMIT	0x0501
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_IME_CONTEXT_CHANGED	0x0503
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_IME_PREEDIT	0x0500
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_KEY_DOWN	0x0200
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_KEY_REPEAT	0x0202
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_KEY_UP	0x0201
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_NONE	0x0000
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_OBJECT_DESTROYED	0x0001
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PARENT_CHANGED	0x0005
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PEN_ENTER	0x0310
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PEN_LEAVE	0x0312
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PEN_MOVE	0x0311
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PEN_PRESSURE	0x0313
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PLUGIN_BASE	0xF000
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_BUTTON	0x0105
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_CANCEL	0x0107
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_DOWN	0x0103
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_ENTER	0x0100
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_LEAVE	0x0101
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_MOVE	0x0102
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_UP	0x0104
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_POINTER_WHEEL	0x0106
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_PROPERTY_CHANGED	0x0002
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_SCALE_CHANGED	0x0009
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_SCROLL	0x0600
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_SCROLL_END	0x0601
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TEXT_INPUT	0x0203
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_THEME_CHANGED	0x0008
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TIMER	0x0800
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TOUCH_BEGIN	0x0300
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TOUCH_CANCEL	0x0303
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TOUCH_END	0x0302
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_TOUCH_UPDATE	0x0301
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WIDGET_DESTROY	0x0900
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_CLOSE_REQ	0x0702
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_ENTER	0x0703
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_EXPOSED	0x0701
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_LEAVE	0x0704
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_LOST	0x0705
+XGUI/Input/Event.h	ENUM	XgEventType	XG_EVENT_WINDOW_RESIZED	0x0700
+XGUI/Input/Event.h	ENUM	XgGestureState	XG_GESTURE_STATE_BEGIN	1
+XGUI/Input/Event.h	ENUM	XgGestureState	XG_GESTURE_STATE_CANCEL	4
+XGUI/Input/Event.h	ENUM	XgGestureState	XG_GESTURE_STATE_END	3
+XGUI/Input/Event.h	ENUM	XgGestureState	XG_GESTURE_STATE_NONE	0
+XGUI/Input/Event.h	ENUM	XgGestureState	XG_GESTURE_STATE_UPDATE	2
+XGUI/Input/Event.h	ENUM	XgImeFlags	XG_IME_FLAG_COMMITTING	0x00000008
+XGUI/Input/Event.h	ENUM	XgImeFlags	XG_IME_FLAG_HAS_CANDIDATES	0x00000004
+XGUI/Input/Event.h	ENUM	XgImeFlags	XG_IME_FLAG_HAS_PREEDIT	0x00000001
+XGUI/Input/Event.h	ENUM	XgImeFlags	XG_IME_FLAG_HAS_TEXT	0x00000002
+XGUI/Input/Event.h	ENUM	XgImeFlags	XG_IME_FLAG_NONE	0x00000000
+XGUI/Input/Event.h	ENUM	XgKeyPhase	XG_KEY_PHASE_DOWN	1
+XGUI/Input/Event.h	ENUM	XgKeyPhase	XG_KEY_PHASE_NONE	0
+XGUI/Input/Event.h	ENUM	XgKeyPhase	XG_KEY_PHASE_REPEAT	3
+XGUI/Input/Event.h	ENUM	XgKeyPhase	XG_KEY_PHASE_UP	2
+XGUI/Input/Event.h	ENUM	XgMergePolicy	XG_MERGE_COALESCE	2
+XGUI/Input/Event.h	ENUM	XgMergePolicy	XG_MERGE_NONE	0
+XGUI/Input/Event.h	ENUM	XgMergePolicy	XG_MERGE_REPLACE	1
+XGUI/Input/Event.h	ENUM	XgMergePolicy	XG_MERGE_UNION	3
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_CANCEL	5
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_DOWN	2
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_HOVER	1
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_MOVE	3
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_NONE	0
+XGUI/Input/Event.h	ENUM	XgPointerPhase	XG_POINTER_PHASE_UP	4
+XGUI/Input/Event.h	ENUM	XgTouchPhase	XG_TOUCH_PHASE_BEGIN	1
+XGUI/Input/Event.h	ENUM	XgTouchPhase	XG_TOUCH_PHASE_CANCEL	4
+XGUI/Input/Event.h	ENUM	XgTouchPhase	XG_TOUCH_PHASE_END	3
+XGUI/Input/Event.h	ENUM	XgTouchPhase	XG_TOUCH_PHASE_NONE	0
+XGUI/Input/Event.h	ENUM	XgTouchPhase	XG_TOUCH_PHASE_UPDATE	2
+XGUI/Input/Event.h	FUNC	XgEventPool_AskStats	XgEventPoolStats* out
+XGUI/Input/Event.h	FUNC	XgEventType_IsGesture	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEventType_IsIme	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEventType_IsKey	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEventType_IsPointer	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEventType_IsTouch	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEventType_Text	XgEventType t
+XGUI/Input/Event.h	FUNC	XgEvent_AskSerial	const XgEvent* ev
+XGUI/Input/Event.h	FUNC	XgEvent_AskSidecar	const XgEvent* ev, const void** data, int32_t* bytes
+XGUI/Input/Event.h	FUNC	XgEvent_AskTarget	const XgEvent* ev
+XGUI/Input/Event.h	FUNC	XgEvent_AskText	const XgEvent* ev, const char** out, int32_t* len
+XGUI/Input/Event.h	FUNC	XgEvent_AskType	const XgEvent* ev
+XGUI/Input/Event.h	FUNC	XgEvent_Init	XgEvent* ev, XgEventType type, XgHandle target
+XGUI/Input/Event.h	FUNC	XgEvent_SetTarget	XgEvent* ev, XgHandle target
+XGUI/Input/Event.h	MACRO	XG_EVENT_INLINE_BYTES	64
+XGUI/Input/Event.h	MACRO	XG_TOUCH_MAX_POINTS	10
+XGUI/Input/Event.h	STRUCT	XgEvent	flags	uint32_t
+XGUI/Input/Event.h	STRUCT	XgEvent	origin	XgHandle
+XGUI/Input/Event.h	STRUCT	XgEvent	serial	uint64_t
+XGUI/Input/Event.h	STRUCT	XgEvent	stamp	XgThreadId
+XGUI/Input/Event.h	STRUCT	XgEvent	target	XgHandle
+XGUI/Input/Event.h	STRUCT	XgEvent	type	XgEventType
+XGUI/Input/Event.h	STRUCT	XgEvent	u	union
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	allocCount	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	freeCount	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	liveEvents	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	poolBytes	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	poolCapacity	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	sidecarBytes	int64_t
+XGUI/Input/Event.h	STRUCT	XgEventPoolStats	sidecarLive	int64_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	gestureId	uint32_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	reserved	uint8_t[3]
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	rotation	int32_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	scale	int32_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	state	uint8_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	translationX	int32_t
+XGUI/Input/Event.h	STRUCT	XgGestureEvent	translationY	int32_t
+XGUI/Input/Event.h	STRUCT	XgImeEvent	composingBytes	uint32_t
+XGUI/Input/Event.h	STRUCT	XgImeEvent	cursorPos	int32_t
+XGUI/Input/Event.h	STRUCT	XgImeEvent	flags	uint32_t
+XGUI/Input/Event.h	STRUCT	XgImeEvent	selectionLen	int32_t
+XGUI/Input/Event.h	STRUCT	XgImeEvent	textBytes	uint32_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	deviceId	uint8_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	isDeadKey	uint8_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	key	uint32_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	modifiers	uint16_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	nativeCode	uint32_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	phase	uint8_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	reserved	uint8_t
+XGUI/Input/Event.h	STRUCT	XgKeyEvent	text	char[8]
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	button	uint32_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	buttons	uint32_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	clickCount	uint16_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	deviceId	uint8_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	phase	uint8_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	positionX	float
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	positionY	float
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	reserved	uint8_t[2]
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	screenX	float
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	screenY	float
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	wheelDeltaX	int16_t
+XGUI/Input/Event.h	STRUCT	XgPointerEvent	wheelDeltaY	int16_t
+XGUI/Input/Event.h	STRUCT	XgScrollEvent	deltaX	int32_t
+XGUI/Input/Event.h	STRUCT	XgScrollEvent	deltaY	int32_t
+XGUI/Input/Event.h	STRUCT	XgScrollEvent	isInertial	uint8_t
+XGUI/Input/Event.h	STRUCT	XgScrollEvent	reserved	uint8_t[3]
+XGUI/Input/Event.h	STRUCT	XgTouchEvent	count	uint8_t
+XGUI/Input/Event.h	STRUCT	XgTouchEvent	points	XgTouchPoint[XG_TOUCH_MAX_POINTS]
+XGUI/Input/Event.h	STRUCT	XgTouchEvent	reserved	uint8_t[3]
+XGUI/Input/Event.h	STRUCT	XgTouchEvent	reserved2	uint32_t
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	id	uint32_t
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	isPrimary	uint8_t
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	phase	uint8_t
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	positionX	float
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	positionY	float
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	pressure	float
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	reserved	uint16_t
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	tiltX	float
+XGUI/Input/Event.h	STRUCT	XgTouchPoint	tiltY	float
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	deviceId	uint32_t
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	height	int32_t
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	reserved	uint8_t[4]
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	width	int32_t
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	x	int32_t
+XGUI/Input/Event.h	STRUCT	XgWindowEvent	y	int32_t
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	bytes	uint8_t[XG_EVENT_INLINE_BYTES]
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	gesture	XgGestureEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	ime	XgImeEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	key	XgKeyEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	pointer	XgPointerEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	scroll	XgScrollEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	touch	XgTouchEvent
+XGUI/Input/Event.h	STRUCT	union XgEvent.u	window	XgWindowEvent
+XGUI/Input/Gesture.h	ENUM	XgGestureFlag	XG_GESTURE_FLAG_ALLOW_COMBO	0x00000004
+XGUI/Input/Gesture.h	ENUM	XgGestureFlag	XG_GESTURE_FLAG_EXCLUSIVE	0x00000001
+XGUI/Input/Gesture.h	ENUM	XgGestureFlag	XG_GESTURE_FLAG_NONE	0x00000000
+XGUI/Input/Gesture.h	ENUM	XgGestureFlag	XG_GESTURE_FLAG_REQUIRES_FAIL	0x00000002
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_DRAG	1
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_LONG_PRESS	4
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_NONE	0
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_PAN	6
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_ROTATE	3
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_SCALE	2
+XGUI/Input/Gesture.h	ENUM	XgGestureKind	XG_GESTURE_SWIPE	5
+XGUI/Input/Gesture.h	FUNC	XgGesture_AskId	uint32_t* out
+XGUI/Input/Gesture.h	FUNC	XgGesture_AskState	uint32_t gestureId, uint8_t* state
+XGUI/Input/Gesture.h	FUNC	XgGesture_Register	const XgGestureRecognizerDesc* desc
+XGUI/Input/Gesture.h	FUNC	XgGesture_Unregister	uint32_t gestureId
+XGUI/Input/Gesture.h	MACRO	XG_GESTURE_LONG_PRESS_MS	500
+XGUI/Input/Gesture.h	MACRO	XG_GESTURE_MAX_DURATION	10000
+XGUI/Input/Gesture.h	MACRO	XG_GESTURE_SLOP	4
+XGUI/Input/Gesture.h	MACRO	XG_GESTURE_THRESHOLD	8
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	flags	uint32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	kind	int32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	maxPointers	uint32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	minPointers	uint32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	priority	int32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	reserved	int32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	structSize	int32_t
+XGUI/Input/Gesture.h	STRUCT	XgGestureRecognizerDesc	threshold	int32_t
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_CANDIDATE	0x00000002
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_COMMIT	0x00000004
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_DEAD_KEY	0x00000010
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_HOTKEY_BYPASS	0x00000020
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_NONE	0x00000000
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_ON_SCREEN	0x00000008
+XGUI/Input/IME.h	ENUM	XgImeCap	XG_IME_CAP_PREEDIT	0x00000001
+XGUI/Input/IME.h	ENUM	XgImeState	XG_IME_COMMITTING	2
+XGUI/Input/IME.h	ENUM	XgImeState	XG_IME_COMPOSING	1
+XGUI/Input/IME.h	ENUM	XgImeState	XG_IME_IDLE	0
+XGUI/Input/IME.h	ENUM	XgImeState	XG_IME_SUSPENDED	3
+XGUI/Input/IME.h	FUNC	XgIme_AskCaps	XgImeContext ctx, uint32_t* caps
+XGUI/Input/IME.h	FUNC	XgIme_AskPreedit	XgImeContext ctx, const char** out, int32_t* len
+XGUI/Input/IME.h	FUNC	XgIme_AskState	XgImeContext ctx, XgImeState* out
+XGUI/Input/IME.h	FUNC	XgIme_Cancel	XgImeContext ctx
+XGUI/Input/IME.h	FUNC	XgIme_Commit	XgImeContext ctx, const char* text, int32_t len
+XGUI/Input/IME.h	FUNC	XgIme_SetFocus	XgImeContext ctx, XgHandle target
+XGUI/Input/IME.h	FUNC	XgIme_SetPreedit	XgImeContext ctx, const char* text, int32_t len
+XGUI/Input/IME.h	FUNC	XgIme_SynthesizeText	const XgKeyEvent* keyEv, const char** out, int32_t* len
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_0	0x20
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_1	0x21
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_2	0x22
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_3	0x23
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_4	0x24
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_5	0x25
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_6	0x26
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_7	0x27
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_8	0x28
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_9	0x29
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_A	0x01
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_ALT	0x51
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_APOSTROPHE	0x66
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_B	0x02
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_BACKSLASH	0x64
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_BACKSPACE	0x42
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_BRACKET_LEFT	0x62
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_BRACKET_RIGHT	0x63
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_C	0x03
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_CAPS_LOCK	0x53
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_COMMA	0x68
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_CONTEXT_MENU	0x59
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_CONTROL	0x50
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_D	0x04
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_DELETE	0x45
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_DOWN	0x4E
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_E	0x05
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_END	0x48
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_ENTER	0x43
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_EQUAL	0x61
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_ESCAPE	0x40
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F	0x06
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F1	0x30
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F10	0x39
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F11	0x3A
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F12	0x3B
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F2	0x31
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F3	0x32
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F4	0x33
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F5	0x34
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F6	0x35
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F7	0x36
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F8	0x37
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_F9	0x38
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_G	0x07
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_GRAVE	0x67
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_H	0x08
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_HOME	0x47
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_I	0x09
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_INSERT	0x46
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_J	0x0A
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_K	0x0B
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_L	0x0C
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_LEFT	0x4B
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_M	0x0D
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_MENU	0x58
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_META	0x52
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_MINUS	0x60
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_N	0x0E
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_NONE	0x00
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_NUM_LOCK	0x54
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_O	0x0F
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_P	0x10
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_PAGE_DOWN	0x4A
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_PAGE_UP	0x49
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_PAUSE	0x56
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_PERIOD	0x69
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_PRINT_SCREEN	0x57
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_Q	0x11
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_R	0x12
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_RIGHT	0x4C
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_S	0x13
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_SCROLL_LOCK	0x55
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_SEMICOLON	0x65
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_SHIFT	0x4F
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_SLASH	0x6A
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_SPACE	0x44
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_T	0x14
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_TAB	0x41
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_U	0x15
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_UP	0x4D
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_V	0x16
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_W	0x17
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_X	0x18
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_Y	0x19
+XGUI/Input/Keyboard.h	ENUM	XgKey	XG_KEY_Z	0x1A
+XGUI/Input/Keyboard.h	ENUM	XgKeyState	XG_KEY_STATE_DOWN	1
+XGUI/Input/Keyboard.h	ENUM	XgKeyState	XG_KEY_STATE_REPEAT	2
+XGUI/Input/Keyboard.h	ENUM	XgKeyState	XG_KEY_STATE_UP	0
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_ALT	0x00000004
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_CAPS_LOCK	0x00000010
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_CONTROL	0x00000002
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_META	0x00000008
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_NONE	0x00000000
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_NUM_LOCK	0x00000020
+XGUI/Input/Keyboard.h	ENUM	XgModifier	XG_MODIFIER_SHIFT	0x00000001
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_0	0x29
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_1	0x20
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_2	0x21
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_3	0x22
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_4	0x23
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_5	0x24
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_6	0x25
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_7	0x26
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_8	0x27
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_9	0x28
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_A	0x01
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_B	0x02
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_BACKSPACE	0x42
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_C	0x03
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_D	0x04
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_DOWN	0x4E
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_E	0x05
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_ENTER	0x43
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_ESCAPE	0x40
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_F	0x06
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_G	0x07
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_H	0x08
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_I	0x09
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_J	0x0A
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_K	0x0B
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_L	0x0C
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_LEFT	0x4B
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_LEFT_ALT	0x53
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_LEFT_CTRL	0x51
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_LEFT_META	0x55
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_LEFT_SHIFT	0x4F
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_M	0x0D
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_N	0x0E
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_NONE	0x00
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_O	0x0F
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_P	0x10
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_Q	0x11
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_R	0x12
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_RIGHT	0x4C
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_RIGHT_ALT	0x54
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_RIGHT_CTRL	0x52
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_RIGHT_META	0x56
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_RIGHT_SHIFT	0x50
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_S	0x13
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_SPACE	0x44
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_T	0x14
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_TAB	0x41
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_U	0x15
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_UP	0x4D
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_V	0x16
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_W	0x17
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_X	0x18
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_Y	0x19
+XGUI/Input/Keyboard.h	ENUM	XgPhysicalKey	XG_PHYSICAL_KEY_Z	0x1A
+XGUI/Input/Keyboard.h	FUNC	XgKeyboard_AskRepeat	int32_t* delayMs, int32_t* rateHz
+XGUI/Input/Keyboard.h	FUNC	XgKeyboard_AskState	uint32_t key, uint8_t* state
+XGUI/Input/Keyboard.h	FUNC	XgKeyboard_IsModifier	uint32_t key
+XGUI/Input/Keyboard.h	FUNC	XgKeyboard_MapKey	uint32_t nativeCode, uint32_t* key, uint32_t* modifiers
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_BACK	0x00000008
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_FORWARD	0x00000010
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_LEFT	0x00000001
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_MIDDLE	0x00000004
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_NONE	0x00000000
+XGUI/Input/Pointer.h	ENUM	XgPointerButton	XG_POINTER_BUTTON_RIGHT	0x00000002
+XGUI/Input/Pointer.h	FUNC	XgPointer_AskButtons	uint32_t* mask
+XGUI/Input/Pointer.h	FUNC	XgPointer_AskCapture	XgHandle* out
+XGUI/Input/Pointer.h	FUNC	XgPointer_AskHovered	XgHandle* out
+XGUI/Input/Pointer.h	FUNC	XgPointer_AskPosition	float* outX, float* outY
+XGUI/Input/Pointer.h	FUNC	XgPointer_SetCapture	XgHandle target
+XGUI/Input/Touch.h	FUNC	XgTouch_AskPoint	int32_t index, XgTouchPoint* out
+XGUI/Input/Touch.h	FUNC	XgTouch_AskPointCount	int32_t* out
+XGUI/Input/Touch.h	FUNC	XgTouch_SetMaxPoints	int32_t max
+XGUI/Layout/Anchor.h	FUNC	XgAnchor_AskItem	XgLayout layout, XgHandle child, XgAnchorItem* out
+XGUI/Layout/Anchor.h	FUNC	XgAnchor_SetItem	XgLayout layout, XgHandle child, const XgAnchorItem* item
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	h	XgEdge
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	offsetH	float
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	offsetV	float
+XGUI/Layout/Anchor.h	STRUCT	XgAnchorItem	v	XgEdge
+XGUI/Layout/Constraint.h	ENUM	XgAxis	XG_AXIS_H	0
+XGUI/Layout/Constraint.h	ENUM	XgAxis	XG_AXIS_V	1
+XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_ADD	3
+XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_EQUAL	0
+XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_GREATER	2
+XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_LESS	1
+XGUI/Layout/Constraint.h	ENUM	XgConstraintKind	XG_CONSTRAINT_PERCENT	4
+XGUI/Layout/Constraint.h	ENUM	XgEdge	XG_EDGE_BASELINE	3
+XGUI/Layout/Constraint.h	ENUM	XgEdge	XG_EDGE_CENTER	2
+XGUI/Layout/Constraint.h	ENUM	XgEdge	XG_EDGE_END	1
+XGUI/Layout/Constraint.h	ENUM	XgEdge	XG_EDGE_START	0
+XGUI/Layout/Constraint.h	FUNC	XgConstraint_Add	XgHandle container, const XgConstraint* c
+XGUI/Layout/Constraint.h	FUNC	XgConstraint_Ask	XgHandle container, XgConstraint* buf, int32_t cap, int32_t* outCount
+XGUI/Layout/Constraint.h	FUNC	XgConstraint_Clear	XgHandle container
+XGUI/Layout/Constraint.h	FUNC	XgConstraint_Remove	XgHandle container, const XgConstraint* c
+XGUI/Layout/Constraint.h	MACRO	XG_CONSTRAINT_FLAG_BREAKABLE	0x00000002u
+XGUI/Layout/Constraint.h	MACRO	XG_CONSTRAINT_FLAG_SOLVE	0x00000001u
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	axis	XgAxis
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	delta	float
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	flags	uint32_t
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	from	XgHandle
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	fromEdge	XgEdge
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	kind	XgConstraintKind
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	ratio	float
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	strength	float
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	to	XgHandle
+XGUI/Layout/Constraint.h	STRUCT	XgConstraint	toEdge	XgEdge
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_AUTO	0
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_BASELINE	5
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_CENTER	3
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_END	2
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_START	1
+XGUI/Layout/Flex.h	ENUM	XgFlexAlign	XG_FLEX_ALIGN_STRETCH	4
+XGUI/Layout/Flex.h	ENUM	XgFlexDirection	XG_FLEX_COLUMN	1
+XGUI/Layout/Flex.h	ENUM	XgFlexDirection	XG_FLEX_COLUMN_REVERSE	3
+XGUI/Layout/Flex.h	ENUM	XgFlexDirection	XG_FLEX_ROW	0
+XGUI/Layout/Flex.h	ENUM	XgFlexDirection	XG_FLEX_ROW_REVERSE	2
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_CENTER	2
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_END	1
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_SPACE_AROUND	4
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_SPACE_BETWEEN	3
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_SPACE_EVENLY	5
+XGUI/Layout/Flex.h	ENUM	XgFlexJustify	XG_FLEX_JUSTIFY_START	0
+XGUI/Layout/Flex.h	ENUM	XgFlexWrap	XG_FLEX_WRAP	1
+XGUI/Layout/Flex.h	ENUM	XgFlexWrap	XG_FLEX_WRAP_NONE	0
+XGUI/Layout/Flex.h	ENUM	XgFlexWrap	XG_FLEX_WRAP_REVERSE	2
+XGUI/Layout/Flex.h	FUNC	XgFlex_AskItem	XgLayout layout, XgHandle child, XgFlexItem* out
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetAlign	XgLayout layout, XgFlexAlign align
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetDirection	XgLayout layout, XgFlexDirection dir
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetGap	XgLayout layout, float gap
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetItem	XgLayout layout, XgHandle child, const XgFlexItem* item
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetJustify	XgLayout layout, XgFlexJustify justify
+XGUI/Layout/Flex.h	FUNC	XgFlex_SetWrap	XgLayout layout, XgFlexWrap wrap
+XGUI/Layout/Flex.h	STRUCT	XgFlexItem	alignSelf	XgFlexAlign
+XGUI/Layout/Flex.h	STRUCT	XgFlexItem	basis	float
+XGUI/Layout/Flex.h	STRUCT	XgFlexItem	grow	float
+XGUI/Layout/Flex.h	STRUCT	XgFlexItem	order	int32_t
+XGUI/Layout/Flex.h	STRUCT	XgFlexItem	shrink	float
+XGUI/Layout/Grid.h	FUNC	XgGrid_Attach	XgLayout layout, XgHandle child, const XgGridSpan* span
+XGUI/Layout/Grid.h	FUNC	XgGrid_Detach	XgLayout layout, XgHandle child
+XGUI/Layout/Grid.h	FUNC	XgGrid_SetColumnCount	XgLayout layout, int32_t count
+XGUI/Layout/Grid.h	FUNC	XgGrid_SetColumnTrack	XgLayout layout, int32_t col, const XgGridTrack* track
+XGUI/Layout/Grid.h	FUNC	XgGrid_SetGap	XgLayout layout, float gapX, float gapY
+XGUI/Layout/Grid.h	FUNC	XgGrid_SetRowCount	XgLayout layout, int32_t count
+XGUI/Layout/Grid.h	FUNC	XgGrid_SetRowTrack	XgLayout layout, int32_t row, const XgGridTrack* track
+XGUI/Layout/Grid.h	STRUCT	XgGridSpan	col	int32_t
+XGUI/Layout/Grid.h	STRUCT	XgGridSpan	colSpan	int32_t
+XGUI/Layout/Grid.h	STRUCT	XgGridSpan	row	int32_t
+XGUI/Layout/Grid.h	STRUCT	XgGridSpan	rowSpan	int32_t
+XGUI/Layout/Grid.h	STRUCT	XgGridTrack	grow	float
+XGUI/Layout/Grid.h	STRUCT	XgGridTrack	min	float
+XGUI/Layout/Grid.h	STRUCT	XgGridTrack	preferred	float
+XGUI/Layout/Layout.h	ENUM	XgLayoutDirection	XG_LAYOUT_DIRECTION_LTR	0
+XGUI/Layout/Layout.h	ENUM	XgLayoutDirection	XG_LAYOUT_DIRECTION_RTL	1
+XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_MINIMUM	1
+XGUI/Layout/Layout.h	ENUM	XgMeasureMode	XG_MEASURE_PREFERRED	0
+XGUI/Layout/Layout.h	FUNC	XgLayout_Arrange	XgLayout layout, XgHandle widget, const XgRectF* rect
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskAbsolute	XgLayout layout, XgHandle child, XgRectF* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskDirection	XgLayout layout, XgLayoutDirection* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskGeometry	XgLayout layout, XgHandle child, XgRectF* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskStats	XgLayout layout, XgLayoutStats* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_AskTrace	XgLayout layout, XgLayoutTrace* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_ClearAbsolute	XgLayout layout, XgHandle child
+XGUI/Layout/Layout.h	FUNC	XgLayout_Dump	XgLayout layout, XgHandle container, char* buf, int32_t cap, int32_t* outBytes
+XGUI/Layout/Layout.h	FUNC	XgLayout_Invalidate	XgLayout layout, XgHandle widget
+XGUI/Layout/Layout.h	FUNC	XgLayout_Measure	XgLayout layout, XgHandle widget, float availWidth, float availHeight, XgMeasureMode mode, XgMeasureResult* out
+XGUI/Layout/Layout.h	FUNC	XgLayout_SetAbsolute	XgLayout layout, XgHandle child, const XgRectF* rect
+XGUI/Layout/Layout.h	FUNC	XgLayout_SetDirection	XgLayout layout, XgLayoutDirection dir
+XGUI/Layout/Layout.h	FUNC	XgLayout_Solve	XgLayout layout, XgHandle container, int32_t* outUnsatisfied
+XGUI/Layout/Layout.h	MACRO	XG_LAYOUT_DEPTH_MAX	1000
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	arrangeCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	cacheHitCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	invalidatedCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	measureCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	solveCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutStats	unsatisfiedCount	int64_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	droppedSoftCount	int32_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	propagationSteps	int32_t
+XGUI/Layout/Layout.h	STRUCT	XgLayoutTrace	variableCount	int32_t
+XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	baseline	float
+XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	height	float
+XGUI/Layout/Layout.h	STRUCT	XgMeasureResult	width	float
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_ANCHOR	5
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_BOX_H	1
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_BOX_V	2
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_FLEX	3
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_GRID	4
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_SPLITTER	6
+XGUI/Layout/LayoutMgr.h	ENUM	XgLayoutKind	XG_LAYOUT_KIND_STACK	0
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_AskKind	XgLayout layout, XgLayoutKind* out
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_AskLayout	XgHandle widget, XgLayout* out
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_Create	XgLayoutKind kind, XgLayout* out
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_ListKinds	XgLayoutKind* buf, int32_t cap, int32_t* outCount
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_Release	XgLayout layout
+XGUI/Layout/LayoutMgr.h	FUNC	XgLayoutMgr_SetLayout	XgHandle widget, XgLayout layout
+XGUI/Layout/Scroll.h	ENUM	XgScrollAxis	XG_SCROLL_AXIS_H	0
+XGUI/Layout/Scroll.h	ENUM	XgScrollAxis	XG_SCROLL_AXIS_V	1
+XGUI/Layout/Scroll.h	ENUM	XgScrollStrategy	XG_SCROLL_STRATEGY_ESTIMATE	1
+XGUI/Layout/Scroll.h	ENUM	XgScrollStrategy	XG_SCROLL_STRATEGY_FIXED	0
+XGUI/Layout/Scroll.h	ENUM	XgScrollStrategy	XG_SCROLL_STRATEGY_MEASURE	2
+XGUI/Layout/Scroll.h	FUNC	XgScroll_AskAnchor	XgHandle scroll, XgScrollAnchor* out
+XGUI/Layout/Scroll.h	FUNC	XgScroll_AskOffset	XgHandle scroll, XgScrollAxis axis, float* out
+XGUI/Layout/Scroll.h	FUNC	XgScroll_AskRange	XgHandle scroll, XgScrollAxis axis, float* outMin, float* outMax
+XGUI/Layout/Scroll.h	FUNC	XgScroll_Release	XgHandle scroll
+XGUI/Layout/Scroll.h	FUNC	XgScroll_RestoreAnchor	XgHandle scroll, const XgScrollAnchor* anchor
+XGUI/Layout/Scroll.h	FUNC	XgScroll_SetOffset	XgHandle scroll, XgScrollAxis axis, float offset
+XGUI/Layout/Scroll.h	FUNC	XgScroll_SetOverscan	XgHandle scroll, int32_t overscan
+XGUI/Layout/Scroll.h	FUNC	XgScroll_SetRange	XgHandle scroll, XgScrollAxis axis, float min, float max
+XGUI/Layout/Scroll.h	FUNC	XgScroll_SetStrategy	XgHandle scroll, XgScrollStrategy strategy
+XGUI/Layout/Scroll.h	STRUCT	XgScrollAnchor	itemIndex	int32_t
+XGUI/Layout/Scroll.h	STRUCT	XgScrollAnchor	itemOffset	float
+XGUI/Layout/Stack.h	FUNC	XgStack_AskCount	XgLayout layout, int32_t* out
+XGUI/Layout/Stack.h	FUNC	XgStack_AskCurrent	XgLayout layout, int32_t* out
+XGUI/Layout/Stack.h	FUNC	XgStack_SetAlignment	XgLayout layout, int32_t align
+XGUI/Layout/Stack.h	FUNC	XgStack_SetCurrent	XgLayout layout, int32_t index
+XGUI/Platform/Clipboard.h	FUNC	XgClipboard_AskFormats	uint32_t* mask
+XGUI/Platform/Clipboard.h	FUNC	XgClipboard_Clear	void
+XGUI/Platform/Clipboard.h	FUNC	XgClipboard_GetData	uint32_t fmt, void* buf, int32_t cap, int32_t* len
+XGUI/Platform/Clipboard.h	FUNC	XgClipboard_RegisterOwner	XgHandle owner, XgClipboardOwnerFn fn, void* user
+XGUI/Platform/Clipboard.h	FUNC	XgClipboard_SetData	uint32_t fmt, const void* data, int32_t bytes
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_CUSTOM_BASE	0x0100u
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_HTML	0x0008u
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_IMAGE	0x0004u
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_MAX_BYTES	16777216
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_RTF	0x0010u
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_TEXT	0x0001u
+XGUI/Platform/Clipboard.h	MACRO	XG_CLIPBOARD_TEXT_LIST	0x0002u
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_ARROW	XG_CURSOR_SHAPE_ARROW
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_CROSS	XG_CURSOR_SHAPE_CROSS
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_HELP	XG_CURSOR_SHAPE_HELP
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_IBEAM	XG_CURSOR_SHAPE_IBEAM
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_MOVE	XG_CURSOR_SHAPE_MOVE
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_NOT_ALLOWED	XG_CURSOR_SHAPE_NOT_ALLOWED
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_POINTING	XG_CURSOR_SHAPE_POINTING
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_PROGRESS	XG_CURSOR_SHAPE_PROGRESS
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_RESIZE_H	XG_CURSOR_SHAPE_RESIZE_H
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_RESIZE_NESW	XG_CURSOR_SHAPE_RESIZE_NESW
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_RESIZE_NWSE	XG_CURSOR_SHAPE_RESIZE_NWSE
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_RESIZE_V	XG_CURSOR_SHAPE_RESIZE_V
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_SIZE_ALL	XG_CURSOR_SHAPE_SIZE_ALL
+XGUI/Platform/Cursor.h	ENUM	XgCursorShape	XG_CURSOR_WAIT	XG_CURSOR_SHAPE_WAIT
+XGUI/Platform/Cursor.h	FUNC	XgCursor_AskCurrent	XgHandle* out
+XGUI/Platform/Cursor.h	FUNC	XgCursor_Create	const XgCursorDesc* desc, XgHandle* out
+XGUI/Platform/Cursor.h	FUNC	XgCursor_Destroy	XgHandle cursor
+XGUI/Platform/Cursor.h	FUNC	XgCursor_Set	XgHandle cursor
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_ARROW	0u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_CROSS	2u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_HELP	12u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_IBEAM	1u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_MOVE	11u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_NOT_ALLOWED	6u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_POINTING	3u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_PROGRESS	5u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_RESIZE_NESW	10u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_RESIZE_NWSE	9u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_RESIZE_V	8u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_SIZE_ALL	13u
+XGUI/Platform/Cursor.h	MACRO	XG_CURSOR_SHAPE_WAIT	4u
+XGUI/Platform/Cursor.h	STRUCT	XgCursorDesc	hotX	uint32_t
+XGUI/Platform/Cursor.h	STRUCT	XgCursorDesc	hotY	uint32_t
+XGUI/Platform/Cursor.h	STRUCT	XgCursorDesc	imageHandle	uint32_t
+XGUI/Platform/Cursor.h	STRUCT	XgCursorDesc	shape	uint32_t
+XGUI/Platform/Cursor.h	STRUCT	XgCursorDesc	structSize	int32_t
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskGeneration	XgDisplay display, uint64_t* gen
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskGeometry	XgDisplay display, int32_t* x, int32_t* y, int32_t* width, int32_t* height
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskName	XgDisplay display, char* buf, int32_t cap, int32_t* len
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskRefreshRate	XgDisplay display, float* out
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskScaleFactor	XgDisplay display, float* out
+XGUI/Platform/Display.h	FUNC	XgDisplay_AskWorkArea	XgDisplay display, int32_t* x, int32_t* y, int32_t* width, int32_t* height
+XGUI/Platform/Display.h	MACRO	XG_DISPLAY_CAP_HDR	0x00000004u
+XGUI/Platform/Display.h	MACRO	XG_DISPLAY_CAP_MAIN	0x00000010u
+XGUI/Platform/Display.h	MACRO	XG_DISPLAY_CAP_PRIMARY	0x00000001u
+XGUI/Platform/Display.h	MACRO	XG_DISPLAY_CAP_REMOVABLE	0x00000002u
+XGUI/Platform/Display.h	MACRO	XG_DISPLAY_CAP_VIRTUAL	0x00000008u
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	boundsHeight	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	boundsWidth	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	boundsX	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	boundsY	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	capabilities	uint32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	colorDepth	uint32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	id	uint32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	name	char[64]
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	refreshRate	float
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	scaleFactor	float
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	structSize	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	workHeight	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	workWidth	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	workX	int32_t
+XGUI/Platform/Display.h	STRUCT	XgDisplayDesc	workY	int32_t
+XGUI/Platform/HiDpi.h	ENUM	XgHiDpiRoundMode	XG_ROUND_HALF	XG_HIDI_ROUND_HALF
+XGUI/Platform/HiDpi.h	ENUM	XgHiDpiRoundMode	XG_ROUND_INTEGER	XG_HIDI_ROUND_INTEGER
+XGUI/Platform/HiDpi.h	ENUM	XgHiDpiRoundMode	XG_ROUND_NONE	XG_HIDI_ROUND_NONE
+XGUI/Platform/HiDpi.h	ENUM	XgHiDpiRoundMode	XG_ROUND_QUARTER	XG_HIDI_ROUND_QUARTER
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskPixelRatio	XgHandle window, float* out
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskScaleFactor	XgHandle window, float* out
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_AskTransform	XgHandle window, XgDeviceTransform* out
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_Bind	XgHandle window, const XgDeviceTransform* transform
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_MapToLogical	XgHandle window, float inX, float inY, float* outX, float* outY
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_MapToPhysical	XgHandle window, float inX, float inY, float* outX, float* outY
+XGUI/Platform/HiDpi.h	FUNC	XgHiDpi_RoundScale	float raw, uint32_t mode, float* out
+XGUI/Platform/HiDpi.h	MACRO	XG_HIDI_ROUND_HALF	2u
+XGUI/Platform/HiDpi.h	MACRO	XG_HIDI_ROUND_INTEGER	1u
+XGUI/Platform/HiDpi.h	MACRO	XG_HIDI_ROUND_NONE	0u
+XGUI/Platform/HiDpi.h	MACRO	XG_HIDI_ROUND_QUARTER	3u
+XGUI/Platform/HiDpi.h	STRUCT	XgDeviceTransform	originX	float
+XGUI/Platform/HiDpi.h	STRUCT	XgDeviceTransform	originY	float
+XGUI/Platform/HiDpi.h	STRUCT	XgDeviceTransform	physicalHeight	uint32_t
+XGUI/Platform/HiDpi.h	STRUCT	XgDeviceTransform	physicalWidth	uint32_t
+XGUI/Platform/HiDpi.h	STRUCT	XgDeviceTransform	scale	float
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_IME	XG_DEVICE_IME
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_KEYBOARD	XG_DEVICE_KEYBOARD
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_PEN	XG_DEVICE_PEN
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_POINTER	XG_DEVICE_POINTER
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_TABLET	XG_DEVICE_TABLET
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_TOUCH	XG_DEVICE_TOUCH
+XGUI/Platform/InputDevice.h	ENUM	XgDeviceType	XG_DEV_UNKNOWN	XG_DEVICE_UNKNOWN
+XGUI/Platform/InputDevice.h	FUNC	XgInputDevice_AskCount	int32_t* n
+XGUI/Platform/InputDevice.h	FUNC	XgInputDevice_AskGeneration	uint64_t* gen
+XGUI/Platform/InputDevice.h	FUNC	XgInputDevice_AskInfo	int32_t index, XgInputDeviceInfo* out
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_IME	6u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_KEYBOARD	1u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_PEN	4u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_POINTER	2u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_TABLET	5u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_TOUCH	3u
+XGUI/Platform/InputDevice.h	MACRO	XG_DEVICE_UNKNOWN	0u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_HOTPLUG	0x00000001u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_MULTITOUCH	0x00000008u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_PRESSURE	0x00000002u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_REPEAT	0x00000020u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_SLEEP	0x00000040u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_TILT	0x00000004u
+XGUI/Platform/InputDevice.h	MACRO	XG_INPUT_DEVICE_CAP_WHEEL	0x00000010u
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	_pad	uint8_t[3]
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	capabilities	uint32_t
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	id	uint32_t
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	isHotPluggable	uint8_t
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	name	char[64]
+XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	type	uint32_t
+XGUI/Platform/Platform.h	FUNC	XgPlatform_AskBackendName	char* buf, int32_t cap, int32_t* len
+XGUI/Platform/Platform.h	FUNC	XgPlatform_AskCaps	uint32_t* caps
+XGUI/Platform/Platform.h	FUNC	XgPlatform_AskDisplay	int32_t index, XgDisplayDesc* out
+XGUI/Platform/Platform.h	FUNC	XgPlatform_AskDisplayCount	int32_t* n
+XGUI/Platform/Platform.h	FUNC	XgPlatform_DumpDiagnostics	char* buf, int32_t cap, int32_t* len
+XGUI/Platform/Platform.h	FUNC	XgPlatform_HasCap	uint32_t cap
+XGUI/Platform/Platform.h	FUNC	XgPlatform_Initialize	const XgPlatformOptions* opts
+XGUI/Platform/Platform.h	FUNC	XgPlatform_Shutdown	void
+XGUI/Platform/Platform.h	MACRO	XG_CAP_DOMAIN_SHIFT	8
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_CLIPBOARD_HTML	0x04000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_CURSOR_CUSTOM	0x02000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_DISPLAY_HOTPLUG	0x0000020000000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_INPUT_GESTURE	0x00080000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_INPUT_IME	0x00040000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_INPUT_PEN	0x00020000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_INPUT_TOUCH	0x00010000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SCALE_FRACTIONAL	0x08000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SCALE_PER_MONITOR	0x0000010000000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SURFACE_NATIVE	0x00000400u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SURFACE_OFFSCREEN	0x00000200u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_SURFACE_VSYNC	0x00000100u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_THEME_NATIVE	0x01000000u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_VSYNC	XG_PLATFORM_CAP_SURFACE_VSYNC
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_MULTI	0x00000001u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_NATIVE	0x00000010u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_NO_DECOR	0x00000008u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_RESIZE	0x00000002u
+XGUI/Platform/Platform.h	MACRO	XG_PLATFORM_CAP_WINDOW_TRANSPARENT	0x00000004u
+XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	appName	const char*
+XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	platformName	const char*
+XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	structSize	int32_t
+XGUI/Platform/Platform.h	STRUCT	XgPlatformOptions	user	void*
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskFormat	XgHandle surface, uint32_t* format
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskGeometry	XgHandle surface, XgSurfaceGeometry* out
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskLost	XgHandle surface, bool* lost
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskNativeHandle	XgHandle surface, const void** out
+XGUI/Platform/Surface.h	FUNC	XgSurface_AskPixelBuffer	XgHandle surface, const void** outPixels, uint32_t* outStride
+XGUI/Platform/Surface.h	FUNC	XgSurface_Create	const XgSurfaceDesc* desc, XgHandle* out
+XGUI/Platform/Surface.h	FUNC	XgSurface_Destroy	XgHandle surface
+XGUI/Platform/Surface.h	FUNC	XgSurface_Present	XgHandle surface, uint32_t flags
+XGUI/Platform/Surface.h	FUNC	XgSurface_Resize	XgHandle surface, uint32_t width, uint32_t height, XgSurfaceGeometry* out
+XGUI/Platform/Surface.h	MACRO	XG_PIXEL_ORDER_BGRA	2u
+XGUI/Platform/Surface.h	MACRO	XG_PIXEL_ORDER_RGBA	1u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_B8G8R8A8	0x0002u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_DEPTH24	0x0010u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_MSAA4	0x0040u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_R16G16B16A16	0x0004u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_R8G8B8A8	0x0001u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_SRGB	0x0008u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_FORMAT_STENCIL8	0x0020u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_PRESENT_DISCARD	0x00000002u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_PRESENT_RECT	0x00000004u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_PRESENT_VSYNC	0x00000001u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_USAGE_PRESENT	0x0002u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_USAGE_READBACK	0x0004u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_USAGE_RENDER	0x0001u
+XGUI/Platform/Surface.h	MACRO	XG_SURFACE_USAGE_WINDOW	0x0008u
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	_pad	uint8_t[3]
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	format	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	height	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	isWindow	uint8_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	structSize	int32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	usage	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceDesc	width	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	byteSize	size_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	bytesPerPixel	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	format	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	height	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	pixelOrder	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	rebuildCount	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	stride	uint32_t
+XGUI/Platform/Surface.h	STRUCT	XgSurfaceGeometry	width	uint32_t
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ACCENT	XG_PALETTE_ROLE_ACCENT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ACCENT_TEXT	XG_PALETTE_ROLE_ACCENT_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ALTERNATE_BASE	XG_PALETTE_ROLE_ALTERNATE_BASE
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_BASE	XG_PALETTE_ROLE_BASE
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_BRIGHT_TEXT	XG_PALETTE_ROLE_BRIGHT_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_BUTTON	XG_PALETTE_ROLE_BUTTON
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_BUTTON_TEXT	XG_PALETTE_ROLE_BUTTON_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_DARK	XG_PALETTE_ROLE_DARK
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_ERROR_TEXT	XG_PALETTE_ROLE_ERROR_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_HIGHLIGHT	XG_PALETTE_ROLE_HIGHLIGHT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_HIGHLIGHTED_TEXT	XG_PALETTE_ROLE_HIGHLIGHTED_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_LIGHT	XG_PALETTE_ROLE_LIGHT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_LINK	XG_PALETTE_ROLE_LINK
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_LINK_VISITED	XG_PALETTE_ROLE_LINK_VISITED
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_MID	XG_PALETTE_ROLE_MID
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_MIDLIGHT	XG_PALETTE_ROLE_MIDLIGHT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_NONE	XG_PALETTE_ROLE_NONE
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_PLACEHOLDER_TEXT	XG_PALETTE_ROLE_PLACEHOLDER_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_SHADOW	XG_PALETTE_ROLE_SHADOW
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_TEXT	XG_PALETTE_ROLE_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_TOOLTIP_BASE	XG_PALETTE_ROLE_TOOLTIP_BASE
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_TOOLTIP_TEXT	XG_PALETTE_ROLE_TOOLTIP_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_WINDOW	XG_PALETTE_ROLE_WINDOW
+XGUI/Platform/Theme.h	ENUM	XgPaletteRole	XG_ROLE_WINDOW_TEXT	XG_PALETTE_ROLE_WINDOW_TEXT
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_CURSOR_HEIGHT	XG_PIXEL_METRIC_CURSOR_HEIGHT
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_CURSOR_WIDTH	XG_PIXEL_METRIC_CURSOR_WIDTH
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_FRAME_WIDTH	XG_PIXEL_METRIC_FRAME_WIDTH
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_ICON_SIZE	XG_PIXEL_METRIC_ICON_SIZE
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_MENU_BAR_HEIGHT	XG_PIXEL_METRIC_MENU_BAR_HEIGHT
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_RESIZE_GRIP_SIZE	XG_PIXEL_METRIC_RESIZE_GRIP_SIZE
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_SCROLLBAR_EXTENDED	XG_PIXEL_METRIC_SCROLLBAR_EXTENDED
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_SCROLLBAR_WIDTH	XG_PIXEL_METRIC_SCROLLBAR_WIDTH
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_STATUS_BAR_HEIGHT	XG_PIXEL_METRIC_STATUS_BAR_HEIGHT
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_TIP_MARGIN	XG_PIXEL_METRIC_TIP_MARGIN
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_TITLE_BAR_HEIGHT	XG_PIXEL_METRIC_TITLE_BAR_HEIGHT
+XGUI/Platform/Theme.h	ENUM	XgPixelMetric	XG_METRIC_TOOLBAR_HEIGHT	XG_PIXEL_METRIC_TOOLBAR_HEIGHT
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_ARROW_DOWN	XG_THEME_ICON_ARROW_DOWN
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_ARROW_LEFT	XG_THEME_ICON_ARROW_LEFT
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_ARROW_RIGHT	XG_THEME_ICON_ARROW_RIGHT
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_ARROW_UP	XG_THEME_ICON_ARROW_UP
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_CHECK	XG_THEME_ICON_CHECK
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_CLOSE	XG_THEME_ICON_CLOSE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_ERROR	XG_THEME_ICON_ERROR
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_FILE	XG_THEME_ICON_FILE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_FOLDER	XG_THEME_ICON_FOLDER
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_INFO	XG_THEME_ICON_INFO
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_MAXIMIZE	XG_THEME_ICON_MAXIMIZE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_MENU	XG_THEME_ICON_MENU
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_MINIMIZE	XG_THEME_ICON_MINIMIZE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_NONE	XG_THEME_ICON_NONE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_OPEN	XG_THEME_ICON_OPEN
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_QUESTION	XG_THEME_ICON_QUESTION
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_RADIO	XG_THEME_ICON_RADIO
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_RESTORE	XG_THEME_ICON_RESTORE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_SAVE	XG_THEME_ICON_SAVE
+XGUI/Platform/Theme.h	ENUM	XgThemeIcon	XG_ICON_WARNING	XG_THEME_ICON_WARNING
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskFont	XgHandle theme, const XgThemeFont* request, XgThemeFont* out
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskGeneration	XgHandle theme, uint64_t* gen
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskIcon	XgHandle theme, uint32_t iconId, XgThemeIconInfo* info, void* rgba, int32_t cap, int32_t* written
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskPalette	XgHandle theme, XgPalette* out
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_AskPixelMetric	XgHandle theme, uint32_t metric, int32_t* out
+XGUI/Platform/Theme.h	FUNC	XgPlatformTheme_Refresh	XgHandle theme
+XGUI/Platform/Theme.h	FUNC	XgPlatform_AskTheme	XgHandle* out
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ACCENT	21u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ACCENT_TEXT	22u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ALTERNATE_BASE	17u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_BASE	3u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_BRIGHT_TEXT	7u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_BUTTON	5u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_BUTTON_TEXT	6u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_DARK	10u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_ERROR_TEXT	23u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_HIGHLIGHT	13u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_HIGHLIGHTED_TEXT	14u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_LIGHT	8u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_LINK	15u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_LINK_VISITED	16u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_MID	11u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_MIDLIGHT	9u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_NONE	0u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_PLACEHOLDER_TEXT	20u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_SHADOW	12u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_TEXT	4u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_TOOLTIP_BASE	18u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_TOOLTIP_TEXT	19u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_WINDOW	1u
+XGUI/Platform/Theme.h	MACRO	XG_PALETTE_ROLE_WINDOW_TEXT	2u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_CURSOR_HEIGHT	10u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_CURSOR_WIDTH	9u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_FRAME_WIDTH	0u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_ICON_SIZE	8u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_MENU_BAR_HEIGHT	2u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_RESIZE_GRIP_SIZE	7u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_SCROLLBAR_EXTENDED	6u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_SCROLLBAR_WIDTH	5u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_STATUS_BAR_HEIGHT	4u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_TIP_MARGIN	11u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_TITLE_BAR_HEIGHT	1u
+XGUI/Platform/Theme.h	MACRO	XG_PIXEL_METRIC_TOOLBAR_HEIGHT	3u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_ARROW_DOWN	9u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_ARROW_LEFT	10u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_ARROW_RIGHT	11u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_ARROW_UP	8u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_CHECK	6u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_CLOSE	1u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_ERROR	17u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_FILE	13u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_FOLDER	12u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_INFO	18u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_MAXIMIZE	3u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_MENU	5u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_MINIMIZE	2u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_NONE	0u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_OPEN	15u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_QUESTION	19u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_RADIO	7u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_RESTORE	4u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_SAVE	14u
+XGUI/Platform/Theme.h	MACRO	XG_THEME_ICON_WARNING	16u
+XGUI/Platform/Theme.h	STRUCT	XgPalette	colors	uint32_t[24]
+XGUI/Platform/Theme.h	STRUCT	XgPalette	reserved	uint32_t
+XGUI/Platform/Theme.h	STRUCT	XgPalette	version	uint32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	family	char[64]
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	pixelSize	int32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	slant	int32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	structSize	int32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	styleName	char[64]
+XGUI/Platform/Theme.h	STRUCT	XgThemeFont	weight	int32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	_pad	uint8_t[3]
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	bytes	uint32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	height	uint32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	isMask	uint8_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	structSize	int32_t
+XGUI/Platform/Theme.h	STRUCT	XgThemeIconInfo	width	uint32_t
+XGUI/Platform/Window.h	FUNC	XgWindow_AskBounds	XgHandle window, int32_t* x, int32_t* y, int32_t* width, int32_t* height
+XGUI/Platform/Window.h	FUNC	XgWindow_AskCount	int32_t* count
+XGUI/Platform/Window.h	FUNC	XgWindow_AskInfo	int32_t index, XgWindowInfo* out
+XGUI/Platform/Window.h	FUNC	XgWindow_AskNativeHandle	XgHandle window, const void** out
+XGUI/Platform/Window.h	FUNC	XgWindow_AskState	XgHandle window, uint32_t* state
+XGUI/Platform/Window.h	FUNC	XgWindow_AskTitle	XgHandle window, char* buf, int32_t cap, int32_t* len
+XGUI/Platform/Window.h	FUNC	XgWindow_Create	const XgWindowDesc* desc, XgHandle* out
+XGUI/Platform/Window.h	FUNC	XgWindow_Destroy	XgHandle window
+XGUI/Platform/Window.h	FUNC	XgWindow_Hide	XgHandle window
+XGUI/Platform/Window.h	FUNC	XgWindow_SetBounds	XgHandle window, int32_t x, int32_t y, int32_t width, int32_t height
+XGUI/Platform/Window.h	FUNC	XgWindow_SetTitle	XgHandle window, const char* utf8
+XGUI/Platform/Window.h	FUNC	XgWindow_Show	XgHandle window, uint32_t flags
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_ACCEPT_FOCUS	0x00000200u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_FULLSCREEN	0x00000020u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_KEEP_ON_TOP	0x00000040u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_MODAL	0x00000100u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_NO_DECOR	0x00000002u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_NO_TASKBAR	0x00000004u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_RESIZABLE	0x00000001u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_TOOL_WINDOW	0x00000008u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_TRANSIENT	0x00000080u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_FLAG_TRANSPARENT	0x00000010u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_FOCUSED	0x0002u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_FULLSCREEN	0x0010u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_LOST	0x0020u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_MAXIMIZED	0x0008u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_MINIMIZED	0x0004u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_OBSCURED	0x0040u
+XGUI/Platform/Window.h	MACRO	XG_WINDOW_STATE_VISIBLE	0x0001u
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	flags	uint32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	height	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	parent	XgHandle
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	structSize	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	surfaceFormat	uint32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	title	const char*
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	width	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	x	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowDesc	y	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	flags	uint32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	handle	uint64_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	height	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	state	uint32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	structSize	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	width	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	x	int32_t
+XGUI/Platform/Window.h	STRUCT	XgWindowInfo	y	int32_t
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_ADAPTER_GONE	2
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_DRIVER_RESET	1
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_DRIVER_UPGRADE	3
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_NONE	0
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_SESSION_CHANGE	4
+XGUI/Render/Backend.h	ENUM	XgDeviceLostReason	XG_DEVICE_LOST_UNKNOWN	5
+XGUI/Render/Backend.h	ENUM	XgPresentMode	XG_PRESENT_FIFO	3
+XGUI/Render/Backend.h	ENUM	XgPresentMode	XG_PRESENT_IMMEDIATE	1
+XGUI/Render/Backend.h	ENUM	XgPresentMode	XG_PRESENT_MAILBOX	2
+XGUI/Render/Backend.h	ENUM	XgPresentMode	XG_PRESENT_VSYNC	0
+XGUI/Render/Backend.h	FUNC	XgBackend_NotifyDeviceLost	XgHandle backend, XgDeviceLostReason reason
+XGUI/Render/Backend.h	FUNC	XgBackend_QueryCaps	XgHandle backend, XgBackendCaps* caps
+XGUI/Render/Backend.h	FUNC	XgBackend_QueryGpuTiming	XgHandle backend, XgGpuTiming* out
+XGUI/Render/Backend.h	FUNC	XgBackend_RebuildResources	XgHandle backend
+XGUI/Render/Backend.h	FUNC	XgBackend_SetPresentMode	XgHandle backend, XgPresentMode mode
+XGUI/Render/Backend.h	FUNC	XgBackend_SubmitFrame	XgHandle backend, XgRenderGraph* graph, const XgRectI* target
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_ALPHA_TO_COV	(1ull << 4)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_ANISO_FILTER	(1ull << 8)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_BLEND_ALL	(1ull << 0)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_BLEND_SEPARABLE	(1ull << 1)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_COMMAND_BUNDLE	(1ull << 12)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_LCD_TEXT	(1ull << 6)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_MIPMAP	(1ull << 7)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_MSAA	(1ull << 3)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_NONSEPARABLE	(1ull << 2)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_RESOURCE_ALIAS	(1ull << 10)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_SDF_TEXT	(1ull << 5)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_TILE_BUDGET	(1ull << 9)
+XGUI/Render/Backend.h	MACRO	XG_BACKEND_CAP_TIMESTAMP_QUERY	(1ull << 11)
+XGUI/Render/Backend.h	STRUCT	XgGpuTiming	presentNs	int64_t
+XGUI/Render/Backend.h	STRUCT	XgGpuTiming	renderNs	int64_t
+XGUI/Render/CPURaster.h	FUNC	XgAlphaRuns_Init	XgArena* arena, uint32_t width, XgAlphaRuns* runs
+XGUI/Render/CPURaster.h	FUNC	XgAlphaRuns_Reset	XgAlphaRuns* runs, uint32_t width
+XGUI/Render/CPURaster.h	FUNC	XgCpuRaster_BlitSpan	XgPixmap* target, int32_t x, int32_t y, uint32_t width, const uint8_t* alpha, const XgBrush* brush, XgBlendMode blend, const XgClipEntry* clip
+XGUI/Render/CPURaster.h	FUNC	XgCpuRaster_Rasterize	const XgPaintCmdStream* stream, XgPixmap* target, XgRasterStats* stats
+XGUI/Render/CPURaster.h	STRUCT	XgAlphaRuns	alpha	uint8_t*
+XGUI/Render/CPURaster.h	STRUCT	XgAlphaRuns	runs	uint16_t*
+XGUI/Render/CPURaster.h	STRUCT	XgAlphaRuns	width	uint32_t
+XGUI/Render/CPURaster.h	STRUCT	XgPixmap	format	XgTextureFormat
+XGUI/Render/CPURaster.h	STRUCT	XgPixmap	height	int32_t
+XGUI/Render/CPURaster.h	STRUCT	XgPixmap	pixels	uint8_t*
+XGUI/Render/CPURaster.h	STRUCT	XgPixmap	stride	int32_t
+XGUI/Render/CPURaster.h	STRUCT	XgPixmap	width	int32_t
+XGUI/Render/CPURaster.h	STRUCT	XgRasterStats	blendedPixels	int64_t
+XGUI/Render/CPURaster.h	STRUCT	XgRasterStats	pixelCount	int64_t
+XGUI/Render/CPURaster.h	STRUCT	XgRasterStats	spanCount	int64_t
+XGUI/Render/Damage.h	ENUM	XgDamageMergeStrategy	XG_DAMAGE_MERGE_BBOX	1
+XGUI/Render/Damage.h	ENUM	XgDamageMergeStrategy	XG_DAMAGE_MERGE_STRICT	0
+XGUI/Render/Damage.h	FUNC	XgDamage_Inflate	const XgDamageRect* r, int32_t dx, int32_t dy, XgDamageRect* out
+XGUI/Render/Damage.h	FUNC	XgDamage_Intersect	const XgDamageRect* a, const XgDamageRect* b, XgDamageRect* out
+XGUI/Render/Damage.h	FUNC	XgDamage_IsEmpty	const XgDamageRect* r
+XGUI/Render/Damage.h	FUNC	XgDamage_Make	int32_t x, int32_t y, int32_t w, int32_t h
+XGUI/Render/Damage.h	FUNC	XgDamage_Merge	const XgDamageRect* rects, uint32_t count, XgDamageMergeStrategy strategy, XgDamageRect* out, uint32_t cap, uint32_t* outCount
+XGUI/Render/Damage.h	FUNC	XgDamage_ToRectI	const XgDamageRect* r, XgRectI* out
+XGUI/Render/Damage.h	FUNC	XgDamage_Union	const XgDamageRect* a, const XgDamageRect* b, XgDamageRect* out
+XGUI/Render/Damage.h	MACRO	XG_RENDER_MAX_DAMAGE_RECTS	16
+XGUI/Render/Damage.h	STRUCT	XgDamageRect	h	int32_t
+XGUI/Render/Damage.h	STRUCT	XgDamageRect	w	int32_t
+XGUI/Render/Damage.h	STRUCT	XgDamageRect	x	int32_t
+XGUI/Render/Damage.h	STRUCT	XgDamageRect	y	int32_t
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_DRAW_GLYPHS	0x0100
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_DRAW_IMAGE	0x0004
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_DRAW_IMAGE_N	0x0005
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_FILL_PATH	0x0002
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_FILL_RECT	0x0001
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_NONE	0x0000
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_POP_LAYER	0x0301
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_POP_STATE	0x0201
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_PUSH_LAYER	0x0300
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_PUSH_STATE	0x0200
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_SET_BLEND	0x0202
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_SET_CLIP	0x0203
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_SET_TRANSFORM	0x0204
+XGUI/Render/PaintCmd.h	ENUM	XgPaintCmdType	XG_PAINT_CMD_STROKE_PATH	0x0003
+XGUI/Render/PaintCmd.h	ENUM	XgPaintResourceKind	XG_RESOURCE_GLYPH_ATLAS	3
+XGUI/Render/PaintCmd.h	ENUM	XgPaintResourceKind	XG_RESOURCE_IMAGE	1
+XGUI/Render/PaintCmd.h	ENUM	XgPaintResourceKind	XG_RESOURCE_NONE	0
+XGUI/Render/PaintCmd.h	ENUM	XgPaintResourceKind	XG_RESOURCE_PIPELINE	4
+XGUI/Render/PaintCmd.h	ENUM	XgPaintResourceKind	XG_RESOURCE_TEXTURE	2
+XGUI/Render/PaintCmd.h	FUNC	XgPaintCmdStream_Ask	const XgPaintCmdStream* stream, uint32_t index, XgPaintCmd* cmd
+XGUI/Render/PaintCmd.h	FUNC	XgPaintCmdStream_AskCount	const XgPaintCmdStream* stream, uint32_t* n
+XGUI/Render/PaintCmd.h	FUNC	XgPaintCmd_Text	XgPaintCmdType type
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_FLAG_HAS_CLIP	(1u << 1)
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_FLAG_OPAQUE	(1u << 0)
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_FLAG_OPAQUE_CLR	(1u << 3)
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_FLAG_SAME_STATE	(1u << 2)
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_MAX_COMMANDS	65536
+XGUI/Render/PaintCmd.h	MACRO	XG_PAINT_MAX_LAYERS	64
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmd	flags	uint16_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmd	payload	XgPaintCmdPayload
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmd	reserved	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmd	type	XgPaintCmdType
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawGlyphs	bounds	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawGlyphs	glyphCount	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawGlyphs	glyphs	const XgPaintGlyph*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawGlyphs	ref	XgPaintRef
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawImage	brush	const XgBrush*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawImage	dst	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawImage	ref	XgPaintRef
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdDrawImage	src	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdFillPath	bounds	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdFillPath	brush	const XgBrush*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdFillPath	path	const XgPath*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdFillRect	brush	const XgBrush*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdFillRect	rect	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStream	cmds	const XgPaintCmd*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStream	count	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStrokePath	bounds	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStrokePath	brush	const XgBrush*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStrokePath	path	const XgPath*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintCmdStrokePath	pen	const XgPen*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	color	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	h	uint16_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	u	uint16_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	v	uint16_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	w	uint16_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	x	float
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintGlyph	y	float
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintLayer	bounds	XgRectI
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintLayer	flags	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintRef	handle	XgHandle
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintRef	kind	XgPaintResourceKind
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintRef	version	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	aaMode	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	blend	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	brush	const XgBrush*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	clipId	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	flags	uint32_t
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	opacity	float
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	pen	const XgPen*
+XGUI/Render/PaintCmd.h	STRUCT	XgPaintState	transform	XgMatrix3
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	drawGlyphs	XgPaintCmdDrawGlyphs
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	drawImage	XgPaintCmdDrawImage
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	fillPath	XgPaintCmdFillPath
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	fillRect	XgPaintCmdFillRect
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	layer	XgPaintLayer
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	state	XgPaintState
+XGUI/Render/PaintCmd.h	STRUCT	union XgPaintCmdPayload	strokePath	XgPaintCmdStrokePath
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_AskArena	const XgPaintSink* sink, XgArena** out
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_AskCount	const XgPaintSink* sink, uint32_t* n
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_BeginLayer	XgPaintSink* sink, const XgDamageRect* bounds
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_Create	XgArena* arena, XgPaintSink** out
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_Emit	XgPaintSink* sink, const XgPaintCmd* cmd
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_EndLayer	XgPaintSink* sink
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_Freeze	XgPaintSink* sink, XgPaintCmdStream* out
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_PopState	XgPaintSink* sink
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_PushState	XgPaintSink* sink, const XgPaintState* state
+XGUI/Render/PaintSink.h	FUNC	XgPaintSink_Reset	XgPaintSink* sink
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_COMPOSITE	3
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_COPY	5
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_NONE	0
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_OFFSCREEN	2
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_SCENE	1
+XGUI/Render/RenderGraph.h	ENUM	XgPassKind	XG_PASS_UPLOAD	4
+XGUI/Render/RenderGraph.h	FUNC	XgRenderGraph_AskPass	const XgRenderGraph* graph, uint32_t index, XgPassKind* kind, XgRectI* bounds
+XGUI/Render/RenderGraph.h	FUNC	XgRenderGraph_AskPassCount	const XgRenderGraph* graph, uint32_t* count
+XGUI/Render/RenderGraph.h	FUNC	XgRenderGraph_Build	XgRenderGraph* graph, const XgPaintCmdStream* stream, const XgRectI* bounds
+XGUI/Render/RenderGraph.h	FUNC	XgRenderGraph_Create	XgArena* arena, XgRenderGraph** out
+XGUI/Render/RenderGraph.h	FUNC	XgRenderGraph_ResolveBarriers	XgRenderGraph* graph, uint32_t* count
+XGUI/Render/SceneGraph.h	ENUM	XgClipKind	XG_CLIP_MASK	3
+XGUI/Render/SceneGraph.h	ENUM	XgClipKind	XG_CLIP_NONE	0
+XGUI/Render/SceneGraph.h	ENUM	XgClipKind	XG_CLIP_PATH	2
+XGUI/Render/SceneGraph.h	ENUM	XgClipKind	XG_CLIP_RECT	1
+XGUI/Render/SceneGraph.h	ENUM	XgSceneNodeType	XG_SCENE_NODE_CLIP	3
+XGUI/Render/SceneGraph.h	ENUM	XgSceneNodeType	XG_SCENE_NODE_CONTENT	1
+XGUI/Render/SceneGraph.h	ENUM	XgSceneNodeType	XG_SCENE_NODE_EFFECT	4
+XGUI/Render/SceneGraph.h	ENUM	XgSceneNodeType	XG_SCENE_NODE_LAYER	2
+XGUI/Render/SceneGraph.h	ENUM	XgSceneNodeType	XG_SCENE_NODE_ROOT	0
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_AddDamage	XgHandle node, const XgDamageRect* rect
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_AppendChild	XgHandle parent, XgSceneNodeType type, XgHandle* child
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_Create	XgHandle* out
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_Destroy	XgHandle graph
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_MarkDirty	XgHandle node
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_ResolveClip	XgHandle node, XgClipEntry* out
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_ResolveLayers	XgHandle graph, XgLayerDesc* out, uint32_t cap, uint32_t* count
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_SetClip	XgHandle node, const XgClipEntry* clip
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_SetOpacity	XgHandle node, float opacity
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_SetTransform	XgHandle node, const XgMatrix3* transform
+XGUI/Render/SceneGraph.h	FUNC	XgSceneGraph_SetVisible	XgHandle node, bool visible
+XGUI/Render/SceneGraph.h	STRUCT	XgClipEntry	kind	XgClipKind
+XGUI/Render/SceneGraph.h	STRUCT	XgClipEntry	rect	XgRectI
+XGUI/Render/SceneGraph.h	STRUCT	XgClipEntry	refId	uint32_t
+XGUI/Render/SceneGraph.h	STRUCT	XgClipEntry	reserved	uint32_t
+XGUI/Render/SceneGraph.h	STRUCT	XgLayerDesc	bounds	XgRectI
+XGUI/Render/SceneGraph.h	STRUCT	XgLayerDesc	flags	uint32_t
+XGUI/Render/TextCache.h	ENUM	XgAtlasStrategy	XG_ATLAS_BUDDY	2
+XGUI/Render/TextCache.h	ENUM	XgAtlasStrategy	XG_ATLAS_SHELF	0
+XGUI/Render/TextCache.h	ENUM	XgAtlasStrategy	XG_ATLAS_SKYLINE	1
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_AskCount	const XgTextAtlas* atlas, uint32_t* count
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_AskEntry	const XgTextAtlas* atlas, uint32_t key, XgAtlasEntry* entry
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_Clear	XgTextAtlas* atlas
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_Create	XgArena* arena, uint32_t size, XgAtlasStrategy strategy, XgTextAtlas** out
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_Invalidate	XgTextAtlas* atlas, uint32_t key
+XGUI/Render/TextCache.h	FUNC	XgTextAtlas_Reserve	XgTextAtlas* atlas, uint32_t w, uint32_t h, uint32_t key, XgAtlasEntry* rect
+XGUI/Render/TextCache.h	MACRO	XG_RENDER_MAX_ATLAS_ENTRIES	4096
+XGUI/Render/TextCache.h	MACRO	XG_RENDER_MAX_ATLAS_SIZE	2048
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	h	uint32_t
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	key	uint32_t
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	padding	uint32_t
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	w	uint32_t
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	x	uint32_t
+XGUI/Render/TextCache.h	STRUCT	XgAtlasEntry	y	uint32_t
+XGUI/Shell/Backend.h	FUNC	XgMenu_SetNestedLoopProvider	const XgMenuNestedLoopDesc* desc
+XGUI/Shell/Backend.h	FUNC	XgMenu_SetPresenter	const XgMenuPresenterDesc* desc
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	fn	XgMenuNestedLoopFn
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuNestedLoopDesc	user	void*
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	depth	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	menu	XgMenu
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	parent	XgWindow
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	x	int32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPopupRequest	y	int32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	fn	XgMenuPresenterFn
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	structSize	uint32_t
+XGUI/Shell/Backend.h	STRUCT	XgMenuPresenterDesc	user	void*
+XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_CHECKED	0x0002
+XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_DISABLED	0x0010
+XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_ENABLED	0x0001
+XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_RADIO	0x0004
+XGUI/Shell/Menu.h	ENUM	XgMenuItemState	XG_MENU_ITEM_VISIBLE	0x0008
+XGUI/Shell/Menu.h	FUNC	XgMenu_AddItem	XgMenu menu, XgMenuItem parent, XgMenuItemId id, const char* label, XgMenuItem* item
+XGUI/Shell/Menu.h	FUNC	XgMenu_Create	XgMenu* out
+XGUI/Shell/Menu.h	FUNC	XgMenu_Destroy	XgMenu menu
+XGUI/Shell/Menu.h	FUNC	XgMenu_FindById	XgMenu menu, XgMenuItemId id, XgMenuItem* item
+XGUI/Shell/Menu.h	FUNC	XgMenu_SetLabel	XgMenuItem item, const char* label
+XGUI/Shell/Menu.h	FUNC	XgMenu_SetShortcut	XgMenuItem item, uint32_t keyCode, uint32_t mods
+XGUI/Shell/Menu.h	FUNC	XgMenu_SetStateCallback	XgMenuItem item, XgMenuStateFn fn, void* user
+XGUI/Shell/Menu.h	FUNC	XgMenu_ShowContext	XgMenu menu, XgWindow parent, int32_t x, int32_t y
+XGUI/Shell/Notify.h	ENUM	XgNotifyLevel	XG_NOTIFY_CRITICAL	3
+XGUI/Shell/Notify.h	ENUM	XgNotifyLevel	XG_NOTIFY_ERROR	2
+XGUI/Shell/Notify.h	ENUM	XgNotifyLevel	XG_NOTIFY_INFO	0
+XGUI/Shell/Notify.h	ENUM	XgNotifyLevel	XG_NOTIFY_WARNING	1
+XGUI/Shell/Notify.h	FUNC	XgNotify_AskSupported	bool* supported
+XGUI/Shell/Notify.h	FUNC	XgNotify_Send	XgApplication app, XgNotifyLevel level, const char* title, const char* body
+XGUI/Shell/Notify.h	MACRO	XG_NOTIFY_MAX_TEXT	1024
+XGUI/Shell/Shell.h	ENUM	XgShellDecor	XG_SHELL_DECOR_DEFAULT	0
+XGUI/Shell/Shell.h	ENUM	XgShellDecor	XG_SHELL_DECOR_DIALOG	3
+XGUI/Shell/Shell.h	ENUM	XgShellDecor	XG_SHELL_DECOR_NATIVE	2
+XGUI/Shell/Shell.h	ENUM	XgShellDecor	XG_SHELL_DECOR_NONE	1
+XGUI/Shell/Shell.h	ENUM	XgShellMode	XG_SHELL_MODE_DIALOG	1
+XGUI/Shell/Shell.h	ENUM	XgShellMode	XG_SHELL_MODE_NORMAL	0
+XGUI/Shell/Shell.h	ENUM	XgShellMode	XG_SHELL_MODE_POPUP	4
+XGUI/Shell/Shell.h	ENUM	XgShellMode	XG_SHELL_MODE_SPLASH	2
+XGUI/Shell/Shell.h	ENUM	XgShellMode	XG_SHELL_MODE_TOOLTIP	3
+XGUI/Shell/Shell.h	FUNC	XgShell_AskActualDecor	XgWindow window, XgShellDecor* out
+XGUI/Shell/Shell.h	FUNC	XgShell_PopModal	XgWindow window
+XGUI/Shell/Shell.h	FUNC	XgShell_PushModal	XgWindow window
+XGUI/Shell/Shell.h	FUNC	XgShell_QueryModalDepth	int32_t* depth
+XGUI/Shell/TitleBar.h	ENUM	XgTitleBarButton	XG_TITLEBAR_CLOSE	2
+XGUI/Shell/TitleBar.h	ENUM	XgTitleBarButton	XG_TITLEBAR_MAXIMIZE	1
+XGUI/Shell/TitleBar.h	ENUM	XgTitleBarButton	XG_TITLEBAR_MINIMIZE	0
+XGUI/Shell/TitleBar.h	FUNC	XgTitleBar_AskLayout	XgWindow window, XgTitleBarLayout* out
+XGUI/Shell/TitleBar.h	FUNC	XgTitleBar_SetButtonVisible	XgWindow window, XgTitleBarButton button, bool visible
+XGUI/Shell/TitleBar.h	FUNC	XgTitleBar_SetLayout	XgWindow window, const XgTitleBarLayout* layout
+XGUI/Shell/TitleBar.h	STRUCT	XgTitleBarLayout	buttonOrder	int32_t[3]
+XGUI/Shell/TitleBar.h	STRUCT	XgTitleBarLayout	buttonSize	int32_t
+XGUI/Shell/TitleBar.h	STRUCT	XgTitleBarLayout	reserved	int32_t
+XGUI/Shell/TitleBar.h	STRUCT	XgTitleBarLayout	structSize	int32_t
+XGUI/Shell/Tray.h	FUNC	XgTray_AskSupported	bool* supported
+XGUI/Shell/Tray.h	FUNC	XgTray_Create	XgTrayIcon* out
+XGUI/Shell/Tray.h	FUNC	XgTray_Destroy	XgTrayIcon icon
+XGUI/Shell/Tray.h	FUNC	XgTray_SetIcon	XgTrayIcon icon, const char* imageRef
+XGUI/Shell/Tray.h	FUNC	XgTray_SetMenu	XgTrayIcon icon, XgMenu menu
+XGUI/Shell/Tray.h	FUNC	XgTray_SetTooltip	XgTrayIcon icon, const char* tooltip
+XGUI/Text/BiDi.h	ENUM	XgTextDirection	XG_TEXT_DIR_LTR	0
+XGUI/Text/BiDi.h	ENUM	XgTextDirection	XG_TEXT_DIR_RTL	1
+XGUI/Text/BiDi.h	FUNC	XgBidi_Analyze	const char* text, int32_t bytes, const XgBidiParams* params, XgBidiPara* out, XgArena* arena
+XGUI/Text/BiDi.h	FUNC	XgBidi_AskMirror	uint32_t codepoint, uint32_t* outMirrored
+XGUI/Text/BiDi.h	STRUCT	XgBidiMirrorEntry	codepoint	uint32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiMirrorEntry	mirrored	uint32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiPara	paraLevel	uint8_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiPara	runCount	int32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiPara	runs	const XgBidiRun*
+XGUI/Text/BiDi.h	STRUCT	XgBidiParams	_pad	uint8_t[3]
+XGUI/Text/BiDi.h	STRUCT	XgBidiParams	baseDirection	uint8_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiParams	explicitLevel	int32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiParams	structSize	int32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiRun	level	uint8_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiRun	logicalBegin	int32_t
+XGUI/Text/BiDi.h	STRUCT	XgBidiRun	logicalEnd	int32_t
+XGUI/Text/Font.h	ENUM	XgFontFormat	XG_FONT_FORMAT_BITMAP	4
+XGUI/Text/Font.h	ENUM	XgFontFormat	XG_FONT_FORMAT_CFF	2
+XGUI/Text/Font.h	ENUM	XgFontFormat	XG_FONT_FORMAT_CFF2	3
+XGUI/Text/Font.h	ENUM	XgFontFormat	XG_FONT_FORMAT_TRUETYPE	1
+XGUI/Text/Font.h	ENUM	XgFontFormat	XG_FONT_FORMAT_UNKNOWN	0
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_CONDENSED	75
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_EXPANDED	125
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_EXTRA_CONDENSED	62
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_EXTRA_EXPANDED	150
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_NORMAL	100
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_SEMI_CONDENSED	87
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_SEMI_EXPANDED	112
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_ULTRA_CONDENSED	50
+XGUI/Text/Font.h	ENUM	XgFontStretch	XG_FONT_STRETCH_ULTRA_EXPANDED	200
+XGUI/Text/Font.h	ENUM	XgFontStyle	XG_FONT_STYLE_ITALIC	1
+XGUI/Text/Font.h	ENUM	XgFontStyle	XG_FONT_STYLE_NORMAL	0
+XGUI/Text/Font.h	ENUM	XgFontStyle	XG_FONT_STYLE_OBLIQUE	2
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_BLACK	900
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_BOLD	700
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_EXTRA_BOLD	800
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_EXTRA_LIGHT	200
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_LIGHT	300
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_MEDIUM	500
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_NORMAL	400
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_SEMI_BOLD	600
+XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_THIN	100
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_NONE	0
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_PNG	1
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_RAW	2
+XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_BITMAP	2
+XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_LAYERS	1
+XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_NONE	0
+XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_SVG	3
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_BAD_HEADER	1
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_GLYPH_CORRUPT	5
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_LIMIT_EXCEEDED	4
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_NONE	0
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_TABLE_MISSING	3
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_TABLE_RANGE	2
+XGUI/Text/Font.h	ENUM	XgTextErrorKind	XG_TEXT_ERROR_UNICODE	6
+XGUI/Text/Font.h	FUNC	XgFont_AskCapabilities	uint32_t* outCaps
+XGUI/Text/Font.h	FUNC	XgFont_AskColorSource	XgFont font, uint32_t glyphId, XgGlyphColorSource* out
+XGUI/Text/Font.h	FUNC	XgFont_AskCoverage	XgFont font, const uint32_t* codepoints, int32_t count, uint8_t* outCovered
+XGUI/Text/Font.h	FUNC	XgFont_AskDesc	XgFont font, XgFontDesc* out
+XGUI/Text/Font.h	FUNC	XgFont_AskEmbeddingRights	XgFont font, uint32_t* outFlags
+XGUI/Text/Font.h	FUNC	XgFont_AskErrorInfo	XgFont font, XgTextErrorInfo* out
+XGUI/Text/Font.h	FUNC	XgFont_AskGlyphId	XgFont font, uint32_t codepoint, uint32_t* outGlyphId
+XGUI/Text/Font.h	FUNC	XgFont_AskLastOpenError	XgTextErrorInfo* out
+XGUI/Text/Font.h	FUNC	XgFont_AskMetrics	XgFont font, float pixelSize, XgFontMetrics* out
+XGUI/Text/Font.h	FUNC	XgFont_AskOutline	XgFont font, uint32_t glyphId, XgArena* arena, XgPath** out
+XGUI/Text/Font.h	FUNC	XgFont_AskVariations	XgFont font, XgFontVariation* out, int32_t max, int32_t* outCount
+XGUI/Text/Font.h	FUNC	XgFont_Close	XgFont font
+XGUI/Text/Font.h	FUNC	XgFont_OpenMemory	const uint8_t* bytes, size_t size, XgFont* outFont
+XGUI/Text/Font.h	FUNC	XgFont_OpenPath	const char* path, XgFont* outFont
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_DB_SOURCE	0x0010u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_MEMORY	0x0001u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_OUTLINE	0x0008u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_PATH	0x0002u
+XGUI/Text/Font.h	MACRO	XG_FONT_CAP_TRUETYPE	0x0004u
+XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_NO_EMBEDDING	0x0002u
+XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_PREVIEW_AND_PRINT	0x0008u
+XGUI/Text/Font.h	MACRO	XG_FONT_FSTYPE_RESTRICTED_LICENSE	0x0004u
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_COMPOSITE_DEPTH	8
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_FILE_BYTES	33554432
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_GLYPHS	65536
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_OUTLINE_BYTES	1048576
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_OUTLINE_POINTS	65536
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_TABLES	256
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_TABLE_DEPTH	16
+XGUI/Text/Font.h	MACRO	XG_FONT_MAX_UNITS_PER_EM	16384
+XGUI/Text/Font.h	STRUCT	XgFontDesc	family	const char*
+XGUI/Text/Font.h	STRUCT	XgFontDesc	featureBits	uint32_t
+XGUI/Text/Font.h	STRUCT	XgFontDesc	sizePx	float
+XGUI/Text/Font.h	STRUCT	XgFontDesc	stretch	XgFontStretch
+XGUI/Text/Font.h	STRUCT	XgFontDesc	style	XgFontStyle
+XGUI/Text/Font.h	STRUCT	XgFontDesc	variationHash	uint32_t
+XGUI/Text/Font.h	STRUCT	XgFontDesc	weight	XgFontWeight
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	ascent	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	descent	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	emSize	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	glyphCount	int32_t
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	lineGap	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	strikeoutPosition	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	strikeoutThickness	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	underlinePosition	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	underlineThickness	float
+XGUI/Text/Font.h	STRUCT	XgFontMetrics	unitsPerEm	uint32_t
+XGUI/Text/Font.h	STRUCT	XgFontVariation	tag	uint32_t
+XGUI/Text/Font.h	STRUCT	XgFontVariation	value	float
+XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	byteOffset	int32_t
+XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	codepoint	int32_t
+XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	kind	uint32_t
+XGUI/Text/Font.h	STRUCT	XgTextErrorInfo	tableTag	const char*
+XGUI/Text/FontDb.h	FUNC	XgFontDb_AddSource	XgFontDb* db, const uint8_t* bytes, size_t size
+XGUI/Text/FontDb.h	FUNC	XgFontDb_AddSourcePath	XgFontDb* db, const char* path
+XGUI/Text/FontDb.h	FUNC	XgFontDb_AskFamily	XgFontDb* db, const char* family, XgHandle* outFonts, int32_t capacity, int32_t* outCount
+XGUI/Text/FontDb.h	FUNC	XgFontDb_BuildFallbackChain	XgFontDb* db, uint32_t localeHash, const XgFontDesc* desc, XgArena* arena, XgFontFallbackChain* out
+XGUI/Text/FontDb.h	FUNC	XgFontDb_Close	XgFontDb* db
+XGUI/Text/FontDb.h	FUNC	XgFontDb_Match	XgFontDb* db, const XgFontDesc* desc, XgHandle* outFont
+XGUI/Text/FontDb.h	FUNC	XgFontDb_Open	XgFontDb** out
+XGUI/Text/FontDb.h	FUNC	XgFontDb_Scan	XgFontDb* db, uint32_t* outGeneration
+XGUI/Text/FontDb.h	MACRO	XG_FONT_COVERAGE_MIN	0.98f
+XGUI/Text/FontDb.h	MACRO	XG_FONT_FALLBACK_CHAIN_MAX	8
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	chainCount	uint32_t
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	chainCounts	const uint8_t*
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	chainOffsets	const uint32_t*
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	chainScripts	const uint8_t*
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	fontCount	uint32_t
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	fonts	const XgHandle*
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	generation	uint32_t
+XGUI/Text/FontDb.h	STRUCT	XgFontFallbackChain	localeHash	uint32_t
+XGUI/Text/Glyph.h	ENUM	XgGlyphCacheKind	XG_GLYPH_CACHE_ATLAS	1
+XGUI/Text/Glyph.h	ENUM	XgGlyphCacheKind	XG_GLYPH_CACHE_BITMAP	0
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_AskStats	XgGlyphCache* cache, XgGlyphCacheStats* out
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Close	XgGlyphCache* cache
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Get	XgGlyphCache* cache, const XgGlyphKey* key, XgGlyphRef* out
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Invalidate	XgGlyphCache* cache, XgFont font
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Open	XgGlyphCacheKind kind, uint32_t maxBytes, XgGlyphCache** out
+XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Prefetch	XgGlyphCache* cache, const XgGlyphKey* base, const uint32_t* glyphIds, int32_t count
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorBitmap	XgFont font, uint32_t glyphId, float pixelSize, uint32_t flags, XgColorBitmap* out
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorLayers	XgFont font, uint32_t glyphId, uint32_t flags, XgColorLayer* out, int32_t max, int32_t* outCount
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorPalette	XgFont font, uint32_t flags, XgColorPaletteEntry* out, int32_t max, int32_t* outCount
+XGUI/Text/Glyph.h	FUNC	XgGlyph_Rasterize	XgFont font, uint32_t glyphId, const XgGlyphRasterParams* params, XgGlyphBitmap* out, XgArena* arena
+XGUI/Text/Glyph.h	MACRO	XG_GLYPH_ATLAS_DIM	2048
+XGUI/Text/Glyph.h	MACRO	XG_GLYPH_ATLAS_MAX_BYTES	67108864
+XGUI/Text/Glyph.h	MACRO	XG_GLYPH_CACHE_MAX_BYTES	33554432
+XGUI/Text/Glyph.h	MACRO	XG_TEXT_FLAG_COLOR_GLYPH	0x00000001u
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	advance	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	data	const uint8_t*
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	dataSize	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	format	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	height	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	left	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	ppem	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	top	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	width	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	_pad	uint16_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	glyphId	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	paletteIndex	uint16_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	alpha	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	blue	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	green	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	red	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	coverage	const uint8_t*
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	height	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	left	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	stride	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	top	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	width	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	atlasRebuilds	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	entryCount	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	evictions	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	hits	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	liveBytes	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	misses	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphCacheStats	rasterFailures	int64_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	_pad	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	aaMode	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	colorSource	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	font	XgHandle
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	glyphId	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	hinting	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	pixelSize	float
+XGUI/Text/Glyph.h	STRUCT	XgGlyphKey	subpixelPhase	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRasterParams	_pad	uint8_t[2]
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRasterParams	aaMode	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRasterParams	hinting	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRasterParams	pixelSize	float
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRasterParams	structSize	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	data	const void*
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	generation	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	height	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	left	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	stride	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	top	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgGlyphRef	width	int32_t
+XGUI/Text/LineBreak.h	ENUM	XgLineBreakStrength	XG_BREAK_FORBIDDEN	0
+XGUI/Text/LineBreak.h	ENUM	XgLineBreakStrength	XG_BREAK_NORMAL	2
+XGUI/Text/LineBreak.h	ENUM	XgLineBreakStrength	XG_BREAK_STRONG	3
+XGUI/Text/LineBreak.h	ENUM	XgLineBreakStrength	XG_BREAK_WEAK	1
+XGUI/Text/LineBreak.h	FUNC	XgLineBreak_AskBreakStrength	const char* text, int32_t bytes, uint8_t* outStrength
+XGUI/Text/LineBreak.h	FUNC	XgLineBreak_Split	const XgBidiPara* para, const XgLineBreakParams* params, XgArena* arena, XgLineBox* outLines, int32_t capacity, int32_t* outCount
+XGUI/Text/LineBreak.h	MACRO	XG_TEXT_MAX_BREAK_ITERATIONS	200000
+XGUI/Text/LineBreak.h	MACRO	XG_TEXT_MAX_BREAK_RELAXATIONS	8
+XGUI/Text/LineBreak.h	MACRO	XG_TEXT_MAX_LINES	4096
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	_pad	uint8_t[3]
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	ascent	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	baseline	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	descent	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	direction	uint8_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	leading	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	logicalBegin	int32_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	logicalEnd	int32_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	maxX	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	maxY	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	minX	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	minY	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	runCount	int32_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBox	width	float
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	_pad	uint8_t[3]
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	direction	uint8_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	maxWidth	int32_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	measure	XgTextMeasureFn
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	measureUser	void*
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	minWidth	int32_t
+XGUI/Text/LineBreak.h	STRUCT	XgLineBreakParams	structSize	int32_t
+XGUI/Text/Shaping.h	ENUM	XgClusterLevel	XG_CLUSTER_LEVEL_CHARACTERS	3
+XGUI/Text/Shaping.h	ENUM	XgClusterLevel	XG_CLUSTER_LEVEL_GRAPHEMES	2
+XGUI/Text/Shaping.h	ENUM	XgClusterLevel	XG_CLUSTER_LEVEL_MONOTONE_CHARACTERS	1
+XGUI/Text/Shaping.h	ENUM	XgClusterLevel	XG_CLUSTER_LEVEL_MONOTONE_GRAPHEMES	0
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_ARABIC	2
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_COMMON	0
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_DEVANAGARI	4
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_HAN	5
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_HANGUL	6
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_HEBREW	3
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_KATAKANA	7
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_LATIN	1
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_THAI	8
+XGUI/Text/Shaping.h	ENUM	XgShapingScript	XG_SCRIPT_UNKNOWN	9
+XGUI/Text/Shaping.h	FUNC	XgShaping_AskClusterMap	const XgGlyphRun* run, int32_t glyphIndex, int32_t* outCharBegin, int32_t* outCharEnd
+XGUI/Text/Shaping.h	FUNC	XgShaping_AskStats	XgShapingStats* out
+XGUI/Text/Shaping.h	FUNC	XgShaping_Shape	XgFont font, const char* text, int32_t bytes, const XgShapingParams* params, XgGlyphRun* out, XgArena* arena
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_ABVM	0x6162766Du
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_BLWM	0x626C776Du
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_CALT	0x63616C74u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_CCMP	0x63636D70u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_CLIG	0x636C6967u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_CURS	0x63757273u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_DIST	0x64697374u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_DNOM	0x646E6F6Du
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_FINA	0x66696E61u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_FRAC	0x66726163u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_INIT	0x696E6974u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_ISOL	0x69736F6Cu
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_KERN	0x6B65726Eu
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_LIGA	0x6C696761u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_LOCL	0x6C6F636Cu
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_MARK	0x6D61726Bu
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_MEDI	0x6D656469u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_MKMK	0x6D6B6D6Bu
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_NUMR	0x6E756D72u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_RCLT	0x72636C74u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_RLIG	0x726C6967u
+XGUI/Text/Shaping.h	MACRO	XG_FEATURE_TAG_VERT	0x76657274u
+XGUI/Text/Shaping.h	MACRO	XG_TEXT_MAX_FEATURES	64
+XGUI/Text/Shaping.h	MACRO	XG_TEXT_MAX_GLYPHS	65536
+XGUI/Text/Shaping.h	MACRO	XG_TEXT_MAX_SCRIPTS	32
+XGUI/Text/Shaping.h	MACRO	XG_TEXT_MAX_TEXT_BYTES	1048576
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	advance	float
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	ascent	float
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	clusters	const int32_t*
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	descent	float
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	font	XgHandle
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	glyphCount	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	glyphIds	const uint32_t*
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	logicalBegin	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	logicalEnd	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	xOffsets	const float*
+XGUI/Text/Shaping.h	STRUCT	XgGlyphRun	yOffsets	const float*
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	clusterLevel	uint16_t
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	direction	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	font	XgHandle
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	logicalBegin	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	logicalEnd	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	script	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	text	const char*
+XGUI/Text/Shaping.h	STRUCT	XgShapedItem	textBytes	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	clusterLevel	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	direction	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	featureCount	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	features	const XgTextFeature*
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	language	const char*
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	normalize	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	script	uint8_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	stretchScale	float
+XGUI/Text/Shaping.h	STRUCT	XgShapingParams	structSize	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	evictedCount	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	liveBytes	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	missCount	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	planCount	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	planHits	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	resultCount	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgShapingStats	resultHits	int64_t
+XGUI/Text/Shaping.h	STRUCT	XgTextFeature	end	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgTextFeature	start	int32_t
+XGUI/Text/Shaping.h	STRUCT	XgTextFeature	tag	uint32_t
+XGUI/Text/Shaping.h	STRUCT	XgTextFeature	value	uint16_t
+XGUI/Text/TextLayout.h	ENUM	XgAffinity	XG_AFFINITY_DOWNSTREAM	1
+XGUI/Text/TextLayout.h	ENUM	XgAffinity	XG_AFFINITY_UPSTREAM	0
+XGUI/Text/TextLayout.h	FUNC	XgString_AskLength	const XgString* s, int32_t* out
+XGUI/Text/TextLayout.h	FUNC	XgString_Assign	XgString* dst, const char* bytes, int32_t length
+XGUI/Text/TextLayout.h	FUNC	XgString_Copy	XgArena* arena, const char* bytes, int32_t length, XgString* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_AskLine	XgTextLayout* layout, int32_t lineIndex, XgLineBox* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_AskRun	XgTextLayout* layout, int32_t runIndex, XgGlyphRun* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_Close	XgTextLayout* layout
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_Create	XgFontDb* db, XgTextLayout** out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_IndexToPosition	XgTextLayout* layout, int32_t byteOffset, XgTextPosition* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_Layout	XgTextLayout* layout, const char* text, int32_t bytes, const XgTextLayoutParams* params, XgTextLayoutResult* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_Measure	XgTextLayout* layout, const char* text, int32_t bytes, const XgFontDesc* desc, float maxWidth, XgTextMetrics* out
+XGUI/Text/TextLayout.h	FUNC	XgTextLayout_PositionToIndex	XgTextLayout* layout, float x, float y, XgTextPosition* out
+XGUI/Text/TextLayout.h	FUNC	XgText_AppendRun	XgTextSink* sink, const XgGlyphRun* run, float x, float y, uint32_t rgba
+XGUI/Text/TextLayout.h	FUNC	XgText_AskMetricVersion	uint64_t* out
+XGUI/Text/TextLayout.h	FUNC	XgText_AskStretchScale	XgFont font, float targetEmSizePx, float* outScale
+XGUI/Text/TextLayout.h	FUNC	XgText_Validate	const char* text, int32_t length, int32_t* outErrorOffset
+XGUI/Text/TextLayout.h	MACRO	XG_TEXT_MAX_LAYOUT_BYTES	1048576
+XGUI/Text/TextLayout.h	MACRO	XG_TEXT_MAX_LAYOUT_RUNS	4096
+XGUI/Text/TextLayout.h	STRUCT	XgString	bytes	const char*
+XGUI/Text/TextLayout.h	STRUCT	XgString	length	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	_pad	uint32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	clusterLevel	uint8_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	direction	uint8_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	featureCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	features	const XgTextFeature*
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	font	const XgFontDesc*
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	language	const char*
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	maxWidth	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	normalize	uint8_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	normalizeNewlines	uint8_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	stretchScale	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutParams	structSize	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	ascent	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	descent	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	glyphCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	lineCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	runCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	textBytes	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextLayoutResult	width	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	ascent	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	baseline	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	descent	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	glyphCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	leading	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	lineCount	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextMetrics	width	float
+XGUI/Text/TextLayout.h	STRUCT	XgTextPosition	_pad	uint8_t[3]
+XGUI/Text/TextLayout.h	STRUCT	XgTextPosition	affinity	uint8_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextPosition	offset	int32_t
+XGUI/Text/TextLayout.h	STRUCT	XgTextSink	appendRun	int32_t(*)(void*user,const XgGlyphRun*run,float x,float y,uint32_t rgba)
+XGUI/Text/TextLayout.h	STRUCT	XgTextSink	user	void*
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_ALERT	21
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_BUTTON	3
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_CELL	24
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_COMBO_BOX	10
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_GROUP	2
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_HEADER	26
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_IMAGE	8
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_IMMUTABLE	28
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_LABEL	7
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_LINK	9
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_LIST	11
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_LIST_ITEM	12
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_MENU	13
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_MENU_ITEM	14
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_NONE	0
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_POPUP	34
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_PROGRESS_BAR	19
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_RADIO	5
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_ROW	25
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_SCROLL_BAR	18
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_SEPARATOR	16
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_SLIDER	17
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_SPLITTER	32
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_STATUS	20
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TAB	22
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TABLE	31
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TAB_LIST	23
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TEXT_BOX	6
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TOGGLE	4
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TOOLBAR	15
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TOOLTIP	33
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TREE	29
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_TREE_ITEM	30
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_UNMAPPED	27
+XGUI/Widget/A11y.h	ENUM	XgA11yRole	XG_A11Y_ROLE_WINDOW	1
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskChildren	XgWidget w, XgHandle* buf, int32_t cap, int32_t* count
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskDefaultRole	XgClass cls, XgA11yRole* out
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskName	XgWidget w, const char** out, int32_t* len
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskParent	XgWidget w, XgHandle* out
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskRole	XgWidget w, XgA11yRole* out
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskState	XgWidget w, uint32_t* out
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskStats	XgA11yStats* out
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskTree	XgWidget root, XgHandle* buf, int32_t cap, int32_t* count
+XGUI/Widget/A11y.h	FUNC	XgA11y_AskValue	XgWidget w, const char** out, int32_t* len
+XGUI/Widget/A11y.h	FUNC	XgA11y_MarkDecorative	XgWidget w
+XGUI/Widget/A11y.h	FUNC	XgA11y_Register	XgWidget w, XgA11yRole role
+XGUI/Widget/A11y.h	FUNC	XgA11y_SetChildOrder	XgWidget w, const XgHandle* order, int32_t count
+XGUI/Widget/A11y.h	FUNC	XgA11y_SetName	XgWidget w, const char* name
+XGUI/Widget/A11y.h	FUNC	XgA11y_SetValue	XgWidget w, const char* value
+XGUI/Widget/A11y.h	FUNC	XgA11y_ValidateTree	XgWidget root, XgA11yTreeIssue* issue
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_BUSY	0x00000100u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_CHECKED	0x00000008u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_DISABLED	0x00000001u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_EXPANDED	0x00000020u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_FOCUSED	0x00000002u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_FOCUS_VISIBLE	0x00000004u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_INVALID	0x80000000u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_MIXED	0x00000010u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_READONLY	0x00000080u
+XGUI/Widget/A11y.h	MACRO	XG_A11Y_STATE_SELECTED	0x00000040u
+XGUI/Widget/A11y.h	MACRO	XG_ROLE_ACCESSIBLE_DEFAULT	XG_A11Y_ROLE_GROUP
+XGUI/Widget/A11y.h	MACRO	XG_ROLE_ITEM_DEFAULT	XG_A11Y_ROLE_NONE
+XGUI/Widget/A11y.h	MACRO	XG_ROLE_WIDGET_DEFAULT	XG_A11Y_ROLE_GROUP
+XGUI/Widget/A11y.h	MACRO	XG_ROLE_WINDOW_DEFAULT	XG_A11Y_ROLE_WINDOW
+XGUI/Widget/A11y.h	STRUCT	XgA11yStats	mappingMissing	int64_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yStats	missingSemantic	int64_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yStats	registeredCount	int64_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yStats	treeNodeCount	int64_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yTreeIssue	depth	int32_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yTreeIssue	kind	int32_t
+XGUI/Widget/A11y.h	STRUCT	XgA11yTreeIssue	node	XgHandle
+XGUI/Widget/Button.h	FUNC	XgButton_AskIcon	XgButton button, XgImage* out
+XGUI/Widget/Button.h	FUNC	XgButton_AskText	XgButton button, const char** out, int32_t* len
+XGUI/Widget/Button.h	FUNC	XgButton_SetClickedHandler	XgButton button, XgButtonClickedFn fn, void* user
+XGUI/Widget/Button.h	FUNC	XgButton_SetIcon	XgButton button, XgImage icon
+XGUI/Widget/Button.h	FUNC	XgButton_SetText	XgButton button, const char* text
+XGUI/Widget/Button.h	MACRO	XG_ROLE_BUTTON_DEFAULT	XG_A11Y_ROLE_BUTTON
+XGUI/Widget/Combo.h	ENUM	XgComboItemFlags	XG_COMBO_ITEM_FLAG_DISABLED	0x0001
+XGUI/Widget/Combo.h	ENUM	XgComboItemFlags	XG_COMBO_ITEM_FLAG_ICON	0x0004
+XGUI/Widget/Combo.h	ENUM	XgComboItemFlags	XG_COMBO_ITEM_FLAG_NONE	0x0000
+XGUI/Widget/Combo.h	ENUM	XgComboItemFlags	XG_COMBO_ITEM_FLAG_SEPARATOR	0x0002
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskCurrentIndex	XgCombo combo, int32_t* out
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskEditText	XgCombo combo, const char** out, int32_t* len
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskEditable	XgCombo combo, bool* out
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskItemCount	XgCombo combo, int32_t* out
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskItemText	XgCombo combo, int32_t index, const char** out, int32_t* len
+XGUI/Widget/Combo.h	FUNC	XgCombo_AskPopupOpen	XgCombo combo, bool* out
+XGUI/Widget/Combo.h	FUNC	XgCombo_HidePopup	XgCombo combo
+XGUI/Widget/Combo.h	FUNC	XgCombo_SetCurrentIndex	XgCombo combo, int32_t index
+XGUI/Widget/Combo.h	FUNC	XgCombo_SetEditText	XgCombo combo, const char* text
+XGUI/Widget/Combo.h	FUNC	XgCombo_SetEditable	XgCombo combo, bool editable
+XGUI/Widget/Combo.h	FUNC	XgCombo_SetItemText	XgCombo combo, int32_t index, const char* text
+XGUI/Widget/Combo.h	FUNC	XgCombo_SetItems	XgCombo combo, const XgComboItemOpts* items, int32_t count
+XGUI/Widget/Combo.h	FUNC	XgCombo_ShowPopup	XgCombo combo
+XGUI/Widget/Combo.h	MACRO	XG_ROLE_COMBO_DEFAULT	XG_A11Y_ROLE_COMBO_BOX
+XGUI/Widget/Combo.h	STRUCT	XgComboItemOpts	flags	uint32_t
+XGUI/Widget/Combo.h	STRUCT	XgComboItemOpts	structSize	int32_t
+XGUI/Widget/Combo.h	STRUCT	XgComboItemOpts	text	const char*
+XGUI/Widget/DataView.h	ENUM	XgDataViewPresentation	XG_DATAVIEW_PRESENTATION_CARD	1
+XGUI/Widget/DataView.h	ENUM	XgDataViewPresentation	XG_DATAVIEW_PRESENTATION_GRID	0
+XGUI/Widget/DataView.h	FUNC	XgDataView_AddColumn	XgDataView view, const XgDataViewColumnOpts* spec, int32_t* outIndex
+XGUI/Widget/DataView.h	FUNC	XgDataView_AskColumn	XgDataView view, int32_t index, XgDataViewColumnOpts* out
+XGUI/Widget/DataView.h	FUNC	XgDataView_AskColumnCount	XgDataView view, int32_t* out
+XGUI/Widget/DataView.h	FUNC	XgDataView_AskPresentation	XgDataView view, XgDataViewPresentation* out
+XGUI/Widget/DataView.h	FUNC	XgDataView_AskSource	XgDataView view, XgView* out
+XGUI/Widget/DataView.h	FUNC	XgDataView_RemoveColumn	XgDataView view, int32_t index
+XGUI/Widget/DataView.h	FUNC	XgDataView_SetCellProvider	XgDataView view, XgDataViewCellFn fn, void* user
+XGUI/Widget/DataView.h	FUNC	XgDataView_SetColumn	XgDataView view, int32_t index, const XgDataViewColumnOpts* spec
+XGUI/Widget/DataView.h	FUNC	XgDataView_SetPresentation	XgDataView view, XgDataViewPresentation presentation
+XGUI/Widget/DataView.h	FUNC	XgDataView_SetSource	XgDataView view, XgView source
+XGUI/Widget/DataView.h	MACRO	XG_ROLE_DATAVIEW_DEFAULT	XG_A11Y_ROLE_TABLE
+XGUI/Widget/DataView.h	STRUCT	XgDataViewColumnOpts	structSize	int32_t
+XGUI/Widget/DataView.h	STRUCT	XgDataViewColumnOpts	title	const char*
+XGUI/Widget/DataView.h	STRUCT	XgDataViewColumnOpts	width	float
+XGUI/Widget/Edit.h	ENUM	XgEditWrap	XG_EDIT_WRAP_CHAR	1
+XGUI/Widget/Edit.h	ENUM	XgEditWrap	XG_EDIT_WRAP_NONE	0
+XGUI/Widget/Edit.h	ENUM	XgEditWrap	XG_EDIT_WRAP_WORD	2
+XGUI/Widget/Edit.h	FUNC	XgEdit_AskMaxLength	XgEdit edit, int32_t* out
+XGUI/Widget/Edit.h	FUNC	XgEdit_AskText	XgEdit edit, const char** out, int32_t* len
+XGUI/Widget/Edit.h	FUNC	XgEdit_AskWrap	XgEdit edit, XgEditWrap* out
+XGUI/Widget/Edit.h	FUNC	XgEdit_SetChangedHandler	XgEdit edit, XgEditChangedFn fn, void* user
+XGUI/Widget/Edit.h	FUNC	XgEdit_SetMaxLength	XgEdit edit, int32_t maxLength
+XGUI/Widget/Edit.h	FUNC	XgEdit_SetText	XgEdit edit, const char* text
+XGUI/Widget/Edit.h	FUNC	XgEdit_SetWrap	XgEdit edit, XgEditWrap wrap
+XGUI/Widget/Edit.h	MACRO	XG_ROLE_EDIT_DEFAULT	XG_A11Y_ROLE_TEXT_BOX
+XGUI/Widget/Image.h	ENUM	XgImageScaleMode	XG_IMAGE_SCALE_FILL	2
+XGUI/Widget/Image.h	ENUM	XgImageScaleMode	XG_IMAGE_SCALE_FIT	1
+XGUI/Widget/Image.h	ENUM	XgImageScaleMode	XG_IMAGE_SCALE_NONE	0
+XGUI/Widget/Image.h	ENUM	XgImageScaleMode	XG_IMAGE_SCALE_STRETCH	3
+XGUI/Widget/Image.h	FUNC	XgImageWidget_AskAltText	XgImageWidget widget, const char** out, int32_t* len
+XGUI/Widget/Image.h	FUNC	XgImageWidget_AskImage	XgImageWidget widget, XgImage* out
+XGUI/Widget/Image.h	FUNC	XgImageWidget_AskScaleMode	XgImageWidget widget, XgImageScaleMode* out
+XGUI/Widget/Image.h	FUNC	XgImageWidget_SetAltText	XgImageWidget widget, const char* alt
+XGUI/Widget/Image.h	FUNC	XgImageWidget_SetImage	XgImageWidget widget, XgImage image
+XGUI/Widget/Image.h	FUNC	XgImageWidget_SetScaleMode	XgImageWidget widget, XgImageScaleMode mode
+XGUI/Widget/Image.h	MACRO	XG_ROLE_IMAGE_DEFAULT	XG_A11Y_ROLE_IMAGE
+XGUI/Widget/Interaction.h	FUNC	XgDropTarget_AddMime	XgDropTarget target, const char* mimeType
+XGUI/Widget/Interaction.h	FUNC	XgDropTarget_Create	XgDropTarget* out
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_AskChildState	XgWidget w, uint32_t mask, bool* out
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_AskState	XgWidget w, uint32_t* out
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_AskStats	XgInteractionStats* out
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_RegisterGesture	const XgGestureBinding* binding
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_SetDropCallback	XgWidget w, XgDropCallbackFn fn, void* user
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_SetDropTarget	XgWidget w, XgDropTarget target
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_SetState	XgWidget w, uint32_t bits, bool on
+XGUI/Widget/Interaction.h	FUNC	XgInteraction_UnregisterGesture	uint32_t gestureId
+XGUI/Widget/Interaction.h	MACRO	XG_MIME_TEXT	"text/plain;charset=utf-8"
+XGUI/Widget/Interaction.h	MACRO	XG_PRESSED_HOLD_MS	120
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_ACTIVE	0x00000002
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_BUSY	0x00001000
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_CHECKED	0x00000040
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_DISABLED	0x00000020
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_DRAGGING	0x00000200
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_DROP_TARGET	0x00000400
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_EXPANDED	0x00000800
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_FOCUSED	0x00000008
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_FOCUS_VISIBLE	0x00000010
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_HOVERED	0x00000001
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_INDETERMINATE	0x00000080
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_NONE	0x00000000
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_PRESSED	0x00000004
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_READONLY	0x00002000
+XGUI/Widget/Interaction.h	MACRO	XG_STATE_SELECTED	0x00000100
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	gestureId	uint32_t
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	owner	XgHandle
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	priority	uint32_t
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	scope	XgHandle*
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	scopeCount	int32_t
+XGUI/Widget/Interaction.h	STRUCT	XgGestureBinding	structSize	int32_t
+XGUI/Widget/Interaction.h	STRUCT	XgInteractionStats	dragBeginCount	int64_t
+XGUI/Widget/Interaction.h	STRUCT	XgInteractionStats	dropAcceptCount	int64_t
+XGUI/Widget/Interaction.h	STRUCT	XgInteractionStats	gestureClaimCount	int64_t
+XGUI/Widget/Interaction.h	STRUCT	XgInteractionStats	gestureRejectCount	int64_t
+XGUI/Widget/Interaction.h	STRUCT	XgInteractionStats	transitionCount	int64_t
+XGUI/Widget/Item.h	FUNC	XgItem_AskBounds	XgItem item, XgRectF* out
+XGUI/Widget/Item.h	FUNC	XgItem_Create	XgHandle parent, XgItem* out
+XGUI/Widget/Item.h	FUNC	XgItem_QueueRepaint	XgItem item
+XGUI/Widget/Item.h	FUNC	XgItem_SetPaintHandler	XgItem item, XgItemPaintFn fn, void* user
+XGUI/Widget/Item.h	FUNC	XgItem_SetParent	XgItem item, XgHandle parent
+XGUI/Widget/Label.h	FUNC	XgLabel_AskText	XgLabel label, const char** out, int32_t* len
+XGUI/Widget/Label.h	FUNC	XgLabel_AskWrap	XgLabel label, bool* out
+XGUI/Widget/Label.h	FUNC	XgLabel_SetText	XgLabel label, const char* text
+XGUI/Widget/Label.h	FUNC	XgLabel_SetWrap	XgLabel label, bool wrap
+XGUI/Widget/Label.h	MACRO	XG_ROLE_LABEL_DEFAULT	XG_A11Y_ROLE_LABEL
+XGUI/Widget/List.h	ENUM	XgListItemFlags	XG_LIST_ITEM_FLAG_DISABLED	0x0002
+XGUI/Widget/List.h	ENUM	XgListItemFlags	XG_LIST_ITEM_FLAG_ICON	0x0004
+XGUI/Widget/List.h	ENUM	XgListItemFlags	XG_LIST_ITEM_FLAG_NONE	0x0000
+XGUI/Widget/List.h	ENUM	XgListItemFlags	XG_LIST_ITEM_FLAG_SELECTABLE	0x0001
+XGUI/Widget/List.h	ENUM	XgListSelectionMode	XG_LIST_SELECTION_MULTIPLE	2
+XGUI/Widget/List.h	ENUM	XgListSelectionMode	XG_LIST_SELECTION_NONE	0
+XGUI/Widget/List.h	ENUM	XgListSelectionMode	XG_LIST_SELECTION_SINGLE	1
+XGUI/Widget/List.h	FUNC	XgList_AskItemCount	XgList list, int32_t* out
+XGUI/Widget/List.h	FUNC	XgList_AskItemText	XgList list, int32_t index, const char** out, int32_t* len
+XGUI/Widget/List.h	FUNC	XgList_AskSelected	XgList list, int32_t index, bool* out
+XGUI/Widget/List.h	FUNC	XgList_AskSelectedItems	XgList list, int32_t* buf, int32_t cap, int32_t* count
+XGUI/Widget/List.h	FUNC	XgList_AskSelectionMode	XgList list, XgListSelectionMode* out
+XGUI/Widget/List.h	FUNC	XgList_AskVisibleRange	XgList list, int32_t* outFirst, int32_t* outLast
+XGUI/Widget/List.h	FUNC	XgList_ClearSelection	XgList list
+XGUI/Widget/List.h	FUNC	XgList_EnsureVisible	XgList list, int32_t index
+XGUI/Widget/List.h	FUNC	XgList_SetItemText	XgList list, int32_t index, const char* text
+XGUI/Widget/List.h	FUNC	XgList_SetItems	XgList list, const XgListItemOpts* items, int32_t count
+XGUI/Widget/List.h	FUNC	XgList_SetSelected	XgList list, int32_t index, bool on
+XGUI/Widget/List.h	FUNC	XgList_SetSelectionMode	XgList list, XgListSelectionMode mode
+XGUI/Widget/List.h	FUNC	XgList_SetVisibleRange	XgList list, int32_t first, int32_t last
+XGUI/Widget/List.h	MACRO	XG_ROLE_LIST_DEFAULT	XG_A11Y_ROLE_LIST
+XGUI/Widget/List.h	STRUCT	XgListItemOpts	flags	uint32_t
+XGUI/Widget/List.h	STRUCT	XgListItemOpts	height	int32_t
+XGUI/Widget/List.h	STRUCT	XgListItemOpts	structSize	int32_t
+XGUI/Widget/List.h	STRUCT	XgListItemOpts	text	const char*
+XGUI/Widget/Menu.h	ENUM	XgMenuCheckState	XG_MENU_CHECK_CHECKED	2
+XGUI/Widget/Menu.h	ENUM	XgMenuCheckState	XG_MENU_CHECK_NONE	0
+XGUI/Widget/Menu.h	ENUM	XgMenuCheckState	XG_MENU_CHECK_PARTIAL	3
+XGUI/Widget/Menu.h	ENUM	XgMenuCheckState	XG_MENU_CHECK_UNCHECKED	1
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryFlags	XG_MENU_ENTRY_FLAG_CHECKABLE	0x0001
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryFlags	XG_MENU_ENTRY_FLAG_DISABLED	0x0004
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryFlags	XG_MENU_ENTRY_FLAG_HIDDEN	0x0008
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryFlags	XG_MENU_ENTRY_FLAG_NONE	0x0000
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryFlags	XG_MENU_ENTRY_FLAG_RADIO	0x0002
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryKind	XG_MENU_ENTRY_KIND_ITEM	0
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryKind	XG_MENU_ENTRY_KIND_SEPARATOR	1
+XGUI/Widget/Menu.h	ENUM	XgMenuEntryKind	XG_MENU_ENTRY_KIND_SUBMENU	2
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_AddEntry	XgMenuWidget menu, XgMenuEntry parent, const XgMenuEntryOpts* spec, XgMenuEntry* out
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_AskCheckState	XgMenuWidget menu, XgMenuEntry entry, XgMenuCheckState* out
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_AskLabel	XgMenuWidget menu, XgMenuEntry entry, const char** out, int32_t* len
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_AskOpen	XgMenuWidget menu, bool* out
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_AskShortcut	XgMenuWidget menu, XgMenuEntry entry, uint32_t* outKey, uint32_t* outMods
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_Close	XgMenuWidget menu
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_PopupAt	XgMenuWidget menu, XgWidget owner, float x, float y
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_RemoveEntry	XgMenuWidget menu, XgMenuEntry entry
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_SetCheckState	XgMenuWidget menu, XgMenuEntry entry, XgMenuCheckState state
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_SetLabel	XgMenuWidget menu, XgMenuEntry entry, const char* label
+XGUI/Widget/Menu.h	FUNC	XgMenuWidget_SetShortcut	XgMenuWidget menu, XgMenuEntry entry, uint32_t keyCode, uint32_t modifiers
+XGUI/Widget/Menu.h	MACRO	XG_ROLE_MENU_DEFAULT	XG_A11Y_ROLE_MENU
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	flags	uint32_t
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	keyCode	uint32_t
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	kind	XgMenuEntryKind
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	label	const char*
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	modifiers	uint32_t
+XGUI/Widget/Menu.h	STRUCT	XgMenuEntryOpts	structSize	int32_t
+XGUI/Widget/Panel.h	FUNC	XgPanel_AskClipChildren	XgPanel panel, bool* out
+XGUI/Widget/Panel.h	FUNC	XgPanel_AskContentRect	XgPanel panel, XgRectF* out
+XGUI/Widget/Panel.h	FUNC	XgPanel_SetClipChildren	XgPanel panel, bool clip
+XGUI/Widget/Panel.h	MACRO	XG_ROLE_PANEL_DEFAULT	XG_A11Y_ROLE_GROUP
+XGUI/Widget/Popup.h	ENUM	XgPopupFlags	XG_POPUP_FLAG_AUTO_CLOSE	0x0002
+XGUI/Widget/Popup.h	ENUM	XgPopupFlags	XG_POPUP_FLAG_MODAL	0x0001
+XGUI/Widget/Popup.h	ENUM	XgPopupFlags	XG_POPUP_FLAG_NONE	0x0000
+XGUI/Widget/Popup.h	ENUM	XgPopupFlags	XG_POPUP_FLAG_NO_GRAVITY	0x0004
+XGUI/Widget/Popup.h	ENUM	XgPopupPlacement	XG_POPUP_PLACEMENT_ABSOLUTE	1
+XGUI/Widget/Popup.h	ENUM	XgPopupPlacement	XG_POPUP_PLACEMENT_CENTER	3
+XGUI/Widget/Popup.h	ENUM	XgPopupPlacement	XG_POPUP_PLACEMENT_POINTER	0
+XGUI/Widget/Popup.h	ENUM	XgPopupPlacement	XG_POPUP_PLACEMENT_RELATIVE	2
+XGUI/Widget/Popup.h	FUNC	XgPopup_AskContent	XgPopup popup, XgWidget* out
+XGUI/Widget/Popup.h	FUNC	XgPopup_AskFlags	XgPopup popup, uint32_t* out
+XGUI/Widget/Popup.h	FUNC	XgPopup_AskPosition	XgPopup popup, float* outX, float* outY
+XGUI/Widget/Popup.h	FUNC	XgPopup_AskVisible	XgPopup popup, bool* out
+XGUI/Widget/Popup.h	FUNC	XgPopup_Hide	XgPopup popup
+XGUI/Widget/Popup.h	FUNC	XgPopup_MoveTo	XgPopup popup, float x, float y
+XGUI/Widget/Popup.h	FUNC	XgPopup_SetContent	XgPopup popup, XgWidget content
+XGUI/Widget/Popup.h	FUNC	XgPopup_SetFlags	XgPopup popup, uint32_t flags
+XGUI/Widget/Popup.h	FUNC	XgPopup_Show	XgPopup popup, const XgPopupOpts* spec
+XGUI/Widget/Popup.h	MACRO	XG_ROLE_POPUP_DEFAULT	XG_A11Y_ROLE_POPUP
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	content	XgWidget
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	flags	uint32_t
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	placement	XgPopupPlacement
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	structSize	int32_t
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	x	float
+XGUI/Widget/Popup.h	STRUCT	XgPopupOpts	y	float
+XGUI/Widget/Progress.h	FUNC	XgProgress_AskFraction	XgProgress progress, float* out
+XGUI/Widget/Progress.h	FUNC	XgProgress_AskIndeterminate	XgProgress progress, bool* out
+XGUI/Widget/Progress.h	FUNC	XgProgress_AskRange	XgProgress progress, int64_t* outMin, int64_t* outMax
+XGUI/Widget/Progress.h	FUNC	XgProgress_AskValue	XgProgress progress, int64_t* out
+XGUI/Widget/Progress.h	FUNC	XgProgress_SetIndeterminate	XgProgress progress, bool indeterminate
+XGUI/Widget/Progress.h	FUNC	XgProgress_SetRange	XgProgress progress, int64_t minimum, int64_t maximum
+XGUI/Widget/Progress.h	FUNC	XgProgress_SetValue	XgProgress progress, int64_t value
+XGUI/Widget/Progress.h	MACRO	XG_ROLE_PROGRESS_DEFAULT	XG_A11Y_ROLE_PROGRESS_BAR
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_AskAxisEnabled	XgScrollWidget scroll, XgScrollAxis axis, bool* out
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_AskBarVisible	XgScrollWidget scroll, XgScrollAxis axis, bool* out
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_AskViewport	XgScrollWidget scroll, XgRectF* out
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_SetAxisEnabled	XgScrollWidget scroll, XgScrollAxis axis, bool enabled
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_SetBarVisible	XgScrollWidget scroll, XgScrollAxis axis, bool visible
+XGUI/Widget/Scroll.h	FUNC	XgScrollWidget_SetContentSize	XgScrollWidget scroll, float width, float height
+XGUI/Widget/Scroll.h	MACRO	XG_ROLE_SCROLLBAR_DEFAULT	XG_A11Y_ROLE_SCROLL_BAR
+XGUI/Widget/Scroll.h	MACRO	XG_ROLE_SCROLL_DEFAULT	XG_A11Y_ROLE_GROUP
+XGUI/Widget/Separator.h	ENUM	XgSeparatorOrientation	XG_SEPARATOR_ORIENTATION_HORIZONTAL	0
+XGUI/Widget/Separator.h	ENUM	XgSeparatorOrientation	XG_SEPARATOR_ORIENTATION_VERTICAL	1
+XGUI/Widget/Separator.h	FUNC	XgSeparator_AskDraggable	XgSeparator separator, bool* out
+XGUI/Widget/Separator.h	FUNC	XgSeparator_AskOrientation	XgSeparator separator, XgSeparatorOrientation* out
+XGUI/Widget/Separator.h	FUNC	XgSeparator_AskThickness	XgSeparator separator, float* out
+XGUI/Widget/Separator.h	FUNC	XgSeparator_SetDraggable	XgSeparator separator, bool draggable
+XGUI/Widget/Separator.h	FUNC	XgSeparator_SetOrientation	XgSeparator separator, XgSeparatorOrientation orientation
+XGUI/Widget/Separator.h	FUNC	XgSeparator_SetThickness	XgSeparator separator, float thickness
+XGUI/Widget/Separator.h	MACRO	XG_ROLE_SEPARATOR_DEFAULT	XG_A11Y_ROLE_SEPARATOR
+XGUI/Widget/Slider.h	ENUM	XgSliderOrientation	XG_SLIDER_ORIENT_HORIZONTAL	0
+XGUI/Widget/Slider.h	ENUM	XgSliderOrientation	XG_SLIDER_ORIENT_VERTICAL	1
+XGUI/Widget/Slider.h	FUNC	XgSlider_AskDraggable	XgSlider slider, bool* out
+XGUI/Widget/Slider.h	FUNC	XgSlider_AskOrientation	XgSlider slider, XgSliderOrientation* out
+XGUI/Widget/Slider.h	FUNC	XgSlider_AskRange	XgSlider slider, double* outMin, double* outMax
+XGUI/Widget/Slider.h	FUNC	XgSlider_AskStep	XgSlider slider, double* out
+XGUI/Widget/Slider.h	FUNC	XgSlider_AskValue	XgSlider slider, double* out
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetDraggable	XgSlider slider, bool draggable
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetOrientation	XgSlider slider, XgSliderOrientation orientation
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetRange	XgSlider slider, double min, double max
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetStep	XgSlider slider, double step
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetValue	XgSlider slider, double value
+XGUI/Widget/Slider.h	FUNC	XgSlider_SetValueChangedHandler	XgSlider slider, XgSliderValueChangedFn fn, void* user
+XGUI/Widget/Slider.h	MACRO	XG_ROLE_SLIDER_DEFAULT	XG_A11Y_ROLE_SLIDER
+XGUI/Widget/Splitter.h	ENUM	XgSplitterHandleFlags	XG_SPLITTER_HANDLE_FLAG_COLLAPSIBLE	0x0001
+XGUI/Widget/Splitter.h	ENUM	XgSplitterHandleFlags	XG_SPLITTER_HANDLE_FLAG_NONE	0x0000
+XGUI/Widget/Splitter.h	ENUM	XgSplitterHandleFlags	XG_SPLITTER_HANDLE_FLAG_RESIZABLE	0x0002
+XGUI/Widget/Splitter.h	ENUM	XgSplitterOrientation	XG_SPLITTER_ORIENTATION_HORIZONTAL	0
+XGUI/Widget/Splitter.h	ENUM	XgSplitterOrientation	XG_SPLITTER_ORIENTATION_VERTICAL	1
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AddPane	XgSplitter splitter, XgWidget widget, float size, int32_t* outIndex
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AskDragging	XgSplitter splitter, bool* out
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AskHandleWidth	XgSplitter splitter, float* out
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AskOrientation	XgSplitter splitter, XgSplitterOrientation* out
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AskPaneCount	XgSplitter splitter, int32_t* out
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_AskPaneSizes	XgSplitter splitter, float* buf, int32_t cap, int32_t* count
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_BeginDrag	XgSplitter splitter, int32_t handleIndex, float pos
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_DragTo	XgSplitter splitter, float pos
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_EndDrag	XgSplitter splitter
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_SetHandleWidth	XgSplitter splitter, float width
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_SetOrientation	XgSplitter splitter, XgSplitterOrientation orientation
+XGUI/Widget/Splitter.h	FUNC	XgSplitter_SetPaneSizes	XgSplitter splitter, const float* sizes, int32_t count
+XGUI/Widget/Splitter.h	MACRO	XG_ROLE_SPLITTER_DEFAULT	XG_A11Y_ROLE_SPLITTER
+XGUI/Widget/StatusBar.h	ENUM	XgStatusAlign	XG_STATUS_ALIGN_CENTER	1
+XGUI/Widget/StatusBar.h	ENUM	XgStatusAlign	XG_STATUS_ALIGN_LEFT	0
+XGUI/Widget/StatusBar.h	ENUM	XgStatusAlign	XG_STATUS_ALIGN_RIGHT	2
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_AddSection	XgStatusBar bar, const XgStatusSectionOpts* spec, int32_t* outIndex
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_AskSectionCount	XgStatusBar bar, int32_t* out
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_AskSectionRect	XgStatusBar bar, int32_t index, XgRectF* out
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_AskStretch	XgStatusBar bar, int32_t index, float* out
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_AskText	XgStatusBar bar, int32_t index, const char** out, int32_t* len
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_RemoveSection	XgStatusBar bar, int32_t index
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_SetStretch	XgStatusBar bar, int32_t index, float stretch
+XGUI/Widget/StatusBar.h	FUNC	XgStatusBar_SetText	XgStatusBar bar, int32_t index, const char* text
+XGUI/Widget/StatusBar.h	MACRO	XG_ROLE_STATUSBAR_DEFAULT	XG_A11Y_ROLE_STATUS
+XGUI/Widget/StatusBar.h	STRUCT	XgStatusSectionOpts	align	XgStatusAlign
+XGUI/Widget/StatusBar.h	STRUCT	XgStatusSectionOpts	stretch	float
+XGUI/Widget/StatusBar.h	STRUCT	XgStatusSectionOpts	structSize	int32_t
+XGUI/Widget/StatusBar.h	STRUCT	XgStatusSectionOpts	text	const char*
+XGUI/Widget/Style.h	ENUM	XgLengthUnit	XG_UNIT_DP	1
+XGUI/Widget/Style.h	ENUM	XgLengthUnit	XG_UNIT_PX	0
+XGUI/Widget/Style.h	ENUM	XgLengthUnit	XG_UNIT_SP	2
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_BACKGROUND	2
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_BACKGROUND_COLOR	3
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_BORDER	4
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_BORDER_RADIUS	5
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_CARET_COLOR	18
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_COLOR	1
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_COUNT	20
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_FONT	12
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_FONT_SIZE	13
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_HEIGHT	9
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_LINE_HEIGHT	14
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_MARGIN	7
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_MAX_WIDTH	11
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_MIN_WIDTH	10
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_NONE	0
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_OPACITY	16
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_PADDING	6
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_ROW_HEIGHT_PX	19
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_TEXT_ALIGN	15
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_TRANSFORM	17
+XGUI/Widget/Style.h	ENUM	XgStylePropId	XG_STYLE_PROP_WIDTH	8
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_COLOR	1
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_ENUM	4
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_FONT	3
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_LENGTH	2
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_NONE	0
+XGUI/Widget/Style.h	ENUM	XgStyleValueType	XG_STYLE_VALUE_NUMBER	5
+XGUI/Widget/Style.h	FUNC	XgStyleSheet_Compile	XgStyleSheet sheet, XgHandle widget, XgStyleTable* out
+XGUI/Widget/Style.h	FUNC	XgStyleSheet_LoadApp	XgArena* arena, const char* text, int32_t bytes, XgStyleSheet* out
+XGUI/Widget/Style.h	FUNC	XgStyleSheet_LoadUser	XgArena* arena, const char* text, int32_t bytes, XgStyleSheet* out
+XGUI/Widget/Style.h	FUNC	XgStyleSheet_Parse	XgArena* arena, const char* text, int32_t bytes, XgStyleSheet* out
+XGUI/Widget/Style.h	FUNC	XgStyleTable_Get	const XgStyleTable* t, XgStylePropId prop, XgStyleValue* out
+XGUI/Widget/Style.h	FUNC	XgStyle_AskStats	XgStyleStats* out
+XGUI/Widget/Style.h	STRUCT	XgStyleColor	a	float
+XGUI/Widget/Style.h	STRUCT	XgStyleColor	b	float
+XGUI/Widget/Style.h	STRUCT	XgStyleColor	g	float
+XGUI/Widget/Style.h	STRUCT	XgStyleColor	r	float
+XGUI/Widget/Style.h	STRUCT	XgStyleEntry	prop	XgStylePropId
+XGUI/Widget/Style.h	STRUCT	XgStyleEntry	value	XgStyleValue
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	compileCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	invalidGeomCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	invalidVisualCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	lookupCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	recompileCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleStats	skippedCount	int64_t
+XGUI/Widget/Style.h	STRUCT	XgStyleTable	count	int32_t
+XGUI/Widget/Style.h	STRUCT	XgStyleTable	entries	const XgStyleEntry*
+XGUI/Widget/Style.h	STRUCT	XgStyleTable	structSize	int32_t
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	color	XgStyleColor
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	enumValue	int32_t
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	fontFamily	char[32]
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	fontSize	float
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	length	float
+XGUI/Widget/Style.h	STRUCT	XgStyleValue	type	XgStyleValueType
+XGUI/Widget/Table.h	ENUM	XgTableSelectionMode	XG_TABLE_SELECTION_BLOCK	4
+XGUI/Widget/Table.h	ENUM	XgTableSelectionMode	XG_TABLE_SELECTION_CELL	1
+XGUI/Widget/Table.h	ENUM	XgTableSelectionMode	XG_TABLE_SELECTION_COLUMN	3
+XGUI/Widget/Table.h	ENUM	XgTableSelectionMode	XG_TABLE_SELECTION_NONE	0
+XGUI/Widget/Table.h	ENUM	XgTableSelectionMode	XG_TABLE_SELECTION_ROW	2
+XGUI/Widget/Table.h	ENUM	XgTableSortOrder	XG_TABLE_SORT_ASCENDING	1
+XGUI/Widget/Table.h	ENUM	XgTableSortOrder	XG_TABLE_SORT_DESCENDING	2
+XGUI/Widget/Table.h	ENUM	XgTableSortOrder	XG_TABLE_SORT_NONE	0
+XGUI/Widget/Table.h	FUNC	XgTable_AddColumn	XgTable table, const XgTableColumnOpts* spec, int32_t* outIndex
+XGUI/Widget/Table.h	FUNC	XgTable_AskCellText	XgTable table, int32_t row, int32_t column, const char** out, int32_t* len
+XGUI/Widget/Table.h	FUNC	XgTable_AskColumnCount	XgTable table, int32_t* out
+XGUI/Widget/Table.h	FUNC	XgTable_AskColumnWidth	XgTable table, int32_t column, float* out
+XGUI/Widget/Table.h	FUNC	XgTable_AskRowCount	XgTable table, int32_t* out
+XGUI/Widget/Table.h	FUNC	XgTable_AskSelection	XgTable table, XgTableSelection* out
+XGUI/Widget/Table.h	FUNC	XgTable_AskSort	XgTable table, int32_t* outColumn, XgTableSortOrder* outOrder
+XGUI/Widget/Table.h	FUNC	XgTable_ClearSelection	XgTable table
+XGUI/Widget/Table.h	FUNC	XgTable_SelectRange	XgTable table, int32_t rowFirst, int32_t columnFirst, int32_t rowLast, int32_t columnLast
+XGUI/Widget/Table.h	FUNC	XgTable_SetCellText	XgTable table, int32_t row, int32_t column, const char* text
+XGUI/Widget/Table.h	FUNC	XgTable_SetColumnWidth	XgTable table, int32_t column, float width
+XGUI/Widget/Table.h	FUNC	XgTable_SetRowCount	XgTable table, int32_t rows
+XGUI/Widget/Table.h	FUNC	XgTable_SetSelectionMode	XgTable table, XgTableSelectionMode mode
+XGUI/Widget/Table.h	FUNC	XgTable_Sort	XgTable table, int32_t column, XgTableSortOrder order
+XGUI/Widget/Table.h	MACRO	XG_ROLE_TABLE_DEFAULT	XG_A11Y_ROLE_TABLE
+XGUI/Widget/Table.h	STRUCT	XgTableColumnOpts	flags	uint32_t
+XGUI/Widget/Table.h	STRUCT	XgTableColumnOpts	minWidth	float
+XGUI/Widget/Table.h	STRUCT	XgTableColumnOpts	structSize	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableColumnOpts	title	const char*
+XGUI/Widget/Table.h	STRUCT	XgTableColumnOpts	width	float
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	columnFirst	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	columnLast	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	rowFirst	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	rowLast	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	structSize	int32_t
+XGUI/Widget/Table.h	STRUCT	XgTableSelection	valid	bool
+XGUI/Widget/Tabs.h	ENUM	XgTabFlags	XG_TAB_FLAG_CLOSABLE	0x0001
+XGUI/Widget/Tabs.h	ENUM	XgTabFlags	XG_TAB_FLAG_DISABLED	0x0002
+XGUI/Widget/Tabs.h	ENUM	XgTabFlags	XG_TAB_FLAG_MODIFIED	0x0004
+XGUI/Widget/Tabs.h	ENUM	XgTabFlags	XG_TAB_FLAG_NONE	0x0000
+XGUI/Widget/Tabs.h	ENUM	XgTabPlacement	XG_TAB_PLACEMENT_BOTTOM	1
+XGUI/Widget/Tabs.h	ENUM	XgTabPlacement	XG_TAB_PLACEMENT_LEFT	2
+XGUI/Widget/Tabs.h	ENUM	XgTabPlacement	XG_TAB_PLACEMENT_RIGHT	3
+XGUI/Widget/Tabs.h	ENUM	XgTabPlacement	XG_TAB_PLACEMENT_TOP	0
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AddTab	XgTabs tabs, const XgTabOpts* spec, int32_t* outIndex
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskCurrentIndex	XgTabs tabs, int32_t* out
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskPlacement	XgTabs tabs, XgTabPlacement* out
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskTabBarRect	XgTabs tabs, XgRectF* out
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskTabCount	XgTabs tabs, int32_t* out
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskTabLabel	XgTabs tabs, int32_t index, const char** out, int32_t* len
+XGUI/Widget/Tabs.h	FUNC	XgTabs_AskTabRect	XgTabs tabs, int32_t index, XgRectF* out
+XGUI/Widget/Tabs.h	FUNC	XgTabs_CloseTab	XgTabs tabs, int32_t index
+XGUI/Widget/Tabs.h	FUNC	XgTabs_RemoveTab	XgTabs tabs, int32_t index
+XGUI/Widget/Tabs.h	FUNC	XgTabs_SetCurrentIndex	XgTabs tabs, int32_t index
+XGUI/Widget/Tabs.h	FUNC	XgTabs_SetPlacement	XgTabs tabs, XgTabPlacement placement
+XGUI/Widget/Tabs.h	FUNC	XgTabs_SetTabLabel	XgTabs tabs, int32_t index, const char* label
+XGUI/Widget/Tabs.h	MACRO	XG_ROLE_TABS_DEFAULT	XG_A11Y_ROLE_TAB_LIST
+XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	flags	uint32_t
+XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	label	const char*
+XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	page	XgWidget
+XGUI/Widget/Tabs.h	STRUCT	XgTabOpts	structSize	int32_t
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_AskMaxLength	XgTextLine line, int32_t* out
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_AskPassword	XgTextLine line, bool* out
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_AskText	XgTextLine line, const char** out, int32_t* len
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_SetChangedHandler	XgTextLine line, XgTextLineChangedFn fn, void* user
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_SetMaxLength	XgTextLine line, int32_t maxLength
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_SetPassword	XgTextLine line, bool password
+XGUI/Widget/TextLine.h	FUNC	XgTextLine_SetText	XgTextLine line, const char* text
+XGUI/Widget/TextLine.h	MACRO	XG_ROLE_TEXTLINE_DEFAULT	XG_A11Y_ROLE_TEXT_BOX
+XGUI/Widget/Theme.h	ENUM	XgThemeMode	XG_THEME_MODE_DARK	2
+XGUI/Widget/Theme.h	ENUM	XgThemeMode	XG_THEME_MODE_HIGH_CONTRAST	3
+XGUI/Widget/Theme.h	ENUM	XgThemeMode	XG_THEME_MODE_LIGHT	1
+XGUI/Widget/Theme.h	ENUM	XgThemeMode	XG_THEME_MODE_SYSTEM	0
+XGUI/Widget/Theme.h	FUNC	XgTheme_AskMode	XgTheme theme, XgThemeMode* out
+XGUI/Widget/Theme.h	FUNC	XgTheme_AskVariable	XgTheme theme, const char* name, XgStyleValue* out
+XGUI/Widget/Theme.h	FUNC	XgTheme_Create	XgTheme* out
+XGUI/Widget/Theme.h	FUNC	XgTheme_SetMode	XgTheme theme, XgThemeMode mode
+XGUI/Widget/Theme.h	FUNC	XgTheme_SetStyleSheet	XgTheme theme, XgStyleSheet sheet
+XGUI/Widget/Theme.h	FUNC	XgTheme_SetVariable	XgTheme theme, const char* name, const char* expr, XgLengthUnit unit
+XGUI/Widget/Theme.h	FUNC	XgTheme_SetVariableOverwrite	XgTheme theme, const char* name, const char* expr, XgLengthUnit unit
+XGUI/Widget/Theme.h	FUNC	XgTheme_SyncPlatform	XgTheme theme, XgHandle platformTheme, uint64_t* outGeneration
+XGUI/Widget/Theme.h	FUNC	XgTheme_UnsetVariable	XgTheme theme, const char* name
+XGUI/Widget/Toggle.h	ENUM	XgToggleCheckState	XG_TOGGLE_CHECK_CHECKED	1
+XGUI/Widget/Toggle.h	ENUM	XgToggleCheckState	XG_TOGGLE_CHECK_INDETERMINATE	2
+XGUI/Widget/Toggle.h	ENUM	XgToggleCheckState	XG_TOGGLE_CHECK_UNCHECKED	0
+XGUI/Widget/Toggle.h	FUNC	XgToggle_AskCheckState	XgToggle toggle, XgToggleCheckState* out
+XGUI/Widget/Toggle.h	FUNC	XgToggle_AskLabel	XgToggle toggle, const char** out, int32_t* len
+XGUI/Widget/Toggle.h	FUNC	XgToggle_SetCheckState	XgToggle toggle, XgToggleCheckState state
+XGUI/Widget/Toggle.h	FUNC	XgToggle_SetLabel	XgToggle toggle, const char* text
+XGUI/Widget/Toggle.h	FUNC	XgToggle_SetToggledHandler	XgToggle toggle, XgToggleToggledFn fn, void* user
+XGUI/Widget/Toggle.h	MACRO	XG_ROLE_RADIO_DEFAULT	XG_A11Y_ROLE_RADIO
+XGUI/Widget/Toggle.h	MACRO	XG_ROLE_TOGGLE_DEFAULT	XG_A11Y_ROLE_TOGGLE
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_CHECKABLE	0x0001
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_DISABLED	0x0002
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_HIDDEN	0x0004
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemFlags	XG_TOOLBAR_ITEM_FLAG_NONE	0x0000
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemKind	XG_TOOLBAR_ITEM_KIND_BUTTON	0
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemKind	XG_TOOLBAR_ITEM_KIND_SEPARATOR	1
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarItemKind	XG_TOOLBAR_ITEM_KIND_WIDGET	2
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarOrientation	XG_TOOLBAR_ORIENTATION_HORIZONTAL	0
+XGUI/Widget/Toolbar.h	ENUM	XgToolbarOrientation	XG_TOOLBAR_ORIENTATION_VERTICAL	1
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_AddItem	XgToolbar toolbar, const XgToolbarItemOpts* spec, int32_t* outIndex
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_AskItemCount	XgToolbar toolbar, int32_t* out
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_AskItemText	XgToolbar toolbar, int32_t index, const char** out, int32_t* len
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_AskOrientation	XgToolbar toolbar, XgToolbarOrientation* out
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_AskOverflow	XgToolbar toolbar, bool* outOverflowing, int32_t* outCount
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_RemoveItem	XgToolbar toolbar, int32_t index
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_SetItemText	XgToolbar toolbar, int32_t index, const char* text
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_SetItemVisible	XgToolbar toolbar, int32_t index, bool visible
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_SetOrientation	XgToolbar toolbar, XgToolbarOrientation orientation
+XGUI/Widget/Toolbar.h	FUNC	XgToolbar_SetOverflowEnabled	XgToolbar toolbar, bool allowOverflow
+XGUI/Widget/Toolbar.h	MACRO	XG_ROLE_TOOLBAR_DEFAULT	XG_A11Y_ROLE_TOOLBAR
+XGUI/Widget/Toolbar.h	STRUCT	XgToolbarItemOpts	flags	uint32_t
+XGUI/Widget/Toolbar.h	STRUCT	XgToolbarItemOpts	kind	XgToolbarItemKind
+XGUI/Widget/Toolbar.h	STRUCT	XgToolbarItemOpts	structSize	int32_t
+XGUI/Widget/Toolbar.h	STRUCT	XgToolbarItemOpts	text	const char*
+XGUI/Widget/Toolbar.h	STRUCT	XgToolbarItemOpts	tooltip	const char*
+XGUI/Widget/Tooltip.h	ENUM	XgTooltipPlacement	XG_TOOLTIP_PLACEMENT_ABOVE	2
+XGUI/Widget/Tooltip.h	ENUM	XgTooltipPlacement	XG_TOOLTIP_PLACEMENT_BELOW	3
+XGUI/Widget/Tooltip.h	ENUM	XgTooltipPlacement	XG_TOOLTIP_PLACEMENT_LEFT	1
+XGUI/Widget/Tooltip.h	ENUM	XgTooltipPlacement	XG_TOOLTIP_PLACEMENT_RIGHT	0
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_AskContent	XgTooltip tooltip, const char** out, int32_t* len
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_AskDelay	XgTooltip tooltip, int32_t* out
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_AskDuration	XgTooltip tooltip, int32_t* out
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_AskPlacement	XgTooltip tooltip, XgTooltipPlacement* out
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_AskVisible	XgTooltip tooltip, bool* out
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_Hide	XgTooltip tooltip
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_SetContent	XgTooltip tooltip, const char* text
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_SetDelay	XgTooltip tooltip, int32_t delayMs
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_SetDuration	XgTooltip tooltip, int32_t durationMs
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_SetPlacement	XgTooltip tooltip, XgTooltipPlacement placement
+XGUI/Widget/Tooltip.h	FUNC	XgTooltip_ShowAt	XgTooltip tooltip, XgWidget anchor, float x, float y
+XGUI/Widget/Tooltip.h	MACRO	XG_ROLE_TOOLTIP_DEFAULT	XG_A11Y_ROLE_TOOLTIP
+XGUI/Widget/Tree.h	ENUM	XgTreeNodeFlags	XG_TREE_NODE_FLAG_CHECKABLE	0x0002
+XGUI/Widget/Tree.h	ENUM	XgTreeNodeFlags	XG_TREE_NODE_FLAG_DRAGGABLE	0x0004
+XGUI/Widget/Tree.h	ENUM	XgTreeNodeFlags	XG_TREE_NODE_FLAG_LEAF	0x0008
+XGUI/Widget/Tree.h	ENUM	XgTreeNodeFlags	XG_TREE_NODE_FLAG_NONE	0x0000
+XGUI/Widget/Tree.h	ENUM	XgTreeNodeFlags	XG_TREE_NODE_FLAG_SELECTABLE	0x0001
+XGUI/Widget/Tree.h	FUNC	XgTree_AddNode	XgTree tree, XgTreeNode parent, const XgTreeNodeOpts* spec, XgTreeNode* out
+XGUI/Widget/Tree.h	FUNC	XgTree_AskChildCount	XgTree tree, XgTreeNode node, int32_t* out
+XGUI/Widget/Tree.h	FUNC	XgTree_AskExpanded	XgTree tree, XgTreeNode node, bool* out
+XGUI/Widget/Tree.h	FUNC	XgTree_AskLabel	XgTree tree, XgTreeNode node, const char** out, int32_t* len
+XGUI/Widget/Tree.h	FUNC	XgTree_AskNodeAt	XgTree tree, int32_t visibleRow, XgTreeNode* out
+XGUI/Widget/Tree.h	FUNC	XgTree_AskSelected	XgTree tree, XgTreeNode node, bool* out
+XGUI/Widget/Tree.h	FUNC	XgTree_AskVisibleRows	XgTree tree, int32_t* outFirst, int32_t* outLast
+XGUI/Widget/Tree.h	FUNC	XgTree_Collapse	XgTree tree, XgTreeNode node
+XGUI/Widget/Tree.h	FUNC	XgTree_Expand	XgTree tree, XgTreeNode node
+XGUI/Widget/Tree.h	FUNC	XgTree_RemoveNode	XgTree tree, XgTreeNode node
+XGUI/Widget/Tree.h	FUNC	XgTree_SetLabel	XgTree tree, XgTreeNode node, const char* label
+XGUI/Widget/Tree.h	FUNC	XgTree_SetSelected	XgTree tree, XgTreeNode node, bool on
+XGUI/Widget/Tree.h	MACRO	XG_ROLE_TREE_DEFAULT	XG_A11Y_ROLE_TREE
+XGUI/Widget/Tree.h	MACRO	XG_ROLE_TREE_ITEM_DEFAULT	XG_A11Y_ROLE_TREE_ITEM
+XGUI/Widget/Tree.h	STRUCT	XgTreeNodeOpts	flags	uint32_t
+XGUI/Widget/Tree.h	STRUCT	XgTreeNodeOpts	label	const char*
+XGUI/Widget/Tree.h	STRUCT	XgTreeNodeOpts	sortKey	int32_t
+XGUI/Widget/Tree.h	STRUCT	XgTreeNodeOpts	structSize	int32_t
+XGUI/Widget/View.h	FUNC	XgView_AskItemCount	XgView view, int64_t* out
+XGUI/Widget/View.h	FUNC	XgView_AskStats	XgView view, XgViewStats* out
+XGUI/Widget/View.h	FUNC	XgView_AskVisibleRange	XgView view, int64_t* outFirst, int64_t* outLast
+XGUI/Widget/View.h	FUNC	XgView_Create	XgWidgetKind kind, XgHandle parent, XgView* out
+XGUI/Widget/View.h	FUNC	XgView_Destroy	XgView view
+XGUI/Widget/View.h	FUNC	XgView_SetItemCount	XgView view, int64_t count
+XGUI/Widget/View.h	FUNC	XgView_SetItemFactory	XgView view, XgViewItemFactoryFn fn, void* user
+XGUI/Widget/View.h	FUNC	XgView_SetOverscan	XgView view, int32_t overscan
+XGUI/Widget/View.h	FUNC	XgView_Update	XgView view
+XGUI/Widget/View.h	STRUCT	XgViewStats	itemCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	materializedCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	measureCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	pooledCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	rebindCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	recycleCount	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	visibleFirst	int64_t
+XGUI/Widget/View.h	STRUCT	XgViewStats	visibleLast	int64_t
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_BUTTON	3
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_COMBO	16
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_CUSTOM	1
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_EDIT	4
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_IMAGE	5
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_IMMUTABLE	12
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_KIND_COUNT	29
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_LABEL	2
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_LIST	17
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_MENU	22
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_NONE	0
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_PANEL	6
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_POPUP	26
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_PROGRESS	27
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_SCROLL	7
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_SEPARATOR	28
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_SLIDER	8
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_SPLITTER	15
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_STACK	13
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_STATUSBAR	24
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TABLE	19
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TABS	14
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TEXT	10
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TOGGLE	9
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TOOLBAR	23
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TOOLTIP	25
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_TREE	18
+XGUI/Widget/Widget.h	ENUM	XgWidgetKind	XG_WIDGET_KIND_VIEW	11
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_ARRANGED	3
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_ATTACHED	1
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_CREATED	0
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_DEFERRED_DELETE	5
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_DESTROYED	6
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_MEASURED	2
+XGUI/Widget/Widget.h	ENUM	XgWidgetState	XG_WIDGET_STATE_RENDERED	4
+XGUI/Widget/Widget.h	FUNC	XgStyle_AskDefault	XgWidgetKind kind, XgStylePropId prop, XgStyleValue* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskBounds	XgWidget w, XgRectF* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskChildren	XgWidget w, XgHandle* buf, int32_t cap, int32_t* count
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskFocusOrder	XgWidget root, XgWidget* out, int32_t cap, int32_t* count
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskKind	XgWidget w, XgWidgetKind* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskParent	XgWidget w, XgHandle* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskState	XgWidget w, XgWidgetState* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_AskStats	XgWidgetStats* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_Create	XgWidgetKind kind, XgHandle parent, XgWidget* out
+XGUI/Widget/Widget.h	FUNC	XgWidget_DestroyNow	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_PaintTree	XgWidget root, void* cmdSink, const XgRectI* viewport
+XGUI/Widget/Widget.h	FUNC	XgWidget_PaintTreeEx	XgWidget root, void* cmdSink, const XgRectI* viewport, const XgPaintTreeOpts* opts
+XGUI/Widget/Widget.h	FUNC	XgWidget_PumpDeferredDeletes	void
+XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRelayout	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_QueueRepaint	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_RequestDestroy	XgWidget w
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetBounds	XgWidget w, const XgRectF* rect
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetFocus	XgWidget w, bool focus
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetHooks	XgWidget w, const XgWidgetHooks* hooks
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetKind	XgWidget w, XgWidgetKind kind
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetPaintHandler	XgWidget w, XgWidgetPaintFn fn, void* user
+XGUI/Widget/Widget.h	FUNC	XgWidget_SetParent	XgWidget w, XgHandle parent
+XGUI/Widget/Widget.h	FUNC	XgWidget_Shutdown	void
+XGUI/Widget/Widget.h	FUNC	XgWidget_SyncLayoutGeometry	XgWidget container, XgLayout layout
+XGUI/Widget/Widget.h	MACRO	XG_WIDGET_TREE_DEPTH_MAX	1000
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	clip	const XgRectF*
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	cmdSink	void*
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	deviceScale	float
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	scale	float
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	structSize	int32_t
+XGUI/Widget/Widget.h	STRUCT	XgPaintCtx	style	const XgStyleTable*
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	deviceScale	float
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	scale	float
+XGUI/Widget/Widget.h	STRUCT	XgPaintTreeOpts	structSize	int32_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	a11yDescribe	XgA11yDescribeFn
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	arrange	XgWidgetArrangeFn
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	hitTest	XgWidgetHitFn
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	measure	XgWidgetMeasureFn
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	paint	XgWidgetPaintFn
+XGUI/Widget/Widget.h	STRUCT	XgWidgetHooks	structSize	int32_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	createdCount	int64_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	destroyedCount	int64_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	maxTreeDepth	int64_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	mutatedCount	int64_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	paintedCount	int64_t
+XGUI/Widget/Widget.h	STRUCT	XgWidgetStats	pendingDelete	int64_t
+XGUI/XGUI.h	FUNC	XgVersion_Ask	int32_t* major, int32_t* minor, int32_t* patch

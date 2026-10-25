@@ -29,15 +29,34 @@
 #     无名成员（`union { ... };`）记为 `<anonymous-union-N>`，组名同规则。
 #  ⑤ **位域**宽度并入类型列（`unsigned:3`）——位宽是 ABI 事实，必须冻结。
 #
+#  ── 「纯追加」判据（2026-10-25，W-GATE） ────────────────────────────────────
+#
+#  `--check` **只**证明「快照与当前公共面一致」⇒ 它**证明不了**「历史没被破坏」：
+#  删掉一个既有枚举条目**再重拍快照** ⇒ `--check` 照样 rc=0 ⇒ 既有 ABI 被静默
+#  破坏而门禁全绿（23 篇台账登记的缺口：「快照自洽」被读成「历史未破坏」）。
+#
+#  ⇒ `--check-append-only` 补上**历史对照面**：拿 `docs/ABI/history/` 下的**上一
+#    版本**快照作基线，与**当前公共面**逐条做**集合差**：
+#      · 「仅在基线中」必须为 **0**（⇒ 纯追加）；
+#      · 「仅在当前中」＝ 新增条目数（合法，报告出来）；
+#      · **既有条目的值被改**（枚举值 / 结构体字段类型 / 函数签名）⇒ **改写**
+#        ⇒ 必须判红（比"删一行"更隐蔽：键还在，只有载荷变了）。
+#
+#  ★ **口径纪律**：**行数相减不算证据**（删 1 行旧条目再加 24 行新条目，总数照样
+#    净增）⇒ 判定**只看逐条集合差**（键 ＋ 载荷），不看条数。
+#
 #  用法：
 #      python3 tools/abi.py --snapshot     # 生成基线（入库）
 #      python3 tools/abi.py --check        # 与基线比对（门禁）
+#      python3 tools/abi.py --check-append-only   # 纯追加判据（历史对照面）
+#      python3 tools/abi.py --record-history-digest  # 记录历史基线指纹（写文件）
 # =============================================================================
 """XGUI ABI 快照门禁。"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -1032,11 +1051,345 @@ def check_snapshot(lines: list[str], findings: list[dict] | None = None) -> int:
     return rc
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+#  「纯追加」判据：历史基线 ⇒ 当前公共面的**逐条集合差**（2026-10-25，W-GATE）
+#
+#  为什么必须单独一个判据（而不是给 `--check` 加一条）：
+#    `--check` 的比较对象是「**当前公共面** vs **当前基线文件**」⇒ 两者**同源**
+#    （基线就是从公共面拍出来的）⇒ 它只能证明"快照与源码一致"，**证不了**
+#    "历史没被破坏" ⇒ 删一条既有枚举再重拍快照 ⇒ 照样 rc=0。
+#    ⇒ 必须引入**第三个**比较对象：**上一版本的历史快照**（`docs/ABI/history/`）。
+#
+#  ★ **判定只看逐条集合差，不看条数**：
+#    「删 1 行旧条目 + 加 24 行新条目」的总条数照样净增 ⇒ 行数相减**不是证据**
+#    ⇒ 本判据把每条记录拆成 **键（身份）＋ 载荷（值）**：
+#      · 键在基线、当前没有            ⇒ **删除** ⇒ 判红（点名）。
+#      · 键在两侧都在、载荷不同        ⇒ **改写** ⇒ 判红（点名，旧值⇒新值）。
+#      · 键只在当前有                  ⇒ **新增** ⇒ 合法（计数并列出）。
+#
+#  ★ **为什么比对对象是「当前公共面（实扫）」而不是「当前基线文件」**：
+#    若公共面删了一条、又把基线**重拍**了一遍 ⇒ 基线文件也跟着少一条 ⇒
+#    比基线文件**看不出**任何异常 ⇒ 只有拿**历史快照**对**实扫的公共面**才能看见。
+#
+#  ★ **为什么只取「最近的一个」历史版本**（而不是全部历史）：
+#    快照的**记录形状**随抽取器演进过（结构体字段抽取在 0.10.0 前后重写过）
+#    ⇒ 与更老的快照逐条比对会产生**成千上万条假的"删除"** ⇒ 假红。
+#    ⇒ 只取**版本号小于当前版本的最大者**（＝上一版本）⇒ 形状必然同代。
+#    （更老的快照仍留在 `docs/ABI/history/` 里作**只读历史**，但不作判据基线。）
+# ═════════════════════════════════════════════════════════════════════════════
+
+#: 历史快照目录（**只读历史**：只放旧版本的快照，不放当前版本的基线）。
+HISTORY_DIR = os.path.join(ABI_DIR, "history")
+
+#: 判据的三个退出码（与门禁的三态纪律一致）。
+RC_GREEN = 0
+RC_RED = 1
+RC_SKIP = 77
+RC_USAGE = 2
+
+#: 基线文件名形如 `XGUI_0.14.0-abi.txt` ⇒ 版本号从**文件名**解析。
+_HISTORY_NAME_RE = re.compile(r"^XGUI_(\d+)\.(\d+)\.(\d+)-abi\.txt$")
+
+
+def parse_history_name(name: str) -> tuple[int, int, int] | None:
+    """从历史快照文件名解析版本号（不是历史快照 ⇒ None）。"""
+    m = _HISTORY_NAME_RE.match(name)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def history_snapshots() -> list[tuple[tuple[int, int, int], str]]:
+    """列出 `docs/ABI/history/` 下的历史快照（按版本号升序）。"""
+    out: list[tuple[tuple[int, int, int], str]] = []
+    if not os.path.isdir(HISTORY_DIR):
+        return out
+    for fn in sorted(os.listdir(HISTORY_DIR)):
+        ver = parse_history_name(fn)
+        if ver is None:
+            continue
+        out.append((ver, os.path.join(HISTORY_DIR, fn)))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def select_history_baseline(current: tuple[int, int, int]
+                            ) -> tuple[str | None, tuple[int, int, int] | None]:
+    """挑「**上一版本**」的历史快照作基线 ⇒ (路径, 版本号)。
+
+    ★ 只取**版本号严格小于当前版本**的最大者 ⇒ 形状必然同代（见上文口径）。
+    ⚠ 当前版本的快照**不得**出现在历史目录里（同版本名只对应一套 ABI）⇒
+      那属于"两套基线并存"⇒ 由 `check_history_layout()` 判红。
+    """
+    best: tuple[tuple[int, int, int], str] | None = None
+    for ver, path in history_snapshots():
+        if ver < current and (best is None or ver > best[0]):
+            best = (ver, path)
+    if best is None:
+        return None, None
+    return best[1], best[0]
+
+
+def check_history_layout(current: tuple[int, int, int]) -> list[str]:
+    """`docs/ABI/history/` 的布局判据（返回问题清单，空清单＝合规）。
+
+    ① 当前版本的快照**不得**出现在历史目录里（同版本名只对应一套 ABI）；
+    ② 文件名**必须**是 `XGUI_<版本>-abi.txt` 形态（不许混装别的快照）。
+
+    ⚠ **"缺指纹旁证"不在这里判红**：它由 `digest_state()` 处理 ⇒ 退 **77**
+      （判不了：基线完整性与"历史对照面"都不可信 ⇒ 既不是绿、也不是红）。
+      ⇒ 布局判据只管**结构性**违规（⇒ 红），不管**证据缺失**（⇒ 77）。
+    """
+    problems: list[str] = []
+    if not os.path.isdir(HISTORY_DIR):
+        return problems
+    for fn in sorted(os.listdir(HISTORY_DIR)):
+        if not fn.endswith("-abi.txt"):
+            continue
+        ver = parse_history_name(fn)
+        if ver is None:
+            problems.append(f"docs/ABI/history/{fn}：文件名不是 `XGUI_<版本>-abi.txt` 形态")
+            continue
+        if ver == current:
+            problems.append(
+                f"docs/ABI/history/{fn}：**当前版本**的快照出现在历史目录里"
+                f" ⇒ 同版本名出现两套 ABI（当前基线只许在 docs/ABI/ 下）")
+    return problems
+
+
+def sha256_of_file(path: str) -> str:
+    """文件的 sha256（十六进制）——历史基线的指纹。"""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def digest_state(path: str) -> tuple[str, str]:
+    """历史基线的指纹状态 ⇒ (状态, 说明)；状态 ∈ {ok, missing, mismatch}。"""
+    side = path + ".sha256"
+    if not os.path.isfile(side):
+        return "missing", f"缺指纹旁证 {os.path.basename(side)}"
+    try:
+        with open(side, encoding="utf-8") as f:
+            recorded = f.read().split()[0].strip().lower()
+    except (OSError, IndexError) as exc:
+        return "mismatch", f"指纹旁证读不出来：{exc}"
+    try:
+        actual = sha256_of_file(path)
+    except OSError as exc:
+        return "mismatch", f"基线读不出来：{exc}"
+    if recorded != actual:
+        return "mismatch", f"期望 sha256={recorded} 实测 sha256={actual}"
+    return "ok", f"sha256={actual}"
+
+
+def split_record(line: str) -> tuple[tuple, str]:
+    """把一条快照记录切成 **（键, 载荷）**。
+
+    ⚠ **键＝身份，载荷＝值** ⇒ 这是"改写"与"新增"能被区分开的前提：
+      · MACRO   键=(头路径, MACRO, 宏名)          载荷=宏体
+      · ENUM    键=(头路径, ENUM, 枚举名, 成员名)   载荷=枚举值
+      · STRUCT  键=(头路径, STRUCT, 聚合体名, 字段名) 载荷=规范化字段类型
+      · FUNC    键=(头路径, FUNC, 函数名)          载荷=形参表
+    ⚠ 形态**不认识**时 ⇒ 整行当键、载荷恒空 ⇒ 任何变化都算"改写"（保守方向）。
+    """
+    parts = line.split("\t")
+    if len(parts) >= 2:
+        rel, kind = parts[0], parts[1]
+        if kind == "MACRO" and len(parts) >= 4:
+            return (rel, kind, parts[2]), "\t".join(parts[3:])
+        if kind == "ENUM" and len(parts) >= 5:
+            return (rel, kind, parts[2], parts[3]), "\t".join(parts[4:])
+        if kind == "STRUCT" and len(parts) >= 5:
+            return (rel, kind, parts[2], parts[3]), "\t".join(parts[4:])
+        if kind == "FUNC" and len(parts) >= 4:
+            return (rel, kind, parts[2]), "\t".join(parts[3:])
+    return (line,), ""
+
+
+def compare_append_only(base_lines: list[str], cur_lines: list[str]
+                        ) -> dict[str, list]:
+    """逐条集合差 ⇒ {"removed": [...], "rewritten": [...], "added": [...]}。
+
+    ⚠ **不看条数**：删 1 条 + 加 24 条 ⇒ 条数净增，但 `removed` 仍是 1 ⇒ 判红。
+    """
+    def _index(lines: list[str]) -> dict[tuple, tuple[str, str]]:
+        out: dict[tuple, tuple[str, str]] = {}
+        for ln in lines:
+            key, val = split_record(ln)
+            if key not in out:          # 同键多行 ⇒ 取第一行（其余忽略）
+                out[key] = (val, ln)
+        return out
+
+    base = _index(base_lines)
+    cur = _index(cur_lines)
+    removed: list[tuple[tuple, str]] = []
+    rewritten: list[tuple[tuple, str, str]] = []
+    added: list[tuple[tuple, str]] = []
+    for key, (bval, bline) in base.items():
+        if key not in cur:
+            removed.append((key, bline))
+        else:
+            cval, _cline = cur[key]
+            if cval != bval:
+                rewritten.append((key, bline, cur[key][1]))
+    for key, (_cval, cline) in cur.items():
+        if key not in base:
+            added.append((key, cline))
+    removed.sort(key=lambda item: item[1])
+    rewritten.sort(key=lambda item: item[1])
+    added.sort(key=lambda item: item[1])
+    return {"removed": removed, "rewritten": rewritten, "added": added}
+
+
+def check_append_only(baseline: str | None = None) -> int:
+    """「纯追加」判据本体 ⇒ 0=绿 / 1=红（逐条点名）/ 77=判不了。
+
+    ⚠ **判不了（77）的三种情形**（都不是绿）：
+      ① 找不到历史基线（`docs/ABI/history/` 下没有更小版本的历史快照）；
+      ② 历史基线**缺指纹旁证** ⇒ 基线被改动时无从发现 ⇒ 判不了；
+      ③ 当前公共面**存在配置相关的条件编译** ⇒ 实扫取不到完整 ABI
+        ⇒ 集合差会出现**假的"删除"** ⇒ 判不了（不是红）。
+    """
+    current = read_version()
+    layout = check_history_layout(current)
+    if layout:
+        print("[abi-append] FAIL: docs/ABI/history/ 布局不合规：", file=sys.stderr)
+        for msg in layout:
+            print("[abi-append]   %s" % msg, file=sys.stderr)
+        return RC_RED
+
+    if baseline is None:
+        baseline, _ver = select_history_baseline(current)
+    if baseline is None:
+        print("[abi-append] SKIP: 判不了 —— 没有历史基线"
+              "（docs/ABI/history/ 下没有版本号小于当前版本 %d.%d.%d 的快照）"
+              "⇒ 无历史对照面 ⇒ **证不了**纯追加（不是绿）"
+              % current, file=sys.stderr)
+        return RC_SKIP
+    if not os.path.isfile(baseline):
+        print("[abi-append] SKIP: 判不了 —— 历史基线不存在：%s" % baseline,
+              file=sys.stderr)
+        return RC_SKIP
+
+    state, detail = digest_state(baseline)
+    if state == "missing":
+        print("[abi-append] SKIP: 判不了 —— 历史基线**缺指纹旁证**（%s）"
+              " ⇒ 基线被改动时无人能喊 ⇒ 纯追加判据的证据链不完整（不是绿）"
+              % detail, file=sys.stderr)
+        return RC_SKIP
+    if state == "mismatch":
+        print("[abi-append] FAIL: 历史基线**指纹不符**（%s）"
+              " ⇒ 纯追加判据的基线不可信（有人动过历史基线？）"
+              % os.path.basename(baseline), file=sys.stderr)
+        print("[abi-append]   %s" % detail, file=sys.stderr)
+        return RC_RED
+
+    cur_lines, findings = collect_snapshot()
+    if findings:
+        print("[abi-append] SKIP: 判不了 —— 当前公共面存在**配置相关的条件编译**"
+              " ⇒ 实扫取不到完整 ABI ⇒ 集合差会出现假的\"删除\"（不是红）",
+              file=sys.stderr)
+        for ln in format_findings(findings):
+            print(ln, file=sys.stderr)
+        return RC_SKIP
+
+    with open(baseline, encoding="utf-8") as f:
+        base_lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+
+    diff = compare_append_only(base_lines, cur_lines)
+    removed = diff["removed"]
+    rewritten = diff["rewritten"]
+    added = diff["added"]
+
+    print("[abi-append] 基线：%s（上一版本历史快照）" % baseline)
+    print("[abi-append] 当前：include/XGUI 实扫（%d 条）" % len(cur_lines))
+    print("[abi-append] 逐条集合差：仅在基线中 %d 条 / 仅在当前中 %d 条"
+          "（★ 行数相减不算证据 ⇒ 判定只看逐条集合差）"
+          % (len(removed) + len(rewritten), len(added)))
+
+    if removed or rewritten:
+        print("[abi-append] FAIL: 纯追加判据**不成立**"
+              "（既有 ABI 被破坏：删除 %d 条 / 改写 %d 条）"
+              % (len(removed), len(rewritten)), file=sys.stderr)
+        if removed:
+            print("[abi-append]   删除 %d 条（既有条目在当前公共面中消失）："
+                  % len(removed), file=sys.stderr)
+            for _key, line in removed:
+                print("[abi-append]     - %s" % line, file=sys.stderr)
+        if rewritten:
+            print("[abi-append]   改写 %d 条（既有条目的**值**被改 ⇒ 不是新增，"
+                  "是破坏）：" % len(rewritten), file=sys.stderr)
+            for _key, bline, cline in rewritten:
+                print("[abi-append]     ! %s" % bline, file=sys.stderr)
+                print("[abi-append]       ⇒ %s" % cline, file=sys.stderr)
+        if added:
+            print("[abi-append]   新增 %d 条（合法追加）" % len(added),
+                  file=sys.stderr)
+            for _key, line in added:
+                print("[abi-append]     + %s" % line, file=sys.stderr)
+        print("[abi-append] 破坏性 ABI 变更须走 api-review 标签并同步提升 minor 版本。",
+              file=sys.stderr)
+        return RC_RED
+
+    print("[abi-append]   新增 %d 条（合法追加）" % len(added))
+    print("[abi-append] OK: 纯追加成立（既有 ABI 一条未动；新增 %d 条）"
+          % len(added))
+    return RC_GREEN
+
+
+def record_history_digest() -> int:
+    """给「上一版本」历史快照记录指纹旁证（`<基线>.sha256`）——**会写文件**。
+
+    ⚠ **只在负责人把旧基线挪进 `docs/ABI/history/` 之后跑一次**：
+      指纹是"历史基线自此之后不可被静默改动"的旁证。
+    ⚠ **已有旁证且不匹配 ⇒ 拒绝覆盖**（判红）：那说明历史基线被动过 ⇒ 须人工裁决。
+    """
+    current = read_version()
+    baseline, ver = select_history_baseline(current)
+    if baseline is None:
+        print("[abi-append] FAIL: 没有历史基线可记录指纹"
+              "（docs/ABI/history/ 下没有版本号小于当前版本 %d.%d.%d 的快照）"
+              % current, file=sys.stderr)
+        return RC_RED
+    state, detail = digest_state(baseline)
+    if state == "mismatch":
+        print("[abi-append] FAIL: 历史基线指纹与旁证不符 ⇒ 拒绝覆盖"
+              "（%s）" % detail, file=sys.stderr)
+        return RC_RED
+    side = baseline + ".sha256"
+    if state == "ok":
+        print("[abi-append] OK: 指纹旁证已存在且一致（%s）" % os.path.basename(side))
+        return RC_GREEN
+    digest = sha256_of_file(baseline)
+    with open(side, "w", encoding="utf-8", newline="\n") as f:
+        f.write("%s  %s\n" % (digest, os.path.basename(baseline)))
+    print("[abi-append] 指纹已记录：%s（基线版本 %d.%d.%d）"
+          % (side, ver[0], ver[1], ver[2]))
+    return RC_GREEN
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="XGUI ABI snapshot gate (G5)")
     ap.add_argument("--snapshot", action="store_true", help="write baseline")
     ap.add_argument("--check", action="store_true", help="compare against baseline")
+    ap.add_argument("--check-append-only", action="store_true",
+                    help="纯追加判据：历史快照 ⇒ 当前公共面的逐条集合差")
+    ap.add_argument("--history-baseline", default=None,
+                    help="覆盖历史基线路径（自检用；默认取最近的历史版本）")
+    ap.add_argument("--record-history-digest", action="store_true",
+                    help="给上一版本历史快照记录指纹旁证（写文件）")
     args = ap.parse_args()
+
+    if args.record_history_digest:
+        return record_history_digest()
+    if args.check_append_only:
+        return check_append_only(args.history_baseline)
+    if args.snapshot and args.check:
+        print("[abi] 用法错：--snapshot 与 --check 互斥", file=sys.stderr)
+        return RC_USAGE
 
     lines, findings = collect_snapshot()
     if args.snapshot:
@@ -1054,7 +1407,7 @@ def main() -> int:
     if args.check:
         return check_snapshot(lines, findings)
     ap.print_help()
-    return 2
+    return RC_USAGE
 
 
 if __name__ == "__main__":

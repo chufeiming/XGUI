@@ -538,3 +538,60 @@ ninja -C /var/tmp/xgui/iso/build xgui_fuzz
 
 ⚠ **本仓纪律：文档里不写死会漂的读数**（样本数 / 套件数 / 断言数）⇒ 上面只给
 **复算命令**；实测数字见交稿报告与台账。
+
+---
+
+## 8. 「模糊测试常驻」口径的**查证结论**（2026-10-25，W-GATE）
+
+> 覆盖矩阵 `txt/XGUI/14_功能覆盖矩阵.md` §10 的「模糊测试常驻」一格状态是 **`▲`**
+> （图例：`▲` ＝ **部分可用（子项未完成）**）⇒ 这一节回答的是
+> 「**它为什么停在 `▲`**」，并如实登记**结构性**阻塞与**清偿人**。
+
+### 8.1 已经**成立**的部分（本轮实测）
+
+| 子项 | 结论 | 复算命令 |
+|---|---|---|
+| 条目**已注册** | ✅ `tests/Fuzz/CMakeLists.txt` 注册 `xgui_fuzz`（语料模式）与 `xgui_fuzz_selfcheck`（判据自证模式），外加各解析器靶子的**单靶子条目** | `ctest -N -R xgui_fuzz`（在构建树里） |
+| 条目**真的在跑** | ✅ 隔离树里 `ctest -R xgui_fuzz` **全部 Passed**（读数见交稿报告） | 同上 ＋ `ctest -R xgui_fuzz --output-on-failure` |
+| 条目**能判红**（阳性对照） | ✅ 两条对照都**实测报红**（ctest 记 `Failed`）：<br>① **靶子侧**：把某个靶子的**引擎级期望**改坏（深度 65 期望 `XG_RANGE` 改成 `XG_OK`）⇒ `xgui_fuzz_selfcheck` 报 `enginePairs=FAIL` ⇒ 条目 Failed；<br>② **引擎侧**：把样式表**语法错误路径**的返回码改成 `XG_OK` ⇒ 语料模式打出 `VIOLATION … code=STYLE_NO_SHEET_ON_OK` ⇒ `xgui_fuzz` 条目 Failed | 见 §8.3 |
+| 条目**有人盯着** | ✅ `tools/selftest.py` 的守卫 `reg_fuzz_ctest_entries_present`：逐条断言①两个主条目仍在②`tests/CMakeLists.txt` 仍 `add_subdirectory(Fuzz)`，并带**自证会咬**（抽掉条目登记 ⇒ 守卫立刻失败） | `python3 tools/selftest.py`（守卫项「回归/模糊测试常驻/ctest 条目不得被悄悄摘掉」） |
+
+⚠ **上表的两条阳性对照是在**隔离副本**里做的**（主树不动）⇒ 复算做法见 §8.3。
+
+### 8.2 仍然**不成立**的部分（`▲` 的**结构性**阻塞）
+
+| 未完成子项 | 阻塞是什么 | 谁该清偿 |
+|---|---|---|
+| ★ **"常驻"本身**（每次提交都自动跑） | **仓内无 CI**（纯本地仓库、无远端）⇒ "提交即自动复跑"这件事**在本仓里无处发生** ⇒ 这是**结构性**阻塞，**不是**组员能补的代码缺口 | **负责人**：需要远端仓库 ＋ CI 配置（本仓已登记在 `AGENTS.md` §6「仓库无 CI」一行） |
+| **libFuzzer 兼容路径未经实跑** | `-DXGUI_SANITIZE=fuzz` 路径被 `src/Render` 两处存量 `-Werror=unused-variable` 挡住（**不在本层路权内**）⇒ 该入口只交付代码 | **负责人/渲染层组员**：清掉那两处告警后再实跑该路径 |
+| **"常驻"的强度口径未定义** | `run_fuzz.sh` 是**一条命令**（可复跑、可归档读数），**不是**常驻服务（无定时/无守护/无轮次策略）⇒ "常驻"到底指"每次提交跑一遍"还是"持续跑"没有机器口径 | **负责人**：先裁定口径，再谈常驻 |
+
+⇒ **结论**：这一格**应当保持 `▲`**（不虚报成 `●`）。把 `▲` 升成 `●` 的**充分条件**
+是「CI 落地 ＋ libFuzzer 路径实跑 ＋ 常驻强度口径落地」三件事，**其中没有一件是
+本层能自证的** ⇒ 本层能做的是**把已经成立的那部分钉住**（条目在、跑得动、判得红、
+有人盯着）——这正是本节与新增自检守卫做的事。
+
+### 8.3 阳性对照的**复算做法**（隔离副本，主树不动）
+
+```bash
+# ① 取一棵隔离树（pristine ＋ 本层的改动）：
+git archive HEAD | tar -x -C /var/tmp/xgui/fuzz_pc
+#   然后把 tests/Fuzz/Targets/FuzzStyle.cpp 里的
+#       (deepStatus == XG_RANGE)   ⇒   (deepStatus == XG_OK)
+#   （靶子侧对照）与 src/Widget/Style.cpp 里第一遍解析失败分支的
+#       return stt;   ⇒   return XG_OK;
+#   （引擎侧对照）分别改一处 ⇒ 重建 ⇒ 跑 ctest ⇒ **条目必须报 Failed**。
+
+# ② 对照读数（两条都必须 Failed ⇒ 否则"能判红"不成立）：
+ctest -R xgui_fuzz_selfcheck --output-on-failure   # ⇒ 1/1 Test … ***Failed
+ctest -R '^xgui_fuzz$' --output-on-failure          # ⇒ VIOLATION … ⇒ ***Failed
+
+# ③ 撤掉人为破坏后必须回到全绿（证明对照不是"恒红"）：
+git -C <repo> show HEAD:src/Widget/Style.cpp > src/Widget/Style.cpp   # 复原
+cmake --build <build-dir> --target xgui_fuzz
+ctest -R xgui_fuzz                                   # ⇒ 全部 Passed
+```
+
+⚠ **不要**在主树上做 §8.3 的破坏（主树处于他人在途的半成品态，且公共面/实现层
+不是本层路权）⇒ 破坏只发生在隔离副本里。
+

@@ -46,6 +46,13 @@
 #                   `--run`** ＋ **与 ctest 同档** ③ ctest 条目名**必须被工具
 #                   自己的 `CTEST_EXCLUDE_RE` 命中**（递归护栏第一道闸）
 #                   ⇒ 三条各带**自证会咬**（人为破坏 ⇒ 判据必须立刻失败）
+#      2026-10-25  rev4  W-GATE：**G5b ABI 纯追加判据**（历史快照 ⇒ 当前公共面的
+#                   逐条集合差）的三条负例（删既有枚举条目 / 改既有枚举值 /
+#                   删一行历史基线）＋ 两条新守卫（① 纯追加判据的**判别力**
+#                   （跑 `tools/abi_append_only_neg.py`，含"行数相减不算证据"
+#                   的钉子）② 纯追加 ctest 条目**必须显式带
+#                   `--check-append-only`**（防退化成另一档判据 ⇒ 假绿））
+#                   ＋ 模糊测试「常驻」守卫（ctest 条目**不得被悄悄摘掉**）
 # =============================================================================
 """XGUI 门禁自检：每个门禁都必须能判红。"""
 
@@ -633,6 +640,86 @@ def mut_abi_stale_baseline(root: str) -> str:
         return ""
     shutil.copyfile(os.path.join(abi_dir, files[0]), dst)
     return "在 docs/ABI/ 造了一份版本名不符的旧基线 XGUI_0.0.0-abi.txt"
+
+
+# ── G5b：ABI **纯追加**判据（历史快照 ⇒ 当前公共面的逐条集合差）────────────
+#
+# ⚠ 这一族负例打的是**历史对照面**：`abi.py --check` 只证明「快照 == 当前公共面」
+#   ⇒ **删掉一个既有枚举条目 + 重拍当前基线** ⇒ `--check` 照样 rc=0
+#   ⇒ 既有 ABI 被静默破坏而门禁全绿（23 篇台账登记的缺口形态）。
+#   ⇒ 只有「上一版本历史快照 ⇒ 当前公共面」的**逐条集合差**才能看见。
+
+def _abi_history_baseline(root: str) -> str:
+    """副本里「上一版本历史快照」的路径（找不到 ⇒ 空串）。"""
+    hist_dir = os.path.join(root, "docs", "ABI", "history")
+    if not os.path.isdir(hist_dir):
+        return ""
+    cands = sorted(f for f in os.listdir(hist_dir) if f.endswith("-abi.txt"))
+    if not cands:
+        return ""
+    return os.path.join(hist_dir, cands[0])
+
+
+def mut_abi_remove_enum_entry(root: str) -> str:
+    """G5b/纯追加：**删掉一个既有枚举条目** ⇒ 纯追加判据必须判红并点名。
+
+    ⚠ 删的是**枚举的中间成员**（不是最后一个）⇒ 头文件仍是合法 C
+      （免得"编译不过"混进读数，让判红的原因变得不专一）。
+    """
+    p = os.path.join(root, "include", "XGUI", "App", "Locale.h")
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    new_text, n = re.subn(r"^[ \t]*XG_PLURAL_TWO[ \t]*=[ \t]*2,[^\n]*\n",
+                           "", text, count=1, flags=re.M)
+    if n == 0:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(new_text)
+    return "删掉了一个既有枚举条目（XgPluralCategory::XG_PLURAL_TWO）"
+
+
+def mut_abi_change_enum_value(root: str) -> str:
+    """G5b/纯追加：**改掉一个既有枚举条目的值** ⇒ 纯追加判据必须判红（改写）。
+
+    ⚠ 这一条打的是**比"删一行"更隐蔽**的那一档：条目**还在**、键也还在，
+      只有**载荷**变了 ⇒ 任何按"键集合"比对的实现都会说"没变" ⇒
+      只有把记录拆成「键 ＋ 载荷」的实现才咬得住。
+    """
+    p = os.path.join(root, "include", "XGUI", "App", "Locale.h")
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    new_text, n = re.subn(r"(XG_PLURAL_TWO[ \t]*=[ \t]*)2", r"\g<1>7", text,
+                          count=1)
+    if n == 0:
+        return ""
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(new_text)
+    return "改掉了一个既有枚举条目的值（XG_PLURAL_TWO：2 ⇒ 7）"
+
+
+def mut_abi_history_baseline_tamper(root: str) -> str:
+    """G5b/纯追加：**删掉历史基线里的一行** ⇒ 指纹旁证不符 ⇒ 判红。
+
+    ⚠ 这一条打的是**证据链**：历史基线是"旧 ABI 是什么"的唯一旁证 ⇒
+      它被人动过（删一行）时，若无指纹旁证，纯追加判据会**默默放过**
+      （删掉的那条正好就是被破坏的那条 ⇒ 差集里看不见）⇒
+      ⇒ 指纹旁证必须让它**响亮地红**。
+    """
+    baseline = _abi_history_baseline(root)
+    if not baseline:
+        return ""
+    with open(baseline, encoding="utf-8") as f:
+        lines = f.readlines()
+    if len(lines) < 2:
+        return ""
+    with open(baseline, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(lines[1:])
+    return "删掉了历史基线（%s）里的一行" % os.path.basename(baseline)
+
 
 
 def mut_golden(root: str) -> str:
@@ -1308,6 +1395,16 @@ CASES = [
     ("G5-abi", "abi.py", ("--check",), mut_abi, "drift"),
     ("G5-abi/旧基线残留", "abi.py", ("--check",), mut_abi_stale_baseline, "旧基线必须删除"),
     ("G5-abi/结构体字段类型", "abi.py", ("--check",), mut_abi_struct_field, "drift"),
+    # G5b（纯追加判据）：**历史对照面**这一层的三条负例（红的原因各不相同）：
+    #   ① 删一个既有枚举条目 ⇒ 「删除」；
+    #   ② 改一个既有枚举条目的值 ⇒ 「改写」（键还在、载荷变了 ⇒ 更隐蔽）；
+    #   ③ 删一行历史基线 ⇒ 指纹旁证不符 ⇒ 「指纹」。
+    ("G5b-abi/纯追加-删既有枚举条目", "abi.py", ("--check-append-only",),
+     mut_abi_remove_enum_entry, "删除"),
+    ("G5b-abi/纯追加-改既有枚举值", "abi.py", ("--check-append-only",),
+     mut_abi_change_enum_value, "改写"),
+    ("G5b-abi/纯追加-历史基线被删一行", "abi.py", ("--check-append-only",),
+     mut_abi_history_baseline_tamper, "指纹"),
     ("G-签名", "sigcheck.py", (), mut_sigcheck, "XgPointer_AskPosition"),
     ("G-表格序号", "errcodecheck.py", (), mut_errcodecheck, "XG_INPUT_KEY_UNMAPPED"),
     ("G-重复定义", "dupcheck.py", (), mut_dupcheck, "XG_SELFTEST_DUP_MACRO"),
@@ -2601,6 +2698,164 @@ def reg_abi_fields_neg(root: str) -> tuple[bool, str]:
     return True, "ABI 字段抽取判别力全绿（%s 条判据 / 失败 %s 条）" % (m.group(1), m.group(2))
 
 
+def reg_abi_append_only_neg(root: str) -> tuple[bool, str]:
+    """ABI **纯追加**判据（`tools/abi.py --check-append-only`）的**判别力**必须完好。
+
+    ⚠ 这条负例跑的是**副本里**的 `tools/abi_append_only_neg.py`（脚本按 `__file__`
+      推导 REPO）⇒ 既不会串到宿主仓库的模块缓存，也不会测到宿主那份。
+    ⚠ 该脚本**自带夹具**（不读仓库公共头的具体内容）⇒ 副本里没有 build/ 也能跑
+      ⇒ 自检不会因为"跑不了"而变成"永远绿"。
+    ⚠ 它钉的是本仓最贵的那条纪律：**行数相减不算证据** ⇒ 删 1 条 + 加 24 条
+      ⇒ 总条数净增 ⇒ 判据**仍必须判红**（且"只看条数"的朴素判据会说绿）。
+    """
+    script = os.path.join(root, "tools", "abi_append_only_neg.py")
+    if not os.path.isfile(script):
+        return False, "缺少负例脚本：%s" % script
+    try:
+        proc = subprocess.run([sys.executable, script], cwd=root,
+                              capture_output=True, text=True, errors="replace",
+                              timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "跑负例脚本失败：%s" % exc
+    out = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-4:]
+        return False, "负例套件 rc=%d：%s" % (proc.returncode, " / ".join(tail))
+    m = re.search(r"条目\s+(\d+)\s+条，失败\s+(\d+)\s+条", out)
+    if not m:
+        return False, "负例套件输出里找不到「条目 N 条，失败 M 条」"
+    return True, "ABI 纯追加判据判别力全绿（%s 条判据 / 失败 %s 条）" % (m.group(1), m.group(2))
+
+
+#: G5b（纯追加）门禁的 ctest 条目名。
+ABI_APPEND_ONLY_ENTRY = "xgui_abi_append_only"
+
+
+def _abi_append_only_entry(stripped: str) -> tuple[str, str]:
+    """从（已去注释的）根 CMakeLists.txt 里取 G5b 的 ctest 条目 ⇒ (条目名, 条目体)。"""
+    for m in re.finditer(r"add_test\s*\(\s*NAME\s+(\S+)(.*?)\)", stripped, re.S):
+        name, body = m.group(1), m.group(2)
+        if name == ABI_APPEND_ONLY_ENTRY:
+            return name, body
+    return "", ""
+
+
+def _generic_gate_scripts(stripped: str) -> set[str]:
+    """`XGUI_GATE_SCRIPTS` 通用循环里的脚本名集合。"""
+    names: set[str] = set()
+    for m in re.finditer(r"set\s*\(\s*XGUI_GATE_SCRIPTS\s+(.*?)\)", stripped, re.S):
+        names.update(m.group(1).split())
+    for m in re.finditer(r"list\s*\(\s*APPEND\s+XGUI_GATE_SCRIPTS\s+(.*?)\)",
+                         stripped, re.S):
+        names.update(m.group(1).split())
+    return names
+
+
+def reg_abi_append_only_entry_wired(root: str) -> tuple[bool, str]:
+    """G5b 的**接线守卫**：条目必须存在、必须**显式带 `--check-append-only`**。
+
+    ⚠ 为什么必须有这条（"门禁被注册了" ≠ "门禁跑的是**哪一档**判据"）：
+      · 条目若退化成 `abi.py`（**不带参数**）⇒ 默认动作是**打印帮助并退 2**
+        ⇒ ctest 记 Failed（恒红）；
+      · 条目若退化成 `abi.py --check` ⇒ 它跑的是**另一档**判据 ⇒
+        **纯追加判据根本没跑**，而 ctest 照样记 Passed ⇒ **假绿**
+        （AGENTS §3.3：「全绿」本身没有信息量）。
+    ⇒ 逐条断言：① 条目存在 ② 条目体含 `--check-append-only` 且指向 `abi.py`
+      ③ `abi.py` **不在**通用循环里（通用循环**无参** ⇒ 恒红）。
+    ⚠ **自证会咬**：把条目从 CMakeLists 文本里抽掉 ⇒ 守卫必须立刻认不出来。
+    """
+    try:
+        with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as f:
+            stripped = _strip_cmake_comments(f.read())
+    except OSError as exc:
+        return False, "读不到根 CMakeLists.txt：%s" % exc
+    problems: list[str] = []
+    name, body = _abi_append_only_entry(stripped)
+    if not name:
+        problems.append("根 CMakeLists.txt 里找不到 ctest 条目 %s" % ABI_APPEND_ONLY_ENTRY)
+    else:
+        if "--check-append-only" not in body:
+            problems.append("条目 %s 没有显式带 `--check-append-only`"
+                            "（⇒ 可能跑的是另一档判据 ⇒ 假绿）" % name)
+        if "abi.py" not in body:
+            problems.append("条目 %s 没有指向 tools/abi.py" % name)
+    generic = _generic_gate_scripts(stripped)
+    if "abi.py" in generic:
+        problems.append("abi.py 落进了 XGUI_GATE_SCRIPTS 通用循环"
+                        "（无参 ⇒ 用法错 ⇒ 恒红）")
+    # ★ 自证会咬：抽掉条目 ⇒ 检查器必须认不出来（⇒ 守卫会失败）
+    broken = re.sub(r"add_test\s*\(\s*NAME\s+%s\b" % re.escape(ABI_APPEND_ONLY_ENTRY),
+                    "add_test(NAME xgui_selftest_broken", stripped)
+    broken_name, _body = _abi_append_only_entry(broken)
+    bites = (broken_name == "")
+    if not bites:
+        problems.append("自证会咬失败：抽掉条目后守卫仍然认得它")
+    ok = not problems
+    return ok, ("条目 %s ＋ 显式 --check-append-only ＋ 不在通用循环 ＋ 自证会咬=%s%s"
+                % (name or "（缺）", bites,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
+#: 模糊测试层的**常驻 ctest 条目**（语料模式 ＋ 判据自证模式＝两条独立证据）。
+FUZZ_CTEST_ENTRIES = ("xgui_fuzz", "xgui_fuzz_selfcheck")
+
+
+def _fuzz_ctest_entry_names(text: str) -> set[str]:
+    """`tests/Fuzz/CMakeLists.txt` 里注册的 ctest 条目名。"""
+    names: set[str] = set()
+    for m in re.finditer(r"add_test\s*\(\s*NAME\s+(\S+)", text):
+        names.add(m.group(1))
+    return names
+
+
+def reg_fuzz_ctest_entries_present(root: str) -> tuple[bool, str]:
+    """模糊测试的 ctest 条目必须**还在**（"有条目"≠"条目没被悄悄摘掉"）。
+
+    ⚠ 为什么必须有这条（14 篇「模糊测试常驻」停在 `▲` 的一个子项）：
+      此前仓内**没有任何守卫**盯着这些条目 ⇒ 谁把 `tests/Fuzz/CMakeLists.txt`
+      里的 `add_test` 删掉一行，**没有任何机器会喊** ⇒ 条目静默消失 ⇒
+      那一格连"有条目"都不成立了（"有条目"这件事**已经**成立，但**没人盯着**它）。
+    ⇒ 逐条断言：
+      ① `tests/Fuzz/CMakeLists.txt` 仍注册 `xgui_fuzz`（语料模式）与
+         `xgui_fuzz_selfcheck`（判据自证模式）——**两条是独立证据**，少一条都不行；
+      ② `tests/CMakeLists.txt` 仍 `add_subdirectory(Fuzz)`（否则子目录里的条目
+         **根本不会进 ctest**）。
+    ⚠ **自证会咬**：从副本的 `tests/Fuzz/CMakeLists.txt` 里删掉
+      `xgui_fuzz_selfcheck` 的 `add_test` ⇒ 守卫必须立刻失败。
+    """
+    fuzz_path = os.path.join(root, "tests", "Fuzz", "CMakeLists.txt")
+    tests_path = os.path.join(root, "tests", "CMakeLists.txt")
+    problems: list[str] = []
+    try:
+        with open(fuzz_path, encoding="utf-8") as f:
+            fuzz_text = f.read()
+    except OSError as exc:
+        return False, "读不到 tests/Fuzz/CMakeLists.txt：%s" % exc
+    try:
+        with open(tests_path, encoding="utf-8") as f:
+            tests_text = f.read()
+    except OSError as exc:
+        return False, "读不到 tests/CMakeLists.txt：%s" % exc
+    names = _fuzz_ctest_entry_names(fuzz_text)
+    for want in FUZZ_CTEST_ENTRIES:
+        if want not in names:
+            problems.append("tests/Fuzz/CMakeLists.txt 里没有条目 %s" % want)
+    if "add_subdirectory(Fuzz)" not in tests_text:
+        problems.append("tests/CMakeLists.txt 里没有 add_subdirectory(Fuzz)"
+                        "（⇒ Fuzz 子目录的条目根本不会进 ctest）")
+    # ★ 自证会咬：删掉一条条目的登记 ⇒ 检查器必须认不出来（⇒ 守卫会失败）
+    broken = re.sub(r"add_test\s*\(\s*NAME\s+xgui_fuzz_selfcheck\b",
+                    "add_test(NAME xgui_selftest_broken", fuzz_text)
+    broken_names = _fuzz_ctest_entry_names(broken)
+    bites = ("xgui_fuzz_selfcheck" not in broken_names)
+    if not bites:
+        problems.append("自证会咬失败：抽掉条目后守卫仍然认得它")
+    ok = not problems
+    return ok, ("模糊条目 %s ＋ add_subdirectory(Fuzz) ＋ 自证会咬=%s%s"
+                % ("/".join(FUZZ_CTEST_ENTRIES), bites,
+                   "" if ok else "；问题：" + "；".join(problems)))
+
+
 #: 条件编译负例的**合成公共头**（只落在**副本**里 ⇒ 真仓的公共面不动）。
 #:
 #: ⚠ 形态取自真实会出现的四种写法：
@@ -3868,6 +4123,14 @@ REGRESSIONS = [
     ("回归/文档数字陈旧度审计的判别力(陈旧必红)", reg_stalenum_neg),
     ("回归/文档数字/当次构建树⇒复算照常进行", reg_stalenum_fresh_build),
     ("回归/ABI结构体字段抽取的判别力(形态全覆盖+修前必错)", reg_abi_fields_neg),
+    # G5b（纯追加判据，2026-10-25，W-GATE）：判别力 ＋ 接线守卫。
+    # ⚠ 这两条守的是「**历史对照面**」这一层：`abi.py --check` 只证明
+    #   「快照 == 当前公共面」⇒ 删一条既有枚举**再重拍快照**它照样 rc=0
+    #   ⇒ 既有 ABI 被静默破坏而门禁全绿（23 篇台账登记的缺口形态）。
+    ("回归/ABI纯追加判据的判别力(删必红+改写必红+行数相减不算证据)", reg_abi_append_only_neg),
+    ("回归/ABI纯追加门禁/ctest条目必须显式带--check-append-only", reg_abi_append_only_entry_wired),
+    # 模糊测试「常驻」口径（2026-10-25，W-GATE）：条目**有人在盯着**吗？
+    ("回归/模糊测试常驻/ctest条目不得被悄悄摘掉", reg_fuzz_ctest_entries_present),
     ("回归/ABI条件字段负例(注入⇒必须点名+判红；干净副本不误报)",
      reg_abi_conditional_fields),
     # G-像素门禁：产出者新鲜度（2026-10-24，W-GATEFIX）。

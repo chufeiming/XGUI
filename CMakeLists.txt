@@ -744,6 +744,28 @@ if(Python3_FOUND)
                  COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py" --check
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+    # ── G5b — ABI **纯追加**判据（历史快照 ⇒ 当前公共面的**逐条集合差**）──────
+    # ★ **必须显式注册 ＋ 显式传 --check-append-only**（两条都是硬要求）：
+    #   ① **绝不**进上面的 `XGUI_GATE_SCRIPTS` 通用循环 —— 该循环**无参数**运行
+    #      ⇒ `abi.py` 的默认动作是**打印帮助并退 2**（用法错）⇒ 恒红；
+    #      更要紧的是：通用循环跑的是 `--check`，而 `--check` **只**证明
+    #      「快照 == 当前公共面」⇒ **证明不了**「历史没被破坏」
+    #      （删掉一个既有枚举条目**再重拍快照** ⇒ `--check` 照样 rc=0
+    #      ⇒ 既有 ABI 被静默破坏而门禁全绿 —— 23 篇台账登记的缺口形态）。
+    #   ② `--check-append-only` **必须出现在命令行里** ⇒ 任何人读这条 ctest
+    #      条目就能看出它跑的是**哪一档**判据（不依赖读日志）。
+    # ★ 与 `xgui_abi_check` 是**两个正交**的判据：前者问「当前面 == 当前基线」，
+    #   后者问「当前面 ⊇ 上一版本历史基线（逐条集合差）」⇒ **两条都绿**才叫
+    #   "既有 ABI 一条未动"⇒ **少任何一条都留缺口**。
+    # ⚠ "跑不了"（没有历史基线 / 历史基线缺指纹旁证 / 公共面有条件编译）
+    #   ⇒ 工具退 **77** ⇒ 由下方统一的 SKIP_RETURN_CODE 77 声明显示为
+    #   "Skipped"（**不得当绿**：那是"判不了"，不是"通过"）。
+    if(EXISTS "${XGUI_TOOLS_DIR}/abi.py")
+        add_test(NAME xgui_abi_append_only
+                 COMMAND ${Python3_EXECUTABLE} "${XGUI_TOOLS_DIR}/abi.py"
+                         --check-append-only
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # 门禁自检（负例验证）：每个门禁都必须**能判红**。
     # 一个坏掉的门禁比没有门禁更危险——它不报红，看起来"全绿"，实际什么都没查。
     #
