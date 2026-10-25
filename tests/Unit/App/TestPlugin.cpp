@@ -16,19 +16,23 @@
  *      **负例为何非空转**：每个负例都配同入口同形状的正例，并断言
  *      ① 正例确实改变了状态（槽位被占、能力位被记下），② 负例**没有**改变状态。
  *------------------------------------------------------------------------------
- *  依赖:   framework/assert、framework/runner、app/plugin
+ *  依赖:   framework/assert、framework/runner、app/plugin、app/internal/pluginhost
  *  导出:   无（测试用例注册）
  *  不变量: 无
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L9 应用层真实实现：插件宿主测试）
+ *      2026-10-25  rev2  增**层内撤销路径**与**扩展点归属查询**的判据（批次 9c：
+ *                      加载器的回滚与卸载依赖它们 ⇒ 归属/撤销必须可测）
  *============================================================================*/
 #include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
+
+#include "App/Internal/PluginHost.h"
 
 #include "XGUI/App/Plugin.h"
 #include "XGUI/Core/Handle.h"
@@ -166,4 +170,41 @@ XG_TEST(AppPlugin, CapabilityNullPluginRejected) {
     /* 正例对照：合法查询 */
     CHECK_EQ(XgPlugin_AskCapability(id, &caps), XG_OK);
     CHECK_EQ(caps, 0x2u);
+}
+
+XG_TEST(AppPlugin, ExtensionOwnerAndRelease) {
+    /* 本用例用**布局管理器**扩展点（其余 5 个槽位已被上面的用例永久占用），
+     * 且用完即撤销 ⇒ 不影响别的用例（插件加载器的夹具也用它）。 */
+    const XgPluginId id = pluginId(108u);
+    const void* impl = &gExtensionPayloadA;
+    /* 正例：登记后能查到归属 */
+    CHECK_EQ(XgPlugin_RegisterExtension(id, XG_EXTENSION_POINT_LAYOUT_MGR, impl,
+                                        sizeof(gExtensionPayloadA)),
+             XG_OK);
+    XgPluginId owner = XG_HANDLE_NULL;
+    CHECK_EQ(XgI_Plugin_AskExtensionOwner(XG_EXTENSION_POINT_LAYOUT_MGR, &owner), XG_OK);
+    CHECK(owner == id);
+    /* 负例：出参为空 ⇒ XG_BAD_PARAM */
+    CHECK_EQ(XgI_Plugin_AskExtensionOwner(XG_EXTENSION_POINT_LAYOUT_MGR, nullptr), XG_BAD_PARAM);
+    /* 负例：扩展点号越界 ⇒ XG_UNSUPPORTED */
+    XgPluginId owner2 = XG_HANDLE_NULL;
+    CHECK_EQ(XgI_Plugin_AskExtensionOwner(XG_EXTENSION_POINT_COUNT, &owner2), XG_UNSUPPORTED);
+    /* 撤销 ⇒ 槽位释放、能力登记撤销（卸载与加载失败回滚共用这条路径） */
+    CHECK_EQ(XgI_Plugin_ReleasePlugin(id), XG_OK);
+    const void* found = reinterpret_cast<const void*>(0x1);
+    CHECK_EQ(XgPlugin_AskExtension(XG_EXTENSION_POINT_LAYOUT_MGR, &found, nullptr), XG_OK);
+    CHECK(found == nullptr);
+    uint32_t caps = 0u;
+    CHECK_EQ(XgPlugin_AskCapability(id, &caps), XG_NOT_FOUND);
+    /* 撤销后槽位没有归属了 */
+    CHECK_EQ(XgI_Plugin_AskExtensionOwner(XG_EXTENSION_POINT_LAYOUT_MGR, &owner),
+             XG_NOT_FOUND);
+    /* 负例：空插件标识 ⇒ XG_BAD_PARAM */
+    CHECK_EQ(XgI_Plugin_ReleasePlugin(XG_HANDLE_NULL), XG_BAD_PARAM);
+    /* 正例对照：撤销后同一扩展点可以重新登记（槽位确实被释放了） */
+    const XgPluginId id2 = pluginId(109u);
+    CHECK_EQ(XgPlugin_RegisterExtension(id2, XG_EXTENSION_POINT_LAYOUT_MGR, impl,
+                                        sizeof(gExtensionPayloadA)),
+             XG_OK);
+    CHECK_EQ(XgI_Plugin_ReleasePlugin(id2), XG_OK);
 }

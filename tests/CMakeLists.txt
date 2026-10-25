@@ -217,3 +217,63 @@ endif()
 #   `-DXGUI_SANITIZE=fuzz` 才会切过去（需要 clang）⇒ 本机默认走 gcc 的
 #   确定性驱动路径。
 add_subdirectory(Fuzz)
+
+# ── 插件加载器的测试夹具（**真动态库**：SHARED 目标，导出冻结面的两个符号） ────
+#
+#  ⚠ **为什么必须是 SHARED**：加载器测的是"从磁盘加载一个动态库"这条真链路
+#    ⇒ 夹具若编成静态库并链进测试二进制，测到的只是"注册表能不能登记"
+#    ⇒ **假通过**（这正是本项的核心验收点）。
+#  ⚠ **夹具不链 xgui_core**：插件若直接链引擎运行时，会拿到**另一份**注册表
+#    ⇒ 插件的登记根本传不回宿主 ⇒ 那种"插件"测不到任何东西。插件侧的调用全部
+#    经宿主给的函数指针表（与 19 篇"插件不绑运行时"一致）。
+#  ⚠ **一个源文件、六个变体**：变体差异用编译期宏表达 ⇒ 变体之间不会各自漂移。
+#  ⚠ **路径用编译期宏注入**：目标在构建树里 ⇒ 用 `$<TARGET_FILE:...>` 把**绝对
+#    路径**编进测试二进制 ⇒ 测试用路径加载它（不依赖工作目录）。
+set(_xgui_plugin_fixture_src
+    "${CMAKE_CURRENT_SOURCE_DIR}/Unit/App/Plugin/TestPluginFixture.cpp")
+if(EXISTS "${_xgui_plugin_fixture_src}")
+    set(_xgui_plugin_fixtures
+        "good:0"         # 正常插件：登记扩展点、申请内存、查能力
+        "noentry:1"      # 只导出元数据符号（缺唯一必需符号）
+        "badabi:2"       # 元数据声明的 ABI 主版本不同
+        "missingcaps:3"  # 声明了宿主给不出的所需能力位
+        "conflict:4"     # 与正常插件抢同一个扩展点
+        "badarch:5")     # 元数据声明的指令集档位高于宿主
+    foreach(_fx IN LISTS _xgui_plugin_fixtures)
+        string(REPLACE ":" ";" _fx_parts "${_fx}")
+        list(GET _fx_parts 0 _fx_name)
+        list(GET _fx_parts 1 _fx_variant)
+        set(_fx_target "xgui_test_plugin_fixture_${_fx_name}")
+        add_library(${_fx_target} SHARED "${_xgui_plugin_fixture_src}")
+        # 只给编译旗（头文件路径 ＋ 警告等级），**不链 xgui_core**（见上面的理由）。
+        target_link_libraries(${_fx_target} PRIVATE xgui_flags)
+        # 夹具需要层内扩展表的布局（白盒：扩展表是层内契约，公共面尚未追加该段）。
+        target_include_directories(${_fx_target} PRIVATE "${XGUI_SRC_DIR}")
+        target_compile_definitions(${_fx_target} PRIVATE
+            XGUI_TEST_PLUGIN_AS_LIBRARY
+            XGUI_TEST_PLUGIN_VARIANT=${_fx_variant})
+        # 产物集中到一个目录 ⇒ 便于人工核对"共享库真的被构建出来了"。
+        set_target_properties(${_fx_target} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plugin_fixtures")
+    endforeach()
+
+    # 把夹具的**绝对路径**编进测试二进制（测试按路径加载 ⇒ 真动态库链路）。
+    # ⚠ 路径值必须**带引号** ⇒ 宏展开后才是字符串字面量（否则测试编译不过）。
+    set(_xgui_plugin_path_defs
+        "XGUI_TEST_PLUGIN_GOOD_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_good>\""
+        "XGUI_TEST_PLUGIN_NOENTRY_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_noentry>\""
+        "XGUI_TEST_PLUGIN_BADABI_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_badabi>\""
+        "XGUI_TEST_PLUGIN_MISSINGCAPS_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_missingcaps>\""
+        "XGUI_TEST_PLUGIN_CONFLICT_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_conflict>\""
+        "XGUI_TEST_PLUGIN_BADARCH_PATH=\"$<TARGET_FILE:xgui_test_plugin_fixture_badarch>\"")
+    foreach(_tgt xgui_unit_tests xgui_tests)
+        if(TARGET ${_tgt})
+            target_compile_definitions(${_tgt} PRIVATE ${_xgui_plugin_path_defs})
+            foreach(_fx IN LISTS _xgui_plugin_fixtures)
+                string(REPLACE ":" ";" _fx_parts "${_fx}")
+                list(GET _fx_parts 0 _fx_name)
+                add_dependencies(${_tgt} "xgui_test_plugin_fixture_${_fx_name}")
+            endforeach()
+        endif()
+    endforeach()
+endif()

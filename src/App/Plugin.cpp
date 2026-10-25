@@ -12,7 +12,9 @@
  *      插件 B 悄悄顶掉"，症状极难定位。插件标识由宿主分配：公共冻结面没有"登
  *      记插件"的导出（只有能力位登记与扩展点注册），故插件 id 是宿主自选的不透
  *      明令牌（非空句柄）。本层以它为键维护插件表：首次写入（能力位登记或扩展点
- *      注册）即自动登记该 id；只读查询对未登记的 id 返回 `XG_NOT_FOUND`。
+ *      注册）即自动登记该 id；只读查询对未登记的 id 返回 `XG_NOT_FOUND`。层内另
+ *      供**撤销路径**（`XgI_Plugin_ReleasePlugin`）：按"归属字段匹配"释放该插件
+ *      占用的槽位与能力登记 ⇒ 卸载与加载失败回滚共用它，且**不误伤**别人的实现。
  *
  *      **能力位分域不重叠**：插件能力位与平台能力位（04 篇 §3）是两个独立的位
  *      空间。因两者的字段都是 32 位（公共头已冻结），无法在位位置上完全互斥⇒
@@ -28,19 +30,24 @@
  *      注册表（与 L6 布局对象表、L7 控件表、L8 外壳表同构），按同一例外登记：
  *      用函数内 static + 互斥量，避免静态初始化顺序问题。
  *------------------------------------------------------------------------------
- *  依赖:   app/plugin、core/handle、core/status
- *  导出:   XgPlugin_RegisterExtension/AskExtension/RegisterCapability/AskCapability
+ *  依赖:   app/plugin、app/internal/pluginhost、core/handle、core/status
+ *  导出:   XgPlugin_RegisterExtension/AskExtension/RegisterCapability/AskCapability；
+ *          XgI_Plugin_AskExtensionOwner、XgI_Plugin_ReleasePlugin（层内）
  *  不变量: 每个扩展点槽位至多一个实现；插件能力位恒不占用保留位；
- *          插件表条目数 <= XG_APP_MAX_PLUGINS
+ *          插件表条目数 <= XG_APP_MAX_PLUGINS；撤销只作用于归属匹配的槽位
  *  线程:   thread-affine（注册表归属宿主线程；查询加锁）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L9 应用层真实实现：插件宿主与扩展点）
  *      2026-10-23  rev2  盒式头「说明」按 01 篇 §3.1 压为 3 段（D-14）
+ *      2026-10-25  rev3  增**层内撤销路径**（XgI_Plugin_ReleasePlugin）与**扩展点
+ *                      归属查询**（XgI_Plugin_AskExtensionOwner）：批次 9c 的加载器
+ *                      需要"按归属撤销"才能做到失败路径不留半写状态（公共面零改动）
  *============================================================================*/
 #include <mutex>
 
 #include "App/Internal/AppTypes.h"
+#include "App/Internal/PluginHost.h"
 
 #include "XGUI/App/Plugin.h"
 #include "XGUI/Core/Handle.h"
@@ -186,5 +193,54 @@ XgStatus XgPlugin_AskCapability(XgPluginId plugin, uint32_t* caps) {
         return XG_NOT_FOUND;  /* 插件未登记 */
     }
     *caps = entry->caps;
+    return XG_OK;
+}
+
+/* ── 层内操作（插件注册表的归属与撤销；声明见 App/Internal/PluginHost.h） ──── */
+
+XgStatus XgI_Plugin_AskExtensionOwner(XgExtensionPoint point, XgPluginId* owner) {
+    if (owner == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (static_cast<int32_t>(point) < 0 ||
+        static_cast<int32_t>(point) >= static_cast<int32_t>(XG_EXTENSION_POINT_COUNT)) {
+        return XG_UNSUPPORTED;
+    }
+    PluginRegistry& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    const ExtensionSlot& slot = reg.slots[static_cast<int32_t>(point)];
+    if (!slot.used) {
+        return XG_NOT_FOUND;  /* 该扩展点尚无实现 */
+    }
+    *owner = slot.owner;
+    return XG_OK;
+}
+
+XgStatus XgI_Plugin_ReleasePlugin(XgPluginId plugin) {
+    if (XgHandle_IsNull(plugin)) {
+        return XG_BAD_PARAM;
+    }
+    PluginRegistry& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    /* 只释放**归属字段匹配**的槽位 ⇒ 绝不误伤别的插件的实现（归属是撤销的依据）。 */
+    for (uint32_t i = 0u; i < static_cast<uint32_t>(XG_EXTENSION_POINT_COUNT); ++i) {
+        ExtensionSlot& slot = reg.slots[i];
+        if (slot.used && slot.owner == plugin) {
+            slot.impl = nullptr;
+            slot.implSize = 0u;
+            slot.owner = XG_HANDLE_NULL;
+            slot.used = false;
+        }
+    }
+    /* 撤销能力位登记（未登记 ⇒ 无操作，仍返回成功）。 */
+    PluginEntry* entry = findPlugin(reg, plugin);
+    if (entry != nullptr) {
+        entry->used = false;
+        entry->caps = 0u;
+        entry->id = XG_HANDLE_NULL;
+        if (reg.pluginCount > 0u) {
+            --reg.pluginCount;
+        }
+    }
     return XG_OK;
 }
