@@ -32,6 +32,8 @@
  *      2026-10-23  rev2  批次 5 B5-1/B5-2/B5-3：solveAndPlace 追加布局管理器参数
  *                       （逻辑方向 + 锚定属性）、新增"绑定子树全量失效"入口
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-25  rev4  批次 9c W-RTL：新增 `resolveConstraint`——**语义→几何
+ *                       映射层**的唯一方向解释点（求解器内核去方向化，08 篇 §8）
  *============================================================================*/
 #ifndef XGUI_LAYOUT_INTERNAL_GEOMETRY_H
 #define XGUI_LAYOUT_INTERNAL_GEOMETRY_H
@@ -91,6 +93,24 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
                         const std::vector<XgHandle>& kids,
                         std::vector<XgRectF>& kidRects, SolveResult& solved,
                         const LayoutObject* obj);
+
+/// 把一条**逻辑边**约束解析为**方向无关**的求解输入（**镜像的唯一落点**）。
+///
+/// @param[in]  c        逻辑约束（边是逻辑边：START / END / CENTER / BASELINE）。
+/// @param[in]  sizeFrom from 控件在该轴上的尺寸。
+/// @param[in]  sizeTo   to 控件（父容器）在该轴上的尺寸。
+/// @param[in]  baseFrom from 控件的基线偏移（仅 BASELINE 边用）。
+/// @param[in]  baseTo   to 控件的基线偏移（仅 BASELINE 边用）。
+/// @param[in]  rtl      水平轴是否处于 RTL（逻辑起 = 右、逻辑止 = 左）。
+/// @return 方向无关的求解输入（`ResolvedConstraint`）。
+/// @note ★ **方向只在这里被解释一次**（08 篇 §8）：约束图里写的是逻辑边，
+///       方向翻转时**约束本身不用重写**，只有"起止"的物理含义翻转 ⇒ 同一份
+///       约束在 LTR / RTL 下自动得到镜像的摆放。
+/// @note ★ **求解器内核不含方向**（批次 9c W-RTL 的结构裁定）：方向判断若进入
+///       求解器内核，会让约束图与方向纠缠 ⇒ 求解器只处理"已解析的物理偏移"。
+/// @note **方向只影响水平轴**：垂直轴的 START = 上、END = 下恒定。
+ResolvedConstraint resolveConstraint(const XgConstraint& c, float sizeFrom, float sizeTo,
+                                     float baseFrom, float baseTo, bool rtl);
 
 /// 布置子树（**无递归**：显式栈；深度超限返回 XG_LAYOUT_DEPTH_LIMIT）。
 ///

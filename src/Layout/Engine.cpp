@@ -29,12 +29,14 @@
  *      `XG_LAYOUT_DEPTH_LIMIT`（不静默截断）。
  *      **管理器的几何是"约束图的预设"**：Flex / Grid / Stack 的摆放先算出来，
  *      再由**显式约束的求解结果覆盖位置**（显式声明优先于预设）。
- *      **方向翻转落在两处**：① **边的物理解释**（`edgeOffsetOf`）——约束图里写的
- *      是**逻辑边**（START/END），方向翻转时约束本身不用重写，只有"起止"的
- *      物理含义翻转（08 篇 §8）⇒ 同一份约束在 LTR/RTL 下自动得到镜像摆放；锚定
- *      规格展开出的约束边同样走这条路径 ⇒ **同一份锚定规格写法不变**。② **流式
- *      排列的主轴**（`placeFlex` / `placeGrid` 按**逻辑起边**量距）⇒ RTL 下水平
- *      主轴逐项镜像、**垂直轴不受影响**；绝对定位是**物理逃生口**，不翻转。
+ *      **方向翻转落在两处**：① **边的物理解释**（`resolveConstraint` /
+ *      `edgeOffsetOf`）——约束图里写的是**逻辑边**（START/END），方向翻转时约束
+ *      本身不用重写，只有"起止"的物理含义翻转（08 篇 §8）⇒ 同一份约束在 LTR/RTL
+ *      下自动得到镜像摆放；锚定规格展开出的约束边同样走这条路径 ⇒ **同一份锚定
+ *      规格写法不变**。★ 这条解释**发生在语义→几何的映射层**（求解之前），
+ *      **不在求解器内核里** ⇒ 求解器与方向彻底解耦（批次 9c W-RTL 的结构裁定）。
+ *      ② **流式排列的主轴**（`placeFlex` / `placeGrid` 按**逻辑起边**量距）⇒ RTL
+ *      下水平主轴逐项镜像、**垂直轴不受影响**；绝对定位是**物理逃生口**，不翻转。
  *
  *      **锚定与绝对定位的落点**：锚定在求解前展开成两条约束边（与 Flex/Grid
  *      同源）；绝对定位的子项在 `layoutChildren` 里被**移出流式排列**但保留在
@@ -71,6 +73,10 @@
  *                       Layout/Internal/FlexWrap.h（度量与布置共用一份；只在 LTR 生效）
  *      2026-10-24  rev7  **折行两阶段同源**（P1 整改）：布置后按容器自身尺寸重新
  *                       度量 ⇒ 度量盒装得下实际内容；订正「不漂移」这一未兑现保证
+ *      2026-10-25  rev8  **批次 9c W-RTL：求解器内核去方向化**——方向解释从求解
+ *                       器内核**上移到语义→几何映射层**（新增 `resolveConstraint`，
+ *                       产出方向无关的 `ResolvedConstraint`）⇒ 约束图与方向不纠缠
+ *                       （08 篇 §8）；几何逐位不变（默认 LTR 行为零回归）
  *============================================================================*/
 #include "Layout/Internal/AnchorRules.h"
 #include "Layout/Internal/ConstraintStore.h"
@@ -158,15 +164,56 @@ int32_t varIndexOf(int32_t nodeIndex, int32_t axisIndex) {
     return nodeIndex * 2 + axisIndex;
 }
 
+/// 已解析约束是否**参与本轮求解**（SOLVE 位）。
+///
+/// @param[in] c 已解析约束。
+/// @return true 表示参与。
+/// @note 与 `constraintParticipates()` 同口径，但作用于**方向无关**的形态
+///       （求解器内核看不到 `XgConstraint` ⇒ 也不依赖 ConstraintStore.h）。
+bool resolvedParticipates(const ResolvedConstraint& c) {
+    return (c.flags & XG_CONSTRAINT_FLAG_SOLVE) != 0u;
+}
+
+/// 已解析约束是否**可被放弃**（BREAKABLE 位 ⇒ 软约束）。
+///
+/// @param[in] c 已解析约束。
+/// @return true 表示可放弃。
+bool resolvedBreakable(const ResolvedConstraint& c) {
+    return (c.flags & XG_CONSTRAINT_FLAG_BREAKABLE) != 0u;
+}
+
 }  // namespace
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 语义 → 几何：逻辑边的物理解释（**方向翻转的唯一落点**）
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+ResolvedConstraint resolveConstraint(const XgConstraint& c, float sizeFrom, float sizeTo,
+                                     float baseFrom, float baseTo, bool rtl) {
+    ResolvedConstraint out;
+    out.from = c.from;
+    out.to = c.to;
+    out.axis = c.axis;
+    out.kind = c.kind;
+    out.delta = c.delta;
+    out.ratio = c.ratio;
+    out.strength = c.strength;
+    out.flags = c.flags;
+    /* 逻辑边（START/END/CENTER/BASELINE）⇒ 相对该控件**起点**的物理偏移。
+     * ★ 方向只在这里被解释：RTL 下水平轴的 START = 右（偏移 = size）、
+     *   END = 左（偏移 = 0）⇒ 约束本身不用重写（08 篇 §8）。 */
+    const int32_t axis = axisIndexOf(c.axis);
+    out.offFrom = edgeOffsetOf(c.fromEdge, sizeFrom, baseFrom, rtl, axis);
+    out.offTo = edgeOffsetOf(c.toEdge, sizeTo, baseTo, rtl, axis);
+    return out;
+}
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 约束求解
  * ─────────────────────────────────────────────────────────────────────────── */
 
-XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
+XgStatus solveConstraintGraph(const std::vector<ResolvedConstraint>& constraints,
                               const std::vector<SolveNode>& nodes,
-                              XgLayoutDirection direction,
                               SolveResult& out) {
     out.status = XG_OK;
     out.unsatisfied = 0;
@@ -179,8 +226,10 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
     if (nodes.empty()) {
         return XG_BAD_PARAM;
     }
-    /* 方向只影响**水平轴**的逻辑边解释（08 篇 §8）：默认 LTR ⇒ 既有行为不变。 */
-    const bool rtl = (direction == XG_LAYOUT_DIRECTION_RTL);
+    /* ⚠ **本函数不含方向**（批次 9c W-RTL 的结构裁定）：逻辑边已在**映射层**
+     *   被解析成"相对起点的物理偏移"（`ResolvedConstraint::offFrom/offTo`）⇒
+     *   求解器内核与方向彻底解耦 ⇒ 约束图与方向不纠缠（08 篇 §8）。
+     *   ⇒ 同一份逻辑约束在 LTR / RTL 下自动得到镜像的摆放（偏移量不同而已）。 */
 
     /* 节点下标查找（句柄 → 下标）。 */
     std::unordered_map<XgHandle, int32_t> indexOf;
@@ -205,8 +254,8 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
     }
 
     /* 建边：每条参与求解的约束化归为一条仿射关系。 */
-    for (const XgConstraint& c : constraints) {
-        if (!constraintParticipates(c)) {
+    for (const ResolvedConstraint& c : constraints) {
+        if (!resolvedParticipates(c)) {
             continue;
         }
         auto fromIt = indexOf.find(c.from);
@@ -222,19 +271,13 @@ XgStatus solveConstraintGraph(const std::vector<XgConstraint>& constraints,
             toIndex = toIt->second;
         }
         const int32_t axis = axisIndexOf(c.axis);
-        const float sizeFrom = (axis == 0) ? nodes[static_cast<size_t>(fromIt->second)].sizeH
-                                           : nodes[static_cast<size_t>(fromIt->second)].sizeV;
-        const float sizeTo = (axis == 0) ? nodes[static_cast<size_t>(toIndex)].sizeH
-                                         : nodes[static_cast<size_t>(toIndex)].sizeV;
-        const float baseFrom = nodes[static_cast<size_t>(fromIt->second)].baseline;
-        const float baseTo = nodes[static_cast<size_t>(toIndex)].baseline;
-        const float offFrom = edgeOffsetOf(c.fromEdge, sizeFrom, baseFrom, rtl, axis);
-        const float offTo = edgeOffsetOf(c.toEdge, sizeTo, baseTo, rtl, axis);
+        const float offFrom = c.offFrom;
+        const float offTo = c.offTo;
 
         SolveEdge edge;
         edge.source = varIndexOf(toIndex, axis);
         edge.target = varIndexOf(fromIt->second, axis);
-        edge.hard = (c.strength >= 1.0f) && !constraintBreakable(c);
+        edge.hard = (c.strength >= 1.0f) && !resolvedBreakable(c);
         edge.strength = c.strength;
         switch (c.kind) {
             case XG_CONSTRAINT_EQUAL:
@@ -1494,7 +1537,44 @@ XgStatus solveAndPlace(const WidgetNode& node, const XgRectF& rect,
         nodeIndex.emplace(c.to, static_cast<int32_t>(solveNodes.size()));
         solveNodes.push_back(sn);
     }
-    const XgStatus solveStatus = solveConstraintGraph(allConstraints, solveNodes, direction, solved);
+    /* ── 语义 → 几何：把逻辑边解析成物理偏移（**镜像的唯一落点**） ─────────
+     * ⚠ **方向只在这里被解释一次**（08 篇 §8）：求解器内核**不知道方向**
+     *   （批次 9c W-RTL 的结构裁定）⇒ 约束图与方向不纠缠 ⇒ 同一份逻辑约束在
+     *   LTR / RTL 下自动得到镜像的摆放。
+     * ⚠ **尺寸取自节点表**（与改动前求解器内部用的是**同一份**）：`from` 取子项
+     *   的已摆放尺寸、`to` 为空时取**父容器**尺寸（求解器的 toIndex = 0 口径）、
+     *   `to` 不在子图里时求解器会整条跳过 ⇒ 此处填 0 不影响结果。 */
+    std::vector<ResolvedConstraint> resolvedConstraints;
+    resolvedConstraints.reserve(allConstraints.size());
+    for (const XgConstraint& c : allConstraints) {
+        float sizeFrom = 0.0f;
+        float baseFrom = 0.0f;
+        const auto fromIt = nodeIndex.find(c.from);
+        if (fromIt != nodeIndex.end()) {
+            const SolveNode& sn = solveNodes[static_cast<size_t>(fromIt->second)];
+            sizeFrom = (c.axis == XG_AXIS_H) ? sn.sizeH : sn.sizeV;
+            baseFrom = sn.baseline;
+        }
+        float sizeTo = 0.0f;
+        float baseTo = 0.0f;
+        if (XgHandle_IsNull(c.to)) {
+            /* 参照父容器 ⇒ 容器自身的尺寸（求解器的 toIndex = 0 口径）。 */
+            const SolveNode& sn = solveNodes[0];
+            sizeTo = (c.axis == XG_AXIS_H) ? sn.sizeH : sn.sizeV;
+            baseTo = sn.baseline;
+        } else {
+            const auto toIt = nodeIndex.find(c.to);
+            if (toIt != nodeIndex.end()) {
+                const SolveNode& sn = solveNodes[static_cast<size_t>(toIt->second)];
+                sizeTo = (c.axis == XG_AXIS_H) ? sn.sizeH : sn.sizeV;
+                baseTo = sn.baseline;
+            }
+        }
+        resolvedConstraints.push_back(
+            resolveConstraint(c, sizeFrom, sizeTo, baseFrom, baseTo,
+                              direction == XG_LAYOUT_DIRECTION_RTL));
+    }
+    const XgStatus solveStatus = solveConstraintGraph(resolvedConstraints, solveNodes, solved);
     if (solveStatus != XG_OK) {
         return solveStatus;
     }
