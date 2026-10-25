@@ -759,10 +759,13 @@ XG_TEST(Draw, PathErrorPathsAndVersion) {
     XgPath* q = nullptr;
     CHECK(XgPath_Create(arena, &q) == XG_OK);
     CHECK(XgPath_AskVersion(q) != v1);
-    /* 布尔运算首发不实现（MILD 级，调用方据能力探测跳过） */
+    /* 布尔运算已落地（真实现，不再是桩）：两个空路径的并集 = 空集（成功） */
     XgPath* r = nullptr;
     CHECK(XgPath_Create(arena, &r) == XG_OK);
-    CHECK_EQ(XgPath_Union(p, q, r), XG_NOT_IMPLEMENTED);
+    CHECK_EQ(XgPath_Union(p, q, r), XG_OK);
+    uint32_t unionSegs = 0;
+    CHECK_EQ(XgPath_AskSegmentCount(r, &unionSegs), XG_OK);
+    CHECK_EQ(unionSegs, 0u);
     XgArena_Destroy(arena);
 }
 

@@ -32,6 +32,8 @@
  *  变更:
  *      2026-10-20  rev1  初版（L2 绘制与几何真实实现）
  *      2026-10-23  rev2  「说明」段数收敛：4→3 段（合并相邻段，正文逐字未改）（关联工作流任务号 wD14a）
+ *      2026-10-25  rev3  收进曲线展平原语（curveSubdivisions/flattenQuad/flattenCubic）——
+ *                      命中测试与布尔运算共用同一份近似（两份近似必然漂移）
  *============================================================================*/
 #ifndef XGUI_DRAW_INTERNAL_GEOMETRY_H
 #define XGUI_DRAW_INTERNAL_GEOMETRY_H
@@ -45,6 +47,7 @@
 #include "XGUI/Draw/Blend.h"
 #include "XGUI/Draw/Color.h"
 #include "XGUI/Draw/Image.h"
+#include "XGUI/Draw/Path.h"
 #include "XGUI/Draw/Rect.h"
 #include "XGUI/Draw/Transform.h"
 
@@ -215,6 +218,75 @@ inline void evalCubic(const float p0[2], const float p1[2], const float p2[2],
     const float a3 = t * t * t;
     out[0] = a0 * p0[0] + a1 * p1[0] + a2 * p2[0] + a3 * p3[0];
     out[1] = a0 * p0[1] + a1 * p1[1] + a2 * p2[1] + a3 * p3[1];
+}
+
+/* ── 曲线展平（描边/命中测试/布尔运算共用同一份近似） ─────────────────────
+ * 展平策略只有这一处：按控制多边形长度取细分数（误差 <= 0.25px 量级）。
+ * 命中测试（Path.cpp）、布尔运算（PathOps.cpp）必须共用它——两份近似必然
+ * 漂移，而"弧看起来差一点"的漂移极难定位。
+ * ---------------------------------------------------------------------- */
+
+/// 曲线段的自适应细分数（按控制多边形长度，误差 <= 0.25px 量级）。
+inline uint32_t curveSubdivisions(float polyLen) {
+    const float approx = ceilf(polyLen * 0.5f);
+    if (!(approx > 4.0f)) {
+        return 4u;
+    }
+    if (approx > static_cast<float>(XG_PATH_MAX_SUBDIVISION)) {
+        return XG_PATH_MAX_SUBDIVISION;
+    }
+    return static_cast<uint32_t>(approx);
+}
+
+/// 二次贝塞尔的折线展平（写入调用方缓冲，最多 maxPoints 个点）。
+inline void flattenQuad(const float p0[2], const float p1[2], const float p2[2], float* out,
+                         uint32_t maxPoints, uint32_t* count) {
+    if (maxPoints == 0u) {
+        *count = 0u;
+        return;
+    }
+    const float polyLen = sqrtf((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1])) +
+                           sqrtf((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
+    uint32_t n = curveSubdivisions(polyLen);
+    if (n + 1u > maxPoints) {
+        n = maxPoints - 1u;
+    }
+    uint32_t k = 0;
+    for (uint32_t i = 0; i <= n; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(n);
+        float q[2];
+        evalQuad(p0, p1, p2, t, q);
+        out[k * 2u] = q[0];
+        out[k * 2u + 1u] = q[1];
+        k += 1u;
+    }
+    *count = k;
+}
+
+/// 三次贝塞尔的折线展平（写入调用方缓冲，最多 maxPoints 个点）。
+inline void flattenCubic(const float p0[2], const float p1[2], const float p2[2], const float p3[2],
+                          float* out, uint32_t maxPoints, uint32_t* count) {
+    if (maxPoints == 0u) {
+        *count = 0u;
+        return;
+    }
+    const float l1 = sqrtf((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1]));
+    const float l2 = sqrtf((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
+    const float l3 = sqrtf((p3[0] - p2[0]) * (p3[0] - p2[0]) + (p3[1] - p2[1]) * (p3[1] - p2[1]));
+    uint32_t n = curveSubdivisions(l1 + l2 + l3);
+    if (n + 1u > maxPoints) {
+        n = maxPoints - 1u;
+    }
+    uint32_t k = 0;
+    for (uint32_t i = 0; i <= n; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(n);
+        float q[2];
+        evalCubic(p0, p1, p2, p3, t, q);
+        out[k * 2u] = q[0];
+        out[k * 2u + 1u] = q[1];
+        k += 1u;
+    }
+    *count = k;
 }
 
 /* ── 颜色（混合核用） ───────────────────────────────────────────────────── */

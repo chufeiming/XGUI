@@ -30,8 +30,11 @@
  *      点数比调用方直觉多；05 篇 §13.1 ⑨ 曾提议改为 SVG/Qt 语义，因与冻结公共头
  *      冲突而待裁（D-17）。
  *
- *      **命中测试用扫描线奇偶规则 + 保守 epsilon**：不实现精确布尔运算——那需要
- *      鲁棒谓词，成本高于整个 2D 光栅内核（05 篇 §9）。
+ *      **命中测试用扫描线奇偶规则 + 保守 epsilon**；**布尔运算已落地**：
+ *      层内四则内核（并/交/差/异或）在 Draw/Internal/PathOps.cpp——平面剖分 +
+ *      精确整数谓词（**符号判定不用 epsilon**）⇒ 共线/相切/共边/自交的退化
+ *      情形结果确定。代价：曲线按自适应细分展平成折线（误差 <= 0.25px 量级），
+ *      故布尔结果是折线多边形；O(n²) 剖分有线段数上限。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、draw/rect、draw/transform、draw/path
  *  导出:   XgPath_*
@@ -47,6 +50,9 @@
  *      2026-10-23  rev4  盒式头补 D-17 待裁项指针（MoveTo 隐式闭合语义）
  *      2026-10-24  rev5  XgPath_Create 的失败路径**不再写出参**（AGENTS §3.2
  *                      「失败不写出参」/ 01 篇 §6 出参语义表）
+ *      2026-10-25  rev6  XgPath_Union **填实**（层内精确布尔内核：平面剖分 +
+ *                      精确整数谓词）；路径布局与构造原语移入 Internal/PathOps.h
+ *                      （布尔运算要逐点读原始定点整数）
  *============================================================================*/
 #include "XGUI/Draw/Path.h"
 
@@ -55,108 +61,21 @@
 #include <atomic>
 
 #include "Draw/Internal/Geometry.h"
-
-/// 路径对象（不透明类型的唯一实现）。
-///
-/// 定义在**全局作用域**：公共头只前向声明了 `struct XgPath`，实现必须在此
-/// 补全同一个类型；若放进匿名命名空间，会变成与公共头无关的另一类型，
-/// 出参类型随即对不上（这是不透明类型实现的经典陷阱）。
-struct XgPath {
-    XgArena*           arena;         ///< 承载缓冲的分配器（arena-scoped 所有权）
-    XgPathVerb*        verbs;         ///< verb 流
-    uint32_t           verbCount;     ///< 已用 verb 数
-    uint32_t           verbCapacity;  ///< verb 缓冲容量
-    xgdraw::FixedPt*   points;        ///< 点数组（与 verb 流平行）
-    uint32_t           pointCount;    ///< 已用点数
-    uint32_t           pointCapacity; ///< 点缓冲容量
-    uint32_t           version;       ///< 构造序号（路径不可变，故恒定）
-    bool               hasCurrent;    ///< 是否存在当前点
-    bool               subpathClosed; ///< 当前子路径是否已闭合
-    uint32_t           subpathStart;  ///< 当前子路径起点在点数组中的下标
-    xgdraw::FixedPt    cur;           ///< 当前点
-};
+#include "Draw/Internal/PathOps.h"
 
 namespace {
 
 /* ── 内部表示 ───────────────────────────────────────────────────────────────
  * 公共头未公开定点点类型（XgPathPt 只存在于设计稿），故内部自建一份并改名为
  * FixedPt：将来公共头若公开同名类型，两处并存会撞名。
+ *
+ * ⚠ **路径的布局与构造原语住在 Draw/Internal/PathOps.h**：布尔运算要逐点读取
+ *   **原始定点整数**（公共面的 float 往返会丢精度 ⇒ 精确谓词无从谈起）。
+ *   本文件不再自带一份布局（两份布局必然漂移）。
  * ---------------------------------------------------------------------- */
 
 /// 路径构造序号（进程级；05 篇 §3.3：版本号实为构造序号）。
 std::atomic<uint32_t> gPathVersion{0};
-
-/// 单个 verb 消费的点数。
-uint32_t verbPointCount(XgPathVerb verb) {
-    switch (verb) {
-        case XG_PATH_VERB_MOVE:
-        case XG_PATH_VERB_LINE:
-            return 1;
-        case XG_PATH_VERB_QUAD:
-            return 2;
-        case XG_PATH_VERB_CUBIC:
-            return 3;
-        case XG_PATH_VERB_CLOSE:
-            return 0;
-        default:
-            return 0;
-    }
-}
-
-/// 追加 verb（必要时按 2 倍扩容）。
-XgStatus pathAppendVerb(XgPath* p, XgPathVerb verb) {
-    if (p->verbCount >= XG_PATH_MAX_SEGMENTS) {
-        return XG_RANGE;
-    }
-    if (p->verbCount == p->verbCapacity) {
-        uint32_t next = (p->verbCapacity == 0) ? 16u : p->verbCapacity * 2u;
-        if (next > XG_PATH_MAX_SEGMENTS) {
-            next = XG_PATH_MAX_SEGMENTS;
-        }
-        void* raw = nullptr;
-        XgStatus st = XgArena_Alloc(p->arena, sizeof(XgPathVerb) * next, &raw);
-        if (st != XG_OK) {
-            return st;
-        }
-        XgPathVerb* buf = static_cast<XgPathVerb*>(raw);
-        for (uint32_t i = 0; i < p->verbCount; ++i) {
-            buf[i] = p->verbs[i];
-        }
-        p->verbs = buf;
-        p->verbCapacity = next;
-    }
-    p->verbs[p->verbCount] = verb;
-    p->verbCount += 1u;
-    return XG_OK;
-}
-
-/// 追加点（量化到 SDF16.16）。
-XgStatus pathAppendPoint(XgPath* p, float x, float y) {
-    if (p->pointCount >= XG_PATH_MAX_POINTS) {
-        return XG_RANGE;
-    }
-    if (p->pointCount == p->pointCapacity) {
-        uint32_t next = (p->pointCapacity == 0) ? 32u : p->pointCapacity * 2u;
-        if (next > XG_PATH_MAX_POINTS) {
-            next = XG_PATH_MAX_POINTS;
-        }
-        void* raw = nullptr;
-        XgStatus st = XgArena_Alloc(p->arena, sizeof(xgdraw::FixedPt) * next, &raw);
-        if (st != XG_OK) {
-            return st;
-        }
-        xgdraw::FixedPt* buf = static_cast<xgdraw::FixedPt*>(raw);
-        for (uint32_t i = 0; i < p->pointCount; ++i) {
-            buf[i] = p->points[i];
-        }
-        p->points = buf;
-        p->pointCapacity = next;
-    }
-    p->points[p->pointCount].x = xgdraw::toFixed(x);
-    p->points[p->pointCount].y = xgdraw::toFixed(y);
-    p->pointCount += 1u;
-    return XG_OK;
-}
 
 /// 撤销最后追加的一个点。
 ///
@@ -182,11 +101,11 @@ bool pathSegmentAt(const XgPath* p, uint32_t index, XgPathVerb* verb, uint32_t* 
     }
     uint32_t pt = 0;
     for (uint32_t i = 0; i < index; ++i) {
-        pt += verbPointCount(p->verbs[i]);
+        pt += xgpathops::verbPointCount(p->verbs[i]);
     }
     *verb = p->verbs[index];
     *pointStart = pt;
-    *pointCount = verbPointCount(*verb);
+    *pointCount = xgpathops::verbPointCount(*verb);
     return true;
 }
 
@@ -220,61 +139,6 @@ void countCrossing(float tx, float ty, float x0, float y0, float x1, float y1, i
     if (xh > tx) {
         *crossings += 1;
     }
-}
-
-/// 曲线段的自适应细分数（按控制多边形长度，误差 <= 0.25px 量级）。
-uint32_t curveSubdivisions(float polyLen) {
-    const float approx = ceilf(polyLen * 0.5f);
-    if (!(approx > 4.0f)) {
-        return 4u;
-    }
-    if (approx > static_cast<float>(XG_PATH_MAX_SUBDIVISION)) {
-        return XG_PATH_MAX_SUBDIVISION;
-    }
-    return static_cast<uint32_t>(approx);
-}
-
-/// 二次贝塞尔的折线展平（写入调用方缓冲，最多 maxPoints 个点）。
-void flattenQuad(const float p0[2], const float p1[2], const float p2[2], float* out,
-                 uint32_t maxPoints, uint32_t* count) {
-    const float polyLen = sqrtf((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1])) +
-                           sqrtf((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
-    uint32_t n = curveSubdivisions(polyLen);
-    if (n + 1u > maxPoints) {
-        n = maxPoints - 1u;
-    }
-    uint32_t k = 0;
-    for (uint32_t i = 0; i <= n; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(n);
-        float q[2];
-        xgdraw::evalQuad(p0, p1, p2, t, q);
-        out[k * 2u] = q[0];
-        out[k * 2u + 1u] = q[1];
-        k += 1u;
-    }
-    *count = k;
-}
-
-/// 三次贝塞尔的折线展平（写入调用方缓冲，最多 maxPoints 个点）。
-void flattenCubic(const float p0[2], const float p1[2], const float p2[2], const float p3[2],
-                  float* out, uint32_t maxPoints, uint32_t* count) {
-    const float l1 = sqrtf((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1]));
-    const float l2 = sqrtf((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
-    const float l3 = sqrtf((p3[0] - p2[0]) * (p3[0] - p2[0]) + (p3[1] - p2[1]) * (p3[1] - p2[1]));
-    uint32_t n = curveSubdivisions(l1 + l2 + l3);
-    if (n + 1u > maxPoints) {
-        n = maxPoints - 1u;
-    }
-    uint32_t k = 0;
-    for (uint32_t i = 0; i <= n; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(n);
-        float q[2];
-        xgdraw::evalCubic(p0, p1, p2, p3, t, q);
-        out[k * 2u] = q[0];
-        out[k * 2u + 1u] = q[1];
-        k += 1u;
-    }
-    *count = k;
 }
 
 /// 点的距离（用于简化判定）。
@@ -338,11 +202,11 @@ XgStatus pathAppendArc(XgPath* p, float cx, float cy, float rx, float ry, float 
     const float sx = cx + rx * cosf(startRad);
     const float sy = cy + ry * sinf(startRad);
     if (!p->hasCurrent) {
-        XgStatus st = pathAppendVerb(p, XG_PATH_VERB_MOVE);
+        XgStatus st = xgpathops::appendVerb(p, XG_PATH_VERB_MOVE);
         if (st != XG_OK) {
             return st;
         }
-        st = pathAppendPoint(p, sx, sy);
+        st = xgpathops::appendPoint(p, sx, sy);
         if (st != XG_OK) {
             return st;
         }
@@ -354,11 +218,11 @@ XgStatus pathAppendArc(XgPath* p, float cx, float cy, float rx, float ry, float 
         const float curY = xgdraw::fromFixed(p->cur.y);
         if (pointDistance(curX, curY, sx, sy) > 1e-6f) {
             /* 弧起点与当前点不重合：补一条隐式 LINE，保证段间连续（与 SVG 的 A 一致） */
-            XgStatus st = pathAppendVerb(p, XG_PATH_VERB_LINE);
+            XgStatus st = xgpathops::appendVerb(p, XG_PATH_VERB_LINE);
             if (st != XG_OK) {
                 return st;
             }
-            st = pathAppendPoint(p, sx, sy);
+            st = xgpathops::appendPoint(p, sx, sy);
             if (st != XG_OK) {
                 return st;
             }
@@ -389,19 +253,19 @@ XgStatus pathAppendArc(XgPath* p, float cx, float cy, float rx, float ry, float 
         const float p1y = p0y + k * (ry * c0);
         const float p2x = p3x - k * (-rx * s1);
         const float p2y = p3y - k * (ry * c1);
-        XgStatus st = pathAppendVerb(p, XG_PATH_VERB_CUBIC);
+        XgStatus st = xgpathops::appendVerb(p, XG_PATH_VERB_CUBIC);
         if (st != XG_OK) {
             return st;
         }
-        st = pathAppendPoint(p, p1x, p1y);
+        st = xgpathops::appendPoint(p, p1x, p1y);
         if (st != XG_OK) {
             return st;
         }
-        st = pathAppendPoint(p, p2x, p2y);
+        st = xgpathops::appendPoint(p, p2x, p2y);
         if (st != XG_OK) {
             return st;
         }
-        st = pathAppendPoint(p, p3x, p3y);
+        st = xgpathops::appendPoint(p, p3x, p3y);
         if (st != XG_OK) {
             return st;
         }
@@ -409,44 +273,6 @@ XgStatus pathAppendArc(XgPath* p, float cx, float cy, float rx, float ry, float 
         theta = theta1;
     }
     return XG_OK;
-}
-
-/// 把路径的当前子路径状态复位（Transform/Simplify 覆写目标路径后调用）。
-void pathResetContent(XgPath* p) {
-    p->verbCount = 0;
-    p->pointCount = 0;
-    p->hasCurrent = false;
-    p->subpathClosed = false;
-    p->subpathStart = 0;
-    p->cur.x = 0;
-    p->cur.y = 0;
-}
-
-/// 依据 verb 流重建"当前子路径"状态（变换/简化后调用）。
-void pathRebuildState(XgPath* p) {
-    p->hasCurrent = false;
-    p->subpathClosed = false;
-    p->subpathStart = 0;
-    uint32_t pt = 0;
-    uint32_t lastMove = 0;
-    bool seenMove = false;
-    for (uint32_t i = 0; i < p->verbCount; ++i) {
-        const XgPathVerb v = p->verbs[i];
-        const uint32_t n = verbPointCount(v);
-        if (v == XG_PATH_VERB_MOVE) {
-            lastMove = pt;
-            seenMove = true;
-            p->subpathClosed = false;
-        } else if (v == XG_PATH_VERB_CLOSE) {
-            p->subpathClosed = true;
-        }
-        if (n > 0) {
-            p->cur = p->points[pt + n - 1u];
-        }
-        pt += n;
-    }
-    p->hasCurrent = seenMove && p->verbCount > 0;
-    p->subpathStart = lastMove;
 }
 
 }  // namespace
@@ -487,20 +313,20 @@ XgStatus XgPath_MoveTo(XgPath* path, float x, float y) {
     /* 冻结头约定：MoveTo 自动闭合上一条未闭合的子路径（补一条隐式 LINE） */
     if (path->hasCurrent && !path->subpathClosed) {
         const xgdraw::FixedPt start = path->points[path->subpathStart];
-        XgStatus st = pathAppendVerb(path, XG_PATH_VERB_LINE);
+        XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_LINE);
         if (st != XG_OK) {
             return st;
         }
-        st = pathAppendPoint(path, xgdraw::fromFixed(start.x), xgdraw::fromFixed(start.y));
+        st = xgpathops::appendPoint(path, xgdraw::fromFixed(start.x), xgdraw::fromFixed(start.y));
         if (st != XG_OK) {
             return st;
         }
     }
-    XgStatus st = pathAppendVerb(path, XG_PATH_VERB_MOVE);
+    XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_MOVE);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, x, y);
+    st = xgpathops::appendPoint(path, x, y);
     if (st != XG_OK) {
         return st;
     }
@@ -518,11 +344,11 @@ XgStatus XgPath_LineTo(XgPath* path, float x, float y) {
     if (!path->hasCurrent) {
         return XG_DRAW_EMPTY_PATH;
     }
-    XgStatus st = pathAppendVerb(path, XG_PATH_VERB_LINE);
+    XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_LINE);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, x, y);
+    st = xgpathops::appendPoint(path, x, y);
     if (st != XG_OK) {
         return st;
     }
@@ -537,15 +363,15 @@ XgStatus XgPath_QuadTo(XgPath* path, float cx, float cy, float x, float y) {
     if (!path->hasCurrent) {
         return XG_DRAW_EMPTY_PATH;
     }
-    XgStatus st = pathAppendVerb(path, XG_PATH_VERB_QUAD);
+    XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_QUAD);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, cx, cy);
+    st = xgpathops::appendPoint(path, cx, cy);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, x, y);
+    st = xgpathops::appendPoint(path, x, y);
     if (st != XG_OK) {
         return st;
     }
@@ -561,19 +387,19 @@ XgStatus XgPath_CubicTo(XgPath* path, float c1x, float c1y, float c2x, float c2y
     if (!path->hasCurrent) {
         return XG_DRAW_EMPTY_PATH;
     }
-    XgStatus st = pathAppendVerb(path, XG_PATH_VERB_CUBIC);
+    XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_CUBIC);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, c1x, c1y);
+    st = xgpathops::appendPoint(path, c1x, c1y);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, c2x, c2y);
+    st = xgpathops::appendPoint(path, c2x, c2y);
     if (st != XG_OK) {
         return st;
     }
-    st = pathAppendPoint(path, x, y);
+    st = xgpathops::appendPoint(path, x, y);
     if (st != XG_OK) {
         return st;
     }
@@ -646,7 +472,7 @@ XgStatus XgPath_Close(XgPath* path) {
     if (!path->hasCurrent) {
         return XG_DRAW_EMPTY_PATH;
     }
-    XgStatus st = pathAppendVerb(path, XG_PATH_VERB_CLOSE);
+    XgStatus st = xgpathops::appendVerb(path, XG_PATH_VERB_CLOSE);
     if (st != XG_OK) {
         return st;
     }
@@ -662,29 +488,29 @@ XgStatus XgPath_Transform(const XgPath* src, const XgMatrix3* m, XgPath* dst) {
     if (src == dst) {
         return XG_BAD_PARAM;
     }
-    pathResetContent(dst);
+    xgpathops::resetContent(dst);
     uint32_t pt = 0;
     for (uint32_t i = 0; i < src->verbCount; ++i) {
         const XgPathVerb verb = src->verbs[i];
-        XgStatus st = pathAppendVerb(dst, verb);
+        XgStatus st = xgpathops::appendVerb(dst, verb);
         if (st != XG_OK) {
             return st;
         }
-        const uint32_t n = verbPointCount(verb);
+        const uint32_t n = xgpathops::verbPointCount(verb);
         for (uint32_t k = 0; k < n; ++k) {
             const float sx = xgdraw::fromFixed(src->points[pt].x);
             const float sy = xgdraw::fromFixed(src->points[pt].y);
             float ox = 0.0f;
             float oy = 0.0f;
             xgdraw::mapPoint(*m, sx, sy, &ox, &oy);
-            st = pathAppendPoint(dst, ox, oy);
+            st = xgpathops::appendPoint(dst, ox, oy);
             if (st != XG_OK) {
                 return st;
             }
             pt += 1u;
         }
     }
-    pathRebuildState(dst);
+    xgpathops::rebuildState(dst);
     return XG_OK;
 }
 
@@ -1001,7 +827,7 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
     }
     const float tol = (eps > 0.0f) ? eps : 0.25f;
 
-    pathResetContent(dst);
+    xgpathops::resetContent(dst);
     uint32_t pt = 0;
     float curX = 0.0f;
     float curY = 0.0f;
@@ -1012,11 +838,11 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
             case XG_PATH_VERB_MOVE: {
                 const float x = xgdraw::fromFixed(p->points[pt].x);
                 const float y = xgdraw::fromFixed(p->points[pt].y);
-                XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_MOVE);
+                XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_MOVE);
                 if (st != XG_OK) {
                     return st;
                 }
-                st = pathAppendPoint(dst, x, y);
+                st = xgpathops::appendPoint(dst, x, y);
                 if (st != XG_OK) {
                     return st;
                 }
@@ -1046,11 +872,11 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
                         pathDropLastPoint(dst);
                     }
                 }
-                XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_LINE);
+                XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_LINE);
                 if (st != XG_OK) {
                     return st;
                 }
-                st = pathAppendPoint(dst, x, y);
+                st = xgpathops::appendPoint(dst, x, y);
                 if (st != XG_OK) {
                     return st;
                 }
@@ -1069,24 +895,24 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
                 }
                 /* 控制点贴近弦 ⇒ 退化为直线 */
                 if (pointLineDistance(p1x, p1y, curX, curY, p2x, p2y) <= tol) {
-                    XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_LINE);
+                    XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_LINE);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p2x, p2y);
+                    st = xgpathops::appendPoint(dst, p2x, p2y);
                     if (st != XG_OK) {
                         return st;
                     }
                 } else {
-                    XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_QUAD);
+                    XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_QUAD);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p1x, p1y);
+                    st = xgpathops::appendPoint(dst, p1x, p1y);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p2x, p2y);
+                    st = xgpathops::appendPoint(dst, p2x, p2y);
                     if (st != XG_OK) {
                         return st;
                     }
@@ -1122,28 +948,28 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
                     }
                 }
                 if (maxDev <= tol) {
-                    XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_LINE);
+                    XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_LINE);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p3x, p3y);
+                    st = xgpathops::appendPoint(dst, p3x, p3y);
                     if (st != XG_OK) {
                         return st;
                     }
                 } else {
-                    XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_CUBIC);
+                    XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_CUBIC);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p1x, p1y);
+                    st = xgpathops::appendPoint(dst, p1x, p1y);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p2x, p2y);
+                    st = xgpathops::appendPoint(dst, p2x, p2y);
                     if (st != XG_OK) {
                         return st;
                     }
-                    st = pathAppendPoint(dst, p3x, p3y);
+                    st = xgpathops::appendPoint(dst, p3x, p3y);
                     if (st != XG_OK) {
                         return st;
                     }
@@ -1153,7 +979,7 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
                 break;
             }
             case XG_PATH_VERB_CLOSE: {
-                XgStatus st = pathAppendVerb(dst, XG_PATH_VERB_CLOSE);
+                XgStatus st = xgpathops::appendVerb(dst, XG_PATH_VERB_CLOSE);
                 if (st != XG_OK) {
                     return st;
                 }
@@ -1163,7 +989,7 @@ XgStatus XgPath_Simplify(const XgPath* p, float eps, XgPath* dst) {
                 break;
         }
     }
-    pathRebuildState(dst);
+    xgpathops::rebuildState(dst);
     return XG_OK;
 }
 
@@ -1218,7 +1044,7 @@ bool XgPath_Contains(const XgPath* p, float x, float y) {
                 const float p1[2] = {p1x, p1y};
                 const float p2[2] = {p2x, p2y};
                 uint32_t n = 0;
-                flattenQuad(p0, p1, p2, flat, XG_PATH_MAX_SUBDIVISION + 1u, &n);
+                xgdraw::flattenQuad(p0, p1, p2, flat, XG_PATH_MAX_SUBDIVISION + 1u, &n);
                 for (uint32_t k = 1; k < n; ++k) {
                     countCrossing(x, y, flat[(k - 1u) * 2u], flat[(k - 1u) * 2u + 1u],
                                   flat[k * 2u], flat[k * 2u + 1u], &crossings);
@@ -1244,7 +1070,7 @@ bool XgPath_Contains(const XgPath* p, float x, float y) {
                 const float p2[2] = {p2x, p2y};
                 const float p3[2] = {p3x, p3y};
                 uint32_t n = 0;
-                flattenCubic(p0, p1, p2, p3, flat, XG_PATH_MAX_SUBDIVISION + 1u, &n);
+                xgdraw::flattenCubic(p0, p1, p2, p3, flat, XG_PATH_MAX_SUBDIVISION + 1u, &n);
                 for (uint32_t k = 1; k < n; ++k) {
                     countCrossing(x, y, flat[(k - 1u) * 2u], flat[(k - 1u) * 2u + 1u],
                                   flat[k * 2u], flat[k * 2u + 1u], &crossings);
@@ -1274,12 +1100,10 @@ bool XgPath_Contains(const XgPath* p, float x, float y) {
 }
 
 XgStatus XgPath_Union(const XgPath* a, const XgPath* b, XgPath* dst) {
-    (void)a;
-    (void)b;
-    (void)dst;
-    /* 首发不提供精确布尔运算：需要鲁棒谓词（无 epsilon 的符号判定），其实现成本
-     * 高于整个 2D 光栅内核（05 篇 §9）。MILD 级返回，调用方据能力探测跳过。 */
-    return XG_NOT_IMPLEMENTED;
+    /* 真实现：四则布尔运算（并/交/差/异或）共用层内精确内核
+     * （Draw/Internal/PathOps.cpp：平面剖分 + 精确整数谓词，不用 epsilon）。
+     * 失败契约：失败不写出参；算不出时返回 XG_UNSUPPORTED（MILD 级）。 */
+    return xgpathops::unionOp(a, b, dst);
 }
 
 }  // extern "C"
