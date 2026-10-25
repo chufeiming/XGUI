@@ -29,30 +29,45 @@
  *        · hinting：把墨迹盒对齐到整数像素网格（基线不漂移）。
  *        · `colorSource` / `subpixelPhase` 参与**缓存键**（不同相位不得共用
  *          条目），但本层只产出灰度覆盖率 ⇒ 二者不改变位图内容。
+ *      **彩色是渲染期能力**：缓存条目区分单色与彩色，但排版输出始终是单色
+ *      字形序列；彩色只影响位图内容（06 篇 §3.3）。**取彩色资源**的三个查询
+ *      （`XgGlyph_AskColorLayers` / `AskColorPalette` / `AskColorBitmap`）走
+ *      **同一个闸门**：`XG_TEXT_FLAG_COLOR_GLYPH` 未置位 ⇒ `XG_UNSUPPORTED`
+ *      （MILD ⇒ 调用方跳过彩色路径）⇒ "默认不渲染、需显式开启"是**可判的**
+ *      行为，不是注释里的承诺。
  *
  *      **线程亲和**：缓存对象绑定创建线程；跨线程访问返回 `XG_WRONG_THREAD`。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、core/thread、text/glyph、
- *          text/internal/fontstore
+ *          text/internal/fontstore、text/internal/fontsource
  *  导出:   XgGlyphCache_Open/Close/Get/Prefetch/Invalidate/AskStats、
- *          XgGlyph_Rasterize
+ *          XgGlyph_Rasterize、XgGlyph_AskColorLayers/AskColorPalette/
+ *          AskColorBitmap
  *  不变量: 缓存键的 pixelSize > 0；返回的位图宽度与高度为正且 stride >= width；
- *          命中返回的引用在缓存被逐出前有效
+ *          命中返回的引用在缓存被逐出前有效；彩色位图的 `data` 借用字体字节
  *  线程:   thread-affine（缓存对象绑定创建线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  骨架落盘（L3 文本层真实实现批次）
  *      2026-10-21  rev2  真实实现（位图缓存 + LRU 淘汰 + 点阵重采样栅格化）
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
+ *      2026-10-25  rev4  **彩色字体（COLR/CBDT）查询面**：新增
+ *                      `XgGlyph_AskColorLayers` / `XgGlyph_AskColorPalette` /
+ *                      `XgGlyph_AskColorBitmap` 三个导出（06 篇 §3.5 的
+ *                      "glyph 模块提供查询接口"）；彩色**默认关闭**
+ *                      （`XG_TEXT_FLAG_COLOR_GLYPH` 闸门 ⇒ `XG_UNSUPPORTED`）。
  *============================================================================*/
 #include "XGUI/Text/Glyph.h"
 
 #include <string.h>
 
+#include <vector>
+
 #include "XGUI/Core/Diag.h"
 #include "XGUI/Core/Mem.h"
 #include "XGUI/Core/Thread.h"
 
+#include "Text/Internal/FontSource.h"
 #include "Text/Internal/FontStore.h"
 
 namespace xgui {
@@ -588,5 +603,162 @@ XgStatus XgGlyph_Rasterize(XgFont font, uint32_t glyphId, const XgGlyphRasterPar
     out->stride = dims.stride;
     out->left = dims.left;
     out->top = dims.top;
+    return XG_OK;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  彩色字形查询（06 篇 §3.5：渲染层在**着色阶段**按 XgGlyphColorSource 取彩色资源）
+//
+//  三条纪律：
+//  ① **默认关闭**：未带 `XG_TEXT_FLAG_COLOR_GLYPH` ⇒ `XG_UNSUPPORTED`（MILD）
+//     ⇒ 调用方跳过彩色路径，而不是重试。
+//  ② **失败不写出参**（E0 档）：位图/图层/调色板在失败时**原样不动**。
+//  ③ **两段式容量档**（E1 档）：容量不足 ⇒ `XG_OVERFLOW` ＋ *outCount 写需求数，
+//     内容**不可依赖**（不写）。
+// ═════════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+/// 彩色表的失败 → **精确**公共状态码。
+///
+/// 说明：真失败优先于 MILD ⇒ 调用方先看到"表坏了"，而不是"能力没开"。
+XgStatus colorStatusFor(const xgui::text::FontEngineError& err) {
+    if (err.unsupported) {
+        return XG_UNSUPPORTED;  /* COLR v1 等"能力缺失"（MILD） */
+    }
+    if (err.kind == XG_TEXT_ERROR_LIMIT_EXCEEDED) {
+        return XG_TEXT_FONT_LIMIT;
+    }
+    return XG_TEXT_FONT_PARSE;
+}
+
+/// 解析字体句柄（两种字体实现统一入口）并做**彩色开关**闸门。
+///
+/// @param[in]  font     字体句柄。
+/// @param[in]  flags    渲染开关。
+/// @param[out] outInjected 注入的 TrueType 字体（可为 nullptr ⇒ 库内位图字体）。
+/// @return XG_OK 成功；XG_STALE_HANDLE 悬空；XG_WRONG_THREAD 跨线程；
+///         XG_UNSUPPORTED 未开启彩色。
+XgStatus resolveColorFont(XgFont font, uint32_t flags,
+                           xgui::text::InjectedFont** outInjected) {
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, outInjected, nullptr));
+    if ((flags & XG_TEXT_FLAG_COLOR_GLYPH) == 0u) {
+        return XG_UNSUPPORTED;  /* 彩色默认关闭（06 篇 §3.5） */
+    }
+    return XG_OK;
+}
+
+}  // namespace
+
+XgStatus XgGlyph_AskColorLayers(XgFont font, uint32_t glyphId, uint32_t flags,
+                                XgColorLayer* out, int32_t max, int32_t* outCount) {
+    if (outCount == nullptr || max < 0) {
+        return XG_BAD_PARAM;
+    }
+    if (max > 0 && out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    xgui::text::InjectedFont* injected = nullptr;
+    XG_PROPAGATE(resolveColorFont(font, flags, &injected));
+    if (injected == nullptr) {
+        /* 库内位图字体（XGBF1）不含 OpenType 表 ⇒ 没有彩色图层。 */
+        *outCount = 0;
+        return XG_OK;
+    }
+    std::vector<xgui::text::ColorLayer> layers;
+    xgui::text::FontEngineError err;
+    const XgStatus st = injected->face.colorLayersOf(glyphId, &layers, &err);
+    if (st != XG_OK) {
+        if (st == XG_RANGE) {
+            /* ★ 调用方传了越界字形号 ⇒ 原样透传 `XG_RANGE`（**不是**字体损坏）。 */
+            return XG_RANGE;
+        }
+        return colorStatusFor(err);  /* 失败不写出参：*outCount 保持原样 */
+    }
+    const int32_t count = static_cast<int32_t>(layers.size());
+    if (max < count) {
+        *outCount = count;  /* E1 档：只写需求数，内容不可依赖 */
+        return XG_OVERFLOW;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        out[i].glyphId = layers[static_cast<size_t>(i)].glyphId;
+        out[i].paletteIndex = layers[static_cast<size_t>(i)].paletteIndex;
+        out[i]._pad = 0;
+    }
+    *outCount = count;
+    return XG_OK;
+}
+
+XgStatus XgGlyph_AskColorPalette(XgFont font, uint32_t flags,
+                                 XgColorPaletteEntry* out, int32_t max, int32_t* outCount) {
+    if (outCount == nullptr || max < 0) {
+        return XG_BAD_PARAM;
+    }
+    if (max > 0 && out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    xgui::text::InjectedFont* injected = nullptr;
+    XG_PROPAGATE(resolveColorFont(font, flags, &injected));
+    if (injected == nullptr) {
+        *outCount = 0;  /* 库内位图字体没有调色板 */
+        return XG_OK;
+    }
+    std::vector<xgui::text::PaletteColor> colors;
+    xgui::text::FontEngineError err;
+    const XgStatus st = injected->face.colorPaletteOf(&colors, &err);
+    if (st != XG_OK) {
+        return colorStatusFor(err);
+    }
+    const int32_t count = static_cast<int32_t>(colors.size());
+    if (max < count) {
+        *outCount = count;
+        return XG_OVERFLOW;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        out[i].blue = colors[static_cast<size_t>(i)].blue;
+        out[i].green = colors[static_cast<size_t>(i)].green;
+        out[i].red = colors[static_cast<size_t>(i)].red;
+        out[i].alpha = colors[static_cast<size_t>(i)].alpha;
+    }
+    *outCount = count;
+    return XG_OK;
+}
+
+XgStatus XgGlyph_AskColorBitmap(XgFont font, uint32_t glyphId, float pixelSize,
+                                uint32_t flags, XgColorBitmap* out) {
+    if (out == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (pixelSize <= 0.0f) {
+        return XG_BAD_PARAM;
+    }
+    xgui::text::InjectedFont* injected = nullptr;
+    XG_PROPAGATE(resolveColorFont(font, flags, &injected));
+    if (injected == nullptr) {
+        return XG_NOT_FOUND;  /* 库内位图字体没有彩色位图 */
+    }
+    xgui::text::ColorBitmap bitmap;
+    xgui::text::FontEngineError err;
+    const XgStatus st = injected->face.colorBitmapOf(
+        glyphId, static_cast<uint32_t>(pixelSize + 0.5f), &bitmap, &err);
+    if (st != XG_OK) {
+        if (st == XG_RANGE) {
+            /* ★ 调用方传了越界字形号 ⇒ 原样透传 `XG_RANGE`（**不是**字体损坏）。 */
+            return XG_RANGE;
+        }
+        if (st == XG_NOT_FOUND) {
+            return XG_NOT_FOUND;
+        }
+        return colorStatusFor(err);  /* 失败不写出参：*out 保持原样 */
+    }
+    out->data = bitmap.data;  /* borrowed：指向字体字节 */
+    out->dataSize = static_cast<int32_t>(bitmap.dataSize);
+    out->width = bitmap.width;
+    out->height = bitmap.height;
+    out->left = bitmap.bearingX;
+    out->top = bitmap.bearingY;
+    out->advance = bitmap.advance;
+    out->format = static_cast<uint32_t>(bitmap.format);
+    out->ppem = bitmap.ppem;
     return XG_OK;
 }

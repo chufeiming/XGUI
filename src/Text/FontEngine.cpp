@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   FontEngine.cpp
  *  模块:   text（L3 文本与字体） / fontengine（TrueType 解析与字形轮廓提取）
- *  职责:   TrueType 解析器：表目录、head/hhea/maxp/cmap/hmtx、glyf+loca 轮廓
+ *  职责:   TrueType 解析器：表目录、head/hhea/maxp/cmap/hmtx、glyf+loca 轮廓、
+ *          彩色表 COLR/CPAL/CBDT/CBLC
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -28,6 +29,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W-F 字体引擎组：TrueType 解析与字形轮廓提取）
+ *      2026-10-25  rev2  **彩色字体（COLR/CPAL/CBDT/CBLC）内部解析**：新增
+ *                彩色表惰性解析（`ensureColor`）、图层/调色板/位图三条查询路径。
+ *                ★ 规范订正：位图**数据块内没有格式字节**（格式在 CBLC 的
+ *                IndexSubtable 头）⇒ 格式号由子表头传入；COLR/CPAL 的 tag 是
+ *                **大写**（CBDT/CBLC 同）。
+ *      2026-10-25  rev3  **负责人整改轮**：越界字形号是**调用方参数错** ⇒
+ *                `clearColorError` 清空错误记录（原记"字形损坏"⇒ 会让
+ *                `AskErrorInfo` 把调用方的错报成字体问题）；错误码 `XG_RANGE`
+ *                由包装层**原样透传**（原被吞掉并混报 `XG_TEXT_FONT_PARSE`）。
  *============================================================================*/
 #include "XGUI/Core/Status.h"
 #include "XGUI/Text/Font.h"
@@ -1546,6 +1556,860 @@ XgStatus TrueTypeFace::outlineOf(uint32_t glyphId, GlyphOutline* outOutline,
     }
     if (outOutline != nullptr) {
         *outOutline = result;
+    }
+    return XG_OK;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  彩色字体：COLR / CPAL / CBDT / CBLC
+//
+//  规范依据（OpenType 1.9.1，Microsoft 官方原文）：
+//    · COLR —— Color Table：v0 = 基字形记录 + 图层记录（字形号 + 调色板下标）；
+//      v1 引入 Paint 子文法（渐变/变换/合成）⇒ **本波不实现**。
+//    · CPAL —— Color Palette Table：版本 0，调色板项为 **BGRA** 字节序。
+//    · CBLC —— Color Bitmap Location Table：版本 3.0，strike = BitmapSize 记录。
+//    · CBDT —— Color Bitmap Data Table：版本 3.0；字形位图格式 17/18/19 = PNG，
+//      1/2/5/6/7 = 原始点阵（bitDepth=32 ⇒ BGRA）。
+//  ⇒ 参考：https://learn.microsoft.com/en-us/typography/opentype/spec/colr
+//          https://learn.microsoft.com/en-us/typography/opentype/spec/cpal
+//          https://learn.microsoft.com/en-us/typography/opentype/spec/cblc
+//          https://learn.microsoft.com/en-us/typography/opentype/spec/cbdt
+// ═════════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+/// 记录彩色表的错误并返回**精确**公共状态码。
+///
+/// 说明：`failWith` 的状态映射是**粗粒度**的历史遗留（`statusForKind` 把
+///       TABLE_RANGE 映到 `XG_TEXT_NO_FONT`）⇒ 彩色表的失败类别是明确的
+///       （结构非法 / 触限额），这里直接给出精确码：
+///       结构非法 ⇒ `XG_TEXT_FONT_PARSE`；触限额 ⇒ `XG_TEXT_FONT_LIMIT`。
+///       错误**类别**仍由 `FontEngineError::kind` 承载（与既有惯例一致）。
+/// 清空错误记录。
+/// 说明：**越界这类"调用方参数错"不记字体错误** ⇒ 否则 `XgFont_AskErrorInfo`
+///       会把调用方的错报成"字形损坏"（两类完全不同的失败）。
+void clearColorError(FontEngineError* out) {
+    if (out == nullptr) {
+        return;
+    }
+    out->kind = XG_TEXT_ERROR_NONE;
+    out->byteOffset = -1;
+    out->tableTag[0] = '\0';
+}
+
+XgStatus failColorWith(FontEngineError* out, uint32_t kind, int32_t offset, const char* tag) {
+    failWith(out, kind, offset, tag);
+    if (kind == XG_TEXT_ERROR_LIMIT_EXCEEDED) {
+        return XG_TEXT_FONT_LIMIT;
+    }
+    return XG_TEXT_FONT_PARSE;
+}
+
+// ── 彩色表 tag（4 字节 tag 按大端打包成 u32）────────────────────────────────
+// ⚠ **COLR/CPAL/CBDT/CBLC 在规范里是**大写** tag（与 'head'/'cmap' 等小写 tag 不同）
+constexpr uint32_t kTagColr = 0x434F4C52u;  // 'COLR'
+constexpr uint32_t kTagCpal = 0x4350414Cu;  // 'CPAL'
+constexpr uint32_t kTagCbdt = 0x43424454u;  // 'CBDT'
+constexpr uint32_t kTagCblc = 0x43424C43u;  // 'CBLC'
+
+// ── 限额（12 篇 §2.3：限额必须在分配之前检查）───────────────────────────────
+/// CBLC 的 strike 数上限。
+constexpr uint32_t kMaxBitmapStrikes = 256u;
+/// CPAL 的颜色记录数上限（每条 4 字节）。
+constexpr uint32_t kMaxPaletteRecords = 65536u;
+/// COLR 的图层记录数上限（每条 4 字节）。
+constexpr uint32_t kMaxColorLayers = 65536u;
+/// COLR 的基字形记录数上限（每条 6 字节）。
+constexpr uint32_t kMaxColorBaseRecords = 65536u;
+
+// ── 记录尺寸（OpenType 规范）─────────────────────────────────────────────────
+constexpr uint32_t kColrBaseRecordSize = 6u;   ///< BaseGlyphRecord：u16 × 3
+constexpr uint32_t kColrLayerRecordSize = 4u;  ///< LayerRecord：u16 × 2
+constexpr uint32_t kCpalHeaderSize = 16u;      ///< CPAL 头：u16 × 4 + u32 × 2 = 16 字节
+constexpr uint32_t kCblcHeaderSize = 8u;       ///< CBLC 头：u16 × 2 + u32
+constexpr uint32_t kCblcBitmapSizeSize = 48u;  ///< BitmapSize：48 字节
+constexpr uint32_t kIndexRecordSize = 8u;      ///< IndexSubtableRecord：u16 × 2 + u32
+constexpr uint32_t kSmallMetricsSize = 5u;     ///< SmallGlyphMetrics
+constexpr uint32_t kBigMetricsSize = 8u;       ///< BigGlyphMetrics
+
+/// 读一个有符号字节（Cursor 只有 u8；这里取 int8 语义）。
+int32_t readI8(const uint8_t* p) {
+    return static_cast<int32_t>(static_cast<int8_t>(*p));
+}
+
+/// 小字形度量（5 字节）。
+struct SmallMetrics {
+    int32_t width = 0;
+    int32_t height = 0;
+    int32_t bearingX = 0;
+    int32_t bearingY = 0;
+    int32_t advance = 0;
+};
+
+/// 读小字形度量。
+void readSmallMetrics(const uint8_t* p, SmallMetrics* out) {
+    out->height = static_cast<int32_t>(p[0]);
+    out->width = static_cast<int32_t>(p[1]);
+    out->bearingX = readI8(p + 2);
+    out->bearingY = readI8(p + 3);
+    out->advance = static_cast<int32_t>(p[4]);
+}
+
+/// 大字形度量（8 字节；只用横向四项）。
+void readBigMetrics(const uint8_t* p, SmallMetrics* out) {
+    out->height = static_cast<int32_t>(p[0]);
+    out->width = static_cast<int32_t>(p[1]);
+    out->bearingX = readI8(p + 2);
+    out->bearingY = readI8(p + 3);
+    out->advance = static_cast<int32_t>(p[4]);
+}
+
+/// 读一个大端 u32（CBDT 字形位图数据块里的 `dataLen`）。
+uint32_t readU32BE(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+/// 解析 COLR（**仅 v0**）。
+///
+/// @param[in]  table        COLR 表字节。
+/// @param[in]  length       COLR 表长度。
+/// @param[in]  paletteCount CPAL 颜色项数（用于校验调色板下标）。
+/// @param[out] outLayers    基字形 → 图层（**自底向上**的 z 序）。
+/// @param[out] outErr       错误记录。
+/// @return XG_OK 成功；XG_UNSUPPORTED COLR 版本 ≥ 1（MILD：能力缺失）；
+///         XG_TEXT_FONT_PARSE 表结构非法。
+XgStatus parseColrV0(const uint8_t* table, uint32_t length, uint32_t baseOffset,
+                     uint32_t paletteCount,
+                     std::map<uint32_t, std::vector<ColorLayer>>* outLayers,
+                     FontEngineError* outErr) {
+    Cursor cur(table, length, 0);
+    uint16_t version = 0;
+    uint16_t numBaseGlyphRecords = 0;
+    uint32_t baseGlyphRecordsOffset = 0;
+    uint32_t layerRecordsOffset = 0;
+    uint16_t numLayerRecords = 0;
+    if (!cur.u16(version) || !cur.u16(numBaseGlyphRecords) || !cur.u32(baseGlyphRecordsOffset) ||
+        !cur.u32(layerRecordsOffset) || !cur.u16(numLayerRecords)) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(baseOffset), "COLR");
+    }
+    if (version != 0u) {
+        /* COLR v1 的图层用 Paint 表（渐变/变换/合成/裁剪盒）⇒ 本波**不实现**
+           ⇒ MILD 降级（"能力缺失"），**不是**"字体损坏"（12 篇 §2.2）。 */
+        return failUnsupported(outErr, static_cast<int32_t>(baseOffset));
+    }
+    if (numBaseGlyphRecords > kMaxColorBaseRecords || numLayerRecords > kMaxColorLayers) {
+        return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                              static_cast<int32_t>(baseOffset), "COLR");
+    }
+    const size_t baseBytes = static_cast<size_t>(numBaseGlyphRecords) * kColrBaseRecordSize;
+    const size_t layerBytes = static_cast<size_t>(numLayerRecords) * kColrLayerRecordSize;
+    if (static_cast<size_t>(baseGlyphRecordsOffset) + baseBytes > length ||
+        static_cast<size_t>(layerRecordsOffset) + layerBytes > length) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(baseOffset), "COLR");
+    }
+
+    /* 图层记录先解析（基字形记录按 firstLayerIndex 指向它们）。 */
+    std::vector<ColorLayer> layers;
+    layers.reserve(numLayerRecords);
+    Cursor layerCur(table, length, layerRecordsOffset);
+    for (uint32_t i = 0; i < numLayerRecords; ++i) {
+        uint16_t glyphId = 0;
+        uint16_t paletteIndex = 0;
+        if (!layerCur.u16(glyphId) || !layerCur.u16(paletteIndex)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(baseOffset + layerCur.pos()), "COLR");
+        }
+        if (paletteCount != 0u && paletteIndex >= paletteCount) {
+            /* 调色板下标越界 ⇒ 响亮失败（不静默画错颜色）。 */
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(baseOffset + layerCur.pos()), "COLR");
+        }
+        ColorLayer layer;
+        layer.glyphId = glyphId;
+        layer.paletteIndex = paletteIndex;
+        layers.push_back(layer);
+    }
+
+    Cursor baseCur(table, length, baseGlyphRecordsOffset);
+    for (uint32_t i = 0; i < numBaseGlyphRecords; ++i) {
+        uint16_t glyphId = 0;
+        uint16_t firstLayerIndex = 0;
+        uint16_t numLayers = 0;
+        if (!baseCur.u16(glyphId) || !baseCur.u16(firstLayerIndex) || !baseCur.u16(numLayers)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(baseOffset + baseCur.pos()), "COLR");
+        }
+        if (static_cast<uint32_t>(firstLayerIndex) + numLayers > numLayerRecords) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(baseOffset + baseCur.pos()), "COLR");
+        }
+        std::vector<ColorLayer> baseLayers;
+        baseLayers.reserve(numLayers);
+        for (uint16_t k = 0; k < numLayers; ++k) {
+            baseLayers.push_back(
+                layers[static_cast<size_t>(firstLayerIndex) + static_cast<size_t>(k)]);
+        }
+        (*outLayers)[glyphId] = baseLayers;
+    }
+    return XG_OK;
+}
+
+/// 解析 CPAL（版本 0）。
+///
+/// @param[in]  table     CPAL 表字节。
+/// @param[in]  length    CPAL 表长度。
+/// @param[out] outColors **第 0 号调色板**的颜色项（失败时不写）。
+/// @param[out] outErr    错误记录。
+/// @return XG_OK 成功；XG_TEXT_FONT_PARSE 表结构非法。
+XgStatus parseCpalV0(const uint8_t* table, uint32_t length, uint32_t baseOffset,
+                     std::vector<PaletteColor>* outColors, FontEngineError* outErr) {
+    if (length < kCpalHeaderSize) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    Cursor cur(table, length, 0);
+    uint16_t version = 0;
+    uint16_t numPaletteEntries = 0;
+    uint16_t numPalettes = 0;
+    uint16_t numColorRecords = 0;
+    uint32_t colorRecordsArrayOffset = 0;
+    uint32_t paletteRecordsArrayOffset = 0;
+    if (!cur.u16(version) || !cur.u16(numPaletteEntries) || !cur.u16(numPalettes) ||
+        !cur.u16(numColorRecords) || !cur.u32(colorRecordsArrayOffset) ||
+        !cur.u32(paletteRecordsArrayOffset)) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    if (version != 0u) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    if (numColorRecords > kMaxPaletteRecords) {
+        return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    if (numPalettes == 0u || numPaletteEntries == 0u) {
+        return XG_OK;  /* 空调色板：合法，只是没有颜色 */
+    }
+    const size_t colorBytes = static_cast<size_t>(numColorRecords) * 4u;
+    const size_t paletteBytes = static_cast<size_t>(numPalettes) * 2u;
+    if (static_cast<size_t>(colorRecordsArrayOffset) + colorBytes > length ||
+        static_cast<size_t>(paletteRecordsArrayOffset) + paletteBytes > length) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    /* 第 0 号调色板的起始颜色记录下标（在 paletteRecordsArrayOffset 处）。 */
+    uint16_t startIndex = 0;
+    cur.setPos(paletteRecordsArrayOffset);
+    if (!cur.u16(startIndex)) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    if (static_cast<uint32_t>(startIndex) + numPaletteEntries > numColorRecords) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+    }
+    outColors->reserve(numPaletteEntries);
+    for (uint16_t i = 0; i < numPaletteEntries; ++i) {
+        const size_t at = static_cast<size_t>(colorRecordsArrayOffset) +
+                          static_cast<size_t>(startIndex + i) * 4u;
+        if (at + 4u > length) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CPAL");
+        }
+        PaletteColor color;
+        color.blue = table[at];
+        color.green = table[at + 1];
+        color.red = table[at + 2];
+        color.alpha = table[at + 3];
+        outColors->push_back(color);
+    }
+    return XG_OK;
+}
+
+/// 把一段 CBDT 字形位图数据解析成 `ColorBitmap`（追加到索引）。
+///
+/// @param[in]  glyphId            字形号。
+/// @param[in]  imageFormat        位图数据格式（**来自 CBLC 的 IndexSubtable 头**；
+///                                数据块里**没有**格式字节 —— OpenType 1.9.1 CBDT）。
+/// @param[in]  data               字形位图数据在 CBDT 表内的区间起点（绝对下标）。
+/// @param[in]  dataSize           区间长度。
+/// @param[in]  ppem               所属 strike 的每 em 像素数。
+/// @param[in]  bitDepth           strike 的位深（32 ⇒ BGRA 原始点阵）。
+/// @param[in]  subtableMetrics    IndexSubtable 里的度量（可为空 ⇒ 度量在
+///                                字形位图数据里）。
+/// @param[out] outIndex           字形号 → 位图索引。
+/// @param[out] outErr             错误记录。
+/// @return XG_OK 成功；XG_TEXT_FONT_PARSE 数据非法；XG_UNSUPPORTED 位图格式不支持。
+XgStatus addBitmapEntry(uint32_t glyphId, uint16_t imageFormat, const uint8_t* data,
+                         uint32_t dataSize, uint32_t ppem, uint32_t bitDepth,
+                         uint32_t baseOffset, const SmallMetrics* subtableMetrics,
+                         std::map<uint32_t, std::vector<ColorBitmap>>* outIndex,
+                         FontEngineError* outErr) {
+    if (dataSize == 0u) {
+        return XG_OK;  /* 空区间 ⇒ 该字形在该 strike 里没有位图 */
+    }
+    SmallMetrics metrics;
+    uint32_t payloadAt = 0u;
+    uint32_t payloadSize = 0u;
+    XgGlyphBitmapFormat format = XG_GLYPH_BITMAP_NONE;
+    switch (imageFormat) {
+        case 17u:  /* 小度量 + PNG */
+        case 18u:  /* 大度量 + PNG */
+        {
+            const uint32_t metricsSize = (imageFormat == 17u) ? kSmallMetricsSize
+                                                             : kBigMetricsSize;
+            if (dataSize < metricsSize + 4u) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            if (imageFormat == 17u) {
+                readSmallMetrics(data, &metrics);
+            } else {
+                readBigMetrics(data, &metrics);
+            }
+            const uint32_t len = readU32BE(data + metricsSize);
+            if (len > dataSize - metricsSize - 4u) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            payloadAt = metricsSize + 4u;
+            payloadSize = len;
+            format = XG_GLYPH_BITMAP_PNG;
+            break;
+        }
+        case 19u:  /* 度量在 IndexSubtable + PNG */
+            if (dataSize < 4u) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            {
+                const uint32_t len = readU32BE(data);
+                if (len > dataSize - 4u) {
+                    return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                      static_cast<int32_t>(baseOffset), "CBDT");
+                }
+                payloadSize = len;
+            }
+            payloadAt = 4u;
+            if (subtableMetrics == nullptr) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            metrics = *subtableMetrics;
+            format = XG_GLYPH_BITMAP_PNG;
+            break;
+        case 1u:   /* 小度量 + 字节对齐原始点阵 */
+        case 2u:   /* 小度量 + 位对齐原始点阵 */
+        case 6u:   /* 大度量 + 字节对齐原始点阵 */
+        case 7u:   /* 大度量 + 位对齐原始点阵 */
+        {
+            const uint32_t metricsSize = (imageFormat == 1u || imageFormat == 2u)
+                                             ? kSmallMetricsSize
+                                             : kBigMetricsSize;
+            if (dataSize < metricsSize) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            if (imageFormat == 1u || imageFormat == 2u) {
+                readSmallMetrics(data, &metrics);
+            } else {
+                readBigMetrics(data, &metrics);
+            }
+            payloadAt = metricsSize;
+            payloadSize = dataSize - metricsSize;
+            format = XG_GLYPH_BITMAP_RAW;
+            break;
+        }
+        case 5u:   /* 度量在 IndexSubtable + 原始点阵 */
+            if (subtableMetrics == nullptr) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                  static_cast<int32_t>(baseOffset), "CBDT");
+            }
+            metrics = *subtableMetrics;
+            payloadAt = 0u;
+            payloadSize = dataSize;
+            format = XG_GLYPH_BITMAP_RAW;
+            break;
+        default:
+            /* 格式 3/4（已废弃）、8/9（组件位图）以及任何未知格式号 ⇒
+               **能力缺失**（MILD `XG_UNSUPPORTED`，不是"字体损坏"）；
+               但也**不**当成"没有位图"（那会把"不支持"读成"没有"）。 */
+            return failUnsupported(outErr, static_cast<int32_t>(baseOffset));
+    }
+    if (format == XG_GLYPH_BITMAP_RAW && bitDepth != 32u) {
+        /* 原始点阵只交付 bitDepth=32（BGRA）；1/2/4/8 位的灰度点阵不是彩色。 */
+        return failUnsupported(outErr, static_cast<int32_t>(baseOffset));
+    }
+    ColorBitmap bitmap;
+    bitmap.data = data + payloadAt;
+    bitmap.dataSize = payloadSize;
+    bitmap.width = metrics.width;
+    bitmap.height = metrics.height;
+    bitmap.bearingX = metrics.bearingX;
+    bitmap.bearingY = metrics.bearingY;
+    bitmap.advance = metrics.advance;
+    bitmap.format = format;
+    bitmap.ppem = ppem;
+    (*outIndex)[glyphId].push_back(bitmap);
+    return XG_OK;
+}
+
+/// 解析一个 IndexSubtable（格式 1..5）。
+///
+/// @param[in]  subAt             IndexSubtable 在 CBLC 表内的绝对下标。
+/// @param[in]  firstGlyphIndex   该子表覆盖的首个字形号。
+/// @param[in]  lastGlyphIndex    该子表覆盖的末个字形号。
+/// @param[in]  ppem              所属 strike 的每 em 像素数。
+/// @param[in]  bitDepth          所属 strike 的位深。
+/// @param[in]  cblcBytes         CBLC 表字节。
+/// @param[in]  cblcLength        CBLC 表长度。
+/// @param[in]  cbdtBytes         CBDT 表字节。
+/// @param[in]  cbdtLength        CBDT 表长度。
+/// @param[out] outIndex          字形号 → 位图索引。
+/// @param[out] outErr            错误记录。
+/// @return XG_OK 成功；XG_TEXT_FONT_PARSE 结构非法；XG_UNSUPPORTED 位图格式不支持。
+XgStatus parseIndexSubtable(size_t subAt, uint16_t firstGlyphIndex, uint16_t lastGlyphIndex,
+                             uint32_t ppem, uint32_t bitDepth, const uint8_t* cblcBytes,
+                             uint32_t cblcLength, uint32_t cblcBase, const uint8_t* cbdtBytes,
+                             uint32_t cbdtLength, uint32_t cbdtBase,
+                             std::map<uint32_t, std::vector<ColorBitmap>>* outIndex,
+                             FontEngineError* outErr) {
+    Cursor sub(cblcBytes, cblcLength, subAt);
+    uint16_t indexFormat = 0;
+    uint16_t imageFormat = 0;
+    uint32_t imageDataOffset = 0;
+    if (!sub.u16(indexFormat) || !sub.u16(imageFormat) || !sub.u32(imageDataOffset)) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                        static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+    }
+    if (static_cast<size_t>(imageDataOffset) > cbdtLength) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                        static_cast<int32_t>(cbdtBase + sub.pos()), "CBDT");
+    }
+    const uint32_t glyphCount = static_cast<uint32_t>(lastGlyphIndex) -
+                                static_cast<uint32_t>(firstGlyphIndex) + 1u;
+    /* 度量在 IndexSubtable 里（格式 2/5 携带 BigGlyphMetrics）。 */
+    SmallMetrics subtableMetrics;
+    const size_t dataAt = static_cast<size_t>(imageDataOffset);
+    if (indexFormat == 2u) {
+        uint32_t imageSize = 0;
+        if (!sub.u32(imageSize)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        const size_t metricsAt = sub.pos();
+        if (!sub.skip(kBigMetricsSize)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        readBigMetrics(cblcBytes + metricsAt, &subtableMetrics);
+        if (dataAt + imageSize > cbdtLength) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cbdtBase + sub.pos()), "CBDT");
+        }
+        /* 格式 2：区间内**所有**字形共用同一张位图。 */
+        for (uint32_t g = 0; g < glyphCount; ++g) {
+            const XgStatus st = addBitmapEntry(static_cast<uint32_t>(firstGlyphIndex) + g,
+                                                imageFormat, cbdtBytes + dataAt, imageSize,
+                                                ppem, bitDepth, cbdtBase, &subtableMetrics,
+                                                outIndex, outErr);
+            if (st != XG_OK) {
+                return st;
+            }
+        }
+        return XG_OK;
+    }
+    if (indexFormat == 5u) {
+        uint32_t imageSize = 0;
+        if (!sub.u32(imageSize)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        const size_t metricsAt = sub.pos();
+        if (!sub.skip(kBigMetricsSize)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        readBigMetrics(cblcBytes + metricsAt, &subtableMetrics);
+        uint32_t numGlyphs = 0;
+        if (!sub.u32(numGlyphs)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        if (numGlyphs > kMaxBitmapStrikes * 64u) {
+            return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        if (dataAt + imageSize > cbdtLength) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cbdtBase + sub.pos()), "CBDT");
+        }
+        /* 格式 5：字形号**稀疏**（数组显式列出）⇒ 只给列出的字形挂位图。 */
+        for (uint32_t i = 0; i < numGlyphs; ++i) {
+            uint16_t glyphId = 0;
+            if (!sub.u16(glyphId)) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+            }
+            const XgStatus st = addBitmapEntry(glyphId, imageFormat, cbdtBytes + dataAt,
+                                                imageSize, ppem, bitDepth, cbdtBase,
+                                                &subtableMetrics, outIndex, outErr);
+            if (st != XG_OK) {
+                return st;
+            }
+        }
+        return XG_OK;
+    }
+    if (indexFormat == 1u || indexFormat == 3u) {
+        const uint32_t numOffsets = glyphCount + 1u;
+        std::vector<uint32_t> offsets(numOffsets, 0u);
+        for (uint32_t i = 0; i < numOffsets; ++i) {
+            uint32_t value = 0;
+            if (indexFormat == 1u) {
+                if (!sub.u32(value)) {
+                    return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                    static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+                }
+            } else {
+                uint16_t narrow = 0;
+                if (!sub.u16(narrow)) {
+                    return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                    static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+                }
+                value = narrow;
+            }
+            offsets[i] = value;
+        }
+        for (uint32_t g = 0; g < glyphCount; ++g) {
+            const uint32_t from = offsets[g];
+            const uint32_t to = offsets[g + 1u];
+            if (to <= from) {
+                continue;  /* 空区间 ⇒ 该字形在该 strike 里没有位图 */
+            }
+            const size_t glyphDataAt = dataAt + from;
+            if (glyphDataAt + (to - from) > cbdtLength) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cbdtBase + sub.pos()), "CBDT");
+            }
+            const XgStatus st = addBitmapEntry(static_cast<uint32_t>(firstGlyphIndex) + g,
+                                                imageFormat, cbdtBytes + glyphDataAt,
+                                                to - from, ppem, bitDepth, cbdtBase, nullptr,
+                                                outIndex, outErr);
+            if (st != XG_OK) {
+                return st;
+            }
+        }
+        return XG_OK;
+    }
+    if (indexFormat == 4u) {
+        uint32_t numGlyphs = 0;
+        if (!sub.u32(numGlyphs)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        if (numGlyphs > kMaxBitmapStrikes * 64u) {
+            return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                            static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+        }
+        /* GlyphIdOffsetPair[numGlyphs + 1]：第 i 对覆盖 [offset_i, offset_{i+1})。 */
+        std::vector<uint16_t> glyphIds(numGlyphs + 1u, 0u);
+        std::vector<uint32_t> offsets(numGlyphs + 1u, 0u);
+        for (uint32_t i = 0; i <= numGlyphs; ++i) {
+            uint16_t narrow = 0;
+            if (!sub.u16(glyphIds[i]) || !sub.u16(narrow)) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+            }
+            offsets[i] = narrow;
+        }
+        for (uint32_t i = 0; i < numGlyphs; ++i) {
+            const uint32_t from = offsets[i];
+            const uint32_t to = offsets[i + 1u];
+            if (to <= from) {
+                continue;  /* 空区间 ⇒ 该字形在该 strike 里没有位图 */
+            }
+            const size_t glyphDataAt = dataAt + from;
+            if (glyphDataAt + (to - from) > cbdtLength) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cbdtBase + sub.pos()), "CBDT");
+            }
+            const XgStatus st = addBitmapEntry(glyphIds[i], imageFormat,
+                                                cbdtBytes + glyphDataAt, to - from,
+                                                ppem, bitDepth, cbdtBase, nullptr, outIndex,
+                                                outErr);
+            if (st != XG_OK) {
+                return st;
+            }
+        }
+        return XG_OK;
+    }
+    return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE, static_cast<int32_t>(cblcBase + sub.pos()), "CBLC");
+}
+
+/// 解析 CBLC + CBDT ⇒ 字形号 → 各 strike 的位图索引。
+XgStatus parseBitmapTables(const uint8_t* cblcBytes, uint32_t cblcLength, uint32_t cblcBase,
+                           const uint8_t* cbdtBytes, uint32_t cbdtLength, uint32_t cbdtBase,
+                           std::map<uint32_t, std::vector<ColorBitmap>>* outIndex,
+                           FontEngineError* outErr) {
+    Cursor cblcCur(cblcBytes, cblcLength, 0);
+    uint16_t majorVersion = 0;
+    uint16_t minorVersion = 0;
+    uint32_t numSizes = 0;
+    if (!cblcCur.u16(majorVersion) || !cblcCur.u16(minorVersion) || !cblcCur.u32(numSizes)) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+    }
+    if (majorVersion != 3u) {
+        /* CBLC 现行版本是 3.0；其它版本结构未定义 ⇒ 响亮失败（不猜）。 */
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+    }
+    if (numSizes > kMaxBitmapStrikes) {
+        return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+    }
+    if (static_cast<size_t>(kCblcHeaderSize) +
+            static_cast<size_t>(numSizes) * kCblcBitmapSizeSize > cblcLength) {
+        return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+    }
+    for (uint32_t strikeIndex = 0; strikeIndex < numSizes; ++strikeIndex) {
+        const size_t sizeAt = kCblcHeaderSize +
+                              static_cast<size_t>(strikeIndex) * kCblcBitmapSizeSize;
+        Cursor sizeCur(cblcBytes, cblcLength, sizeAt);
+        uint32_t indexSubtableListOffset = 0;
+        uint32_t indexSubtableListSize = 0;
+        uint32_t numberOfIndexSubtables = 0;
+        uint32_t colorRef = 0;
+        if (!sizeCur.u32(indexSubtableListOffset) || !sizeCur.u32(indexSubtableListSize) ||
+            !sizeCur.u32(numberOfIndexSubtables) || !sizeCur.u32(colorRef)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sizeCur.pos()), "CBLC");
+        }
+        /* 跳过两段 SbitLineMetrics（各 12 字节）。 */
+        if (!sizeCur.skip(24u)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sizeCur.pos()), "CBLC");
+        }
+        uint16_t startGlyphIndex = 0;
+        uint16_t endGlyphIndex = 0;
+        uint8_t ppemX = 0;
+        uint8_t ppemY = 0;
+        uint8_t bitDepth = 0;
+        if (!sizeCur.u16(startGlyphIndex) || !sizeCur.u16(endGlyphIndex) ||
+            !sizeCur.u8(ppemX) || !sizeCur.u8(ppemY) || !sizeCur.u8(bitDepth)) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                            static_cast<int32_t>(cblcBase + sizeCur.pos()), "CBLC");
+        }
+        if (numberOfIndexSubtables > kMaxBitmapStrikes) {
+            return failColorWith(outErr, XG_TEXT_ERROR_LIMIT_EXCEEDED,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+        }
+        const size_t listAt = static_cast<size_t>(indexSubtableListOffset);
+        if (listAt + indexSubtableListSize > cblcLength ||
+            static_cast<size_t>(numberOfIndexSubtables) * kIndexRecordSize > indexSubtableListSize) {
+            return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                              static_cast<int32_t>(cblcBase), "CBLC");
+        }
+        for (uint32_t subIndex = 0; subIndex < numberOfIndexSubtables; ++subIndex) {
+            Cursor recCur(cblcBytes, cblcLength, listAt + subIndex * kIndexRecordSize);
+            uint16_t firstGlyphIndex = 0;
+            uint16_t lastGlyphIndex = 0;
+            uint32_t indexSubtableOffset = 0;
+            if (!recCur.u16(firstGlyphIndex) || !recCur.u16(lastGlyphIndex) ||
+                !recCur.u32(indexSubtableOffset)) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cblcBase + recCur.pos()), "CBLC");
+            }
+            if (lastGlyphIndex < firstGlyphIndex) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cblcBase + recCur.pos()), "CBLC");
+            }
+            const size_t subAt = listAt + static_cast<size_t>(indexSubtableOffset);
+            if (subAt >= cblcLength) {
+                return failColorWith(outErr, XG_TEXT_ERROR_TABLE_RANGE,
+                                static_cast<int32_t>(cblcBase + recCur.pos()), "CBLC");
+            }
+            const XgStatus st = parseIndexSubtable(subAt, firstGlyphIndex, lastGlyphIndex,
+                                                    ppemX, bitDepth, cblcBytes, cblcLength,
+                                                    cblcBase, cbdtBytes, cbdtLength, cbdtBase,
+                                                    outIndex, outErr);
+            if (st != XG_OK) {
+                return st;
+            }
+        }
+    }
+    return XG_OK;
+}
+
+}  // namespace
+
+XgStatus TrueTypeFace::ensureColor(FontEngineError* outErr) {
+    if (colorParsed_) {
+        return XG_OK;
+    }
+    /* ★ **原子提交**：先解析到**局部**容器，全部成功才写进成员 ⇒ 失败时
+       成员保持"未解析"（重试安全，且**不留半写状态**）。 */
+    std::map<uint32_t, std::vector<ColorLayer>> layers;
+    std::vector<PaletteColor> colors;
+    std::map<uint32_t, std::vector<ColorBitmap>> bitmaps;
+
+    /* 失败记录**先落本地**再回填调用方 ⇒ 失败信息**不丢**（12 篇 §3）。 */
+    FontEngineError local;
+    const TableEntry* cpal = findTable(kTagCpal);
+    const TableEntry* colr = findTable(kTagColr);
+    /* 规范：COLR 存在但 CPAL 缺失 ⇒ **COLR 被忽略**（颜色无处可取）。 */
+    if (cpal != nullptr) {
+        const XgStatus st = parseCpalV0(bytes_ + cpal->offset, cpal->length, cpal->offset,
+                                        &colors, &local);
+        if (st != XG_OK) {
+            colorError_ = local;
+            if (outErr != nullptr) {
+                *outErr = local;
+            }
+            return st;
+        }
+    }
+    if (colr != nullptr && cpal != nullptr) {
+        const XgStatus st = parseColrV0(bytes_ + colr->offset, colr->length, colr->offset,
+                                        static_cast<uint32_t>(colors.size()), &layers, &local);
+        if (st != XG_OK) {
+            colorError_ = local;
+            if (outErr != nullptr) {
+                *outErr = local;
+            }
+            return st;
+        }
+    }
+    const TableEntry* cblc = findTable(kTagCblc);
+    const TableEntry* cbdt = findTable(kTagCbdt);
+    if (cblc != nullptr && cbdt != nullptr) {
+        const XgStatus st = parseBitmapTables(bytes_ + cblc->offset, cblc->length,
+                                              cblc->offset, bytes_ + cbdt->offset,
+                                              cbdt->length, cbdt->offset, &bitmaps, &local);
+        if (st != XG_OK) {
+            colorError_ = local;
+            if (outErr != nullptr) {
+                *outErr = local;
+            }
+            return st;
+        }
+    }
+    cpal_ = colors;
+    colrLayers_ = layers;
+    cbdtIndex_ = bitmaps;
+    colorParsed_ = true;
+    return XG_OK;
+}
+
+
+XgStatus TrueTypeFace::colorSourceOf(uint32_t glyphId, XgGlyphColorSource* outSource,
+                                      FontEngineError* outErr) {
+    if (glyphId >= numGlyphs_) {
+        /* ★ 越界是**调用方参数错**，不是字体损坏 ⇒ **不记错误**（否则 AskErrorInfo
+           会把调用方的错报成"字形损坏"）⇒ 只返回 XG_RANGE。 */
+        clearColorError(outErr);
+        return XG_RANGE;
+    }
+    const XgStatus st = ensureColor(outErr);
+    if (st != XG_OK) {
+        return st;
+    }
+    XgGlyphColorSource source = XG_GLYPH_COLOR_NONE;
+    const std::map<uint32_t, std::vector<ColorLayer>>::const_iterator layerIt =
+        colrLayers_.find(glyphId);
+    if (layerIt != colrLayers_.end() && !layerIt->second.empty()) {
+        source = XG_GLYPH_COLOR_LAYERS;
+    } else {
+        const std::map<uint32_t, std::vector<ColorBitmap>>::const_iterator bitmapIt =
+            cbdtIndex_.find(glyphId);
+        if (bitmapIt != cbdtIndex_.end() && !bitmapIt->second.empty()) {
+            source = XG_GLYPH_COLOR_BITMAP;
+        }
+    }
+    if (outSource != nullptr) {
+        *outSource = source;
+    }
+    return XG_OK;
+}
+
+XgStatus TrueTypeFace::colorLayersOf(uint32_t glyphId, std::vector<ColorLayer>* outLayers,
+                                      FontEngineError* outErr) {
+    if (glyphId >= numGlyphs_) {
+        /* ★ 越界是**调用方参数错**，不是字体损坏 ⇒ **不记错误**（否则 AskErrorInfo
+           会把调用方的错报成"字形损坏"）⇒ 只返回 XG_RANGE。 */
+        clearColorError(outErr);
+        return XG_RANGE;
+    }
+    const XgStatus st = ensureColor(outErr);
+    if (st != XG_OK) {
+        return st;
+    }
+    std::vector<ColorLayer> result;
+    const std::map<uint32_t, std::vector<ColorLayer>>::const_iterator it =
+        colrLayers_.find(glyphId);
+    if (it != colrLayers_.end()) {
+        result = it->second;
+    }
+    if (outLayers != nullptr) {
+        *outLayers = result;
+    }
+    return XG_OK;
+}
+
+XgStatus TrueTypeFace::colorPaletteOf(std::vector<PaletteColor>* outColors,
+                                       FontEngineError* outErr) {
+    const XgStatus st = ensureColor(outErr);
+    if (st != XG_OK) {
+        return st;
+    }
+    if (outColors != nullptr) {
+        *outColors = cpal_;
+    }
+    return XG_OK;
+}
+
+XgStatus TrueTypeFace::colorBitmapOf(uint32_t glyphId, uint32_t pixelSize,
+                                      ColorBitmap* outBitmap, FontEngineError* outErr) {
+    if (glyphId >= numGlyphs_) {
+        /* ★ 越界是**调用方参数错**，不是字体损坏 ⇒ **不记错误**（否则 AskErrorInfo
+           会把调用方的错报成"字形损坏"）⇒ 只返回 XG_RANGE。 */
+        clearColorError(outErr);
+        return XG_RANGE;
+    }
+    const XgStatus st = ensureColor(outErr);
+    if (st != XG_OK) {
+        return st;
+    }
+    const std::map<uint32_t, std::vector<ColorBitmap>>::const_iterator it =
+        cbdtIndex_.find(glyphId);
+    if (it == cbdtIndex_.end() || it->second.empty()) {
+        return XG_NOT_FOUND;  /* 该字形在**任何** strike 里都没有位图 */
+    }
+    /* strike 挑选：ppem 与请求尺寸最接近者（距离相同时取 ppem 较大者）。 */
+    const ColorBitmap* best = nullptr;
+    uint32_t bestDistance = 0u;
+    for (size_t i = 0; i < it->second.size(); ++i) {
+        const ColorBitmap& candidate = it->second[i];
+        const uint32_t ppem = candidate.ppem;
+        const uint32_t distance = (ppem > pixelSize) ? (ppem - pixelSize) : (pixelSize - ppem);
+        if (best == nullptr || distance < bestDistance ||
+            (distance == bestDistance && ppem > best->ppem)) {
+            best = &candidate;
+            bestDistance = distance;
+        }
+    }
+    if (best == nullptr) {
+        return XG_NOT_FOUND;
+    }
+    if (outBitmap != nullptr) {
+        *outBitmap = *best;
     }
     return XG_OK;
 }

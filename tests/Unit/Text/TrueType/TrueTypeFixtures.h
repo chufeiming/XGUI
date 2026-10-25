@@ -24,6 +24,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W-F 字体引擎组：TrueType 解析测试资产）
+ *      2026-10-25  rev2  **彩色表构件**（W-COLOR）：COLR v0 / CPAL / CBDT /
+ *                      CBLC 的字节级构件与对抗旋钮（版本越界、调色板下标越界、
+ *                      位图格式替换、ppem/位深替换）。
  *============================================================================*/
 #ifndef XGUI_TESTS_UNIT_TEXT_TRUETYPE_FIXTURES_H
 #define XGUI_TESTS_UNIT_TEXT_TRUETYPE_FIXTURES_H
@@ -67,13 +70,44 @@ struct GlyphComponent {
     int32_t  childPoint = 0;        ///< 点对齐时的子点号
 };
 
+/// COLR 的一层（构件用）。
+struct ColorLayerSpec {
+    uint16_t glyphId = 0;       ///< 该层使用的字形号
+    uint16_t paletteIndex = 0;  ///< CPAL 调色板下标
+};
+
+/// COLR 的一个基字形（构件用）。
+struct ColorBaseSpec {
+    uint16_t glyphId = 0;                    ///< 基字形号
+    std::vector<ColorLayerSpec> layers;      ///< 该基字形的图层（自底向上）
+};
+
+/// 调色板颜色（构件用；**BGRA** 字节序，与 OpenType 一致）。
+struct PaletteColorSpec {
+    uint8_t blue = 0;
+    uint8_t green = 0;
+    uint8_t red = 0;
+    uint8_t alpha = 0;
+};
+
+/// CBDT 的一张字形位图（构件用）。
+struct ColorBitmapSpec {
+    uint16_t glyphId = 0;      ///< 字形号
+    uint16_t imageFormat = 17u;///< 17 = 小度量 + PNG；1 = 小度量 + 原始点阵
+    uint8_t width = 0;         ///< 像素宽
+    uint8_t height = 0;        ///< 像素高
+    int8_t bearingX = 0;       ///< 左边距（像素）
+    int8_t bearingY = 0;       ///< 上边距（像素，正值向上）
+    uint8_t advance = 0;       ///< 推进量（像素）
+    std::vector<uint8_t> payload;  ///< PNG 字节或原始点阵字节
+};
+
 /// 大端写入辅助。
 void putU8(std::vector<uint8_t>* out, uint8_t value);
 void putU16(std::vector<uint8_t>* out, uint16_t value);
 void putU32(std::vector<uint8_t>* out, uint32_t value);
 void putI16(std::vector<uint8_t>* out, int16_t value);
 void putI32(std::vector<uint8_t>* out, int32_t value);
-
 /// 就地改写大端 u16（对抗路径按偏移打坏字段）。
 void patchU16(std::vector<uint8_t>* bytes, size_t offset, uint16_t value);
 
@@ -100,6 +134,10 @@ struct MiniFont {
     uint32_t glyfOffset = 0;
     uint32_t glyfLength = 0;
     uint32_t nameOffset = 0;
+    uint32_t colrOffset = 0;   ///< COLR 表偏移（0 = 无该表）
+    uint32_t cpalOffset = 0;   ///< CPAL 表偏移（0 = 无该表）
+    uint32_t cbdtOffset = 0;   ///< CBDT 表偏移（0 = 无该表）
+    uint32_t cblcOffset = 0;   ///< CBLC 表偏移（0 = 无该表）
     uint16_t numGlyphs = 0;              ///< 字形总数
     uint16_t chainFirstGlyph = 0;        ///< 复合链的首个字形号（0 = 无链）
     uint16_t chainLength = 0;            ///< 复合链长度
@@ -155,6 +193,40 @@ public:
     /// 截断到指定字节数。
     MiniFontBuilder& truncatedTo(size_t bytes);
 
+    /// ★ 加入**彩色表**（COLR v0 + CPAL + CBDT + CBLC）。
+    ///
+    /// 说明：默认构造出"教科书式"的彩色字体 —— 基字形 `kGlyphA` 有两层
+    ///       （下层 = `kGlyphNotdef`/调色板 0，上层 = `kGlyphA`/调色板 1），
+    ///       调色板两项，`kGlyphB` 在 ppem=16 的 strike 里有一张 PNG 位图。
+    MiniFontBuilder& withColorTables();
+
+    /// 只加入 COLR + CPAL（**不含**位图彩色）。
+    MiniFontBuilder& withColorLayersOnly();
+
+    /// 自定义 COLR 的基字形（须先调 `withColorLayersOnly` 或 `withColorTables`）。
+    MiniFontBuilder& withColorBases(const std::vector<ColorBaseSpec>& bases);
+
+    /// 自定义 CPAL 调色板（须先调 `withColorLayersOnly` 或 `withColorTables`）。
+    MiniFontBuilder& withPaletteColors(const std::vector<PaletteColorSpec>& colors);
+
+    /// 自定义 CBDT 位图（须先调 `withColorTables`）。
+    MiniFontBuilder& withColorBitmaps(const std::vector<ColorBitmapSpec>& bitmaps);
+
+    /// COLR 的版本号（1 ⇒ v1 的 Paint 子文法 ⇒ 本波**不支持**）。
+    MiniFontBuilder& withColrVersion(uint16_t version);
+
+    /// 把某个图层的调色板下标改成**越界**值（对抗路径）。
+    MiniFontBuilder& withBadPaletteIndex();
+
+    /// CBDT 字形位图的数据格式（17 = 小度量 + PNG；1 = 小度量 + 原始点阵）。
+    MiniFontBuilder& withBitmapImageFormat(uint16_t imageFormat);
+
+    /// CBLC strike 的每 em 像素数。
+    MiniFontBuilder& withBitmapPpem(uint8_t ppem);
+
+    /// CBLC strike 的位深（32 ⇒ BGRA 原始点阵）。
+    MiniFontBuilder& withBitmapBitDepth(uint8_t bitDepth);
+
     /// 拼装字体。
     MiniFont build() const;
 
@@ -181,6 +253,16 @@ private:
     bool overlap_ = false;
     bool shortLoca_ = false;
     size_t truncateTo_ = 0u;
+    bool colorTables_ = false;      ///< 加入彩色表（COLR/CPAL/CBDT/CBLC）
+    bool colorLayersOnly_ = false;  ///< 只加入 COLR + CPAL（无位图彩色）
+    uint16_t colrVersion_ = 0u;     ///< COLR 版本号
+    bool badPaletteIndex_ = false;  ///< 调色板下标越界（对抗路径）
+    uint16_t bitmapImageFormat_ = 17u;  ///< CBDT 字形位图格式
+    uint8_t bitmapPpem_ = 16u;      ///< CBLC strike 的 ppem
+    uint8_t bitmapBitDepth_ = 32u;  ///< CBLC strike 的位深
+    std::vector<ColorBaseSpec> colorBases_;
+    std::vector<PaletteColorSpec> paletteColors_;
+    std::vector<ColorBitmapSpec> colorBitmaps_;
 };
 
 }  // namespace xguitest

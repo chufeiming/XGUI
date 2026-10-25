@@ -7,12 +7,14 @@
  *  版权:   Copyright (c) 2026 XGUI Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **轮廓表必须惰性解析**：字体文件是外部不可信输入，"打开字体"要在分配
- *      之前把限额查清（12 篇 §2.3），而"读一个字形的轮廓"才是重活。故本模块
+ *      **轮廓表与彩色表必须惰性解析**：字体文件是外部不可信输入，"打开字体"要在
+ *      分配之前把限额查清（12 篇 §2.3），而"读一个字形的轮廓"才是重活。故本模块
  *      把解析切成两段：`open()` 只做 sfnt 头 + 表目录 + head/hhea/maxp/cmap
  *      （+ 可选 name/post/OS2），`outlineOf()` 首次被调用时才解析 loca+glyf
- *      （06 篇 §2.3 的边界）。`outlinesParsed()` / `metricsParsed()` 把这条
- *      边界做成**可观测**的事实，测试据此断言"打开时确实没付轮廓的代价"。
+ *      （06 篇 §2.3 的边界）。**彩色表（COLR/CPAL/CBDT/CBLC）同样惰性**——彩色是
+ *      **渲染期**能力（06 篇 §3.5），不查彩色的字体不该为它付费。
+ *      `outlinesParsed()` / `metricsParsed()` / `colorParsed()` 把这条边界做成
+ *      **可观测**的事实，测试据此断言"打开时确实没付轮廓的代价"。
  *
  *      **错误必须可定位**：解析失败要报出**文件绝对字节偏移**（不是表内相对
  *      偏移），宿主据此能直接跳到损坏处。公共面 `XgTextErrorInfo` 已有
@@ -34,6 +36,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W-F 字体引擎组：TrueType 解析与字形轮廓提取）
+ *      2026-10-25  rev2  **彩色字体（COLR/CPAL/CBDT/CBLC）内部模型**：新增
+ *                      `ColorLayer` / `PaletteColor` / `ColorBitmap` 三个结构体
+ *                      与 `colorSourceOf` / `colorLayersOf` / `colorPaletteOf` /
+ *                      `colorBitmapOf` 四个入口（**惰性**解析，与轮廓表同一边界）。
  *============================================================================*/
 #ifndef XGUI_TEXT_INTERNAL_FONTENGINE_H
 #define XGUI_TEXT_INTERNAL_FONTENGINE_H
@@ -89,6 +95,38 @@ struct GlyphOutline {
     int32_t yMax = 0;   ///< 墨迹盒上（字体单位）
 };
 
+/// 彩色字形的一个图层（COLR v0 的一层）。
+///
+/// 说明：COLR v0 的图层只有"字形号 + 调色板下标"两项（**没有**裁剪盒，也没有
+/// Paint 形态）⇒ 模型只承载这两项；v1 的 Paint 子文法**本波不实现**。
+struct ColorLayer {
+    uint32_t glyphId = 0;       ///< 该层使用的字形号（单色轮廓）
+    uint16_t paletteIndex = 0;  ///< CPAL 调色板下标
+};
+
+/// 调色板颜色项（CPAL；**BGRA** 字节序，与 OpenType 一致）。
+struct PaletteColor {
+    uint8_t blue = 0;
+    uint8_t green = 0;
+    uint8_t red = 0;
+    uint8_t alpha = 0;
+};
+
+/// 彩色字形位图（CBDT/CBLC 里的一张字形位图）。
+///
+/// 说明：`data` **借用**字体字节（不拷贝）⇒ 随 face 存活期间有效。
+struct ColorBitmap {
+    const uint8_t* data = nullptr;  ///< borrowed：位图数据
+    uint32_t dataSize = 0;          ///< 数据字节数
+    int32_t  width = 0;             ///< 像素宽
+    int32_t  height = 0;            ///< 像素高
+    int32_t  bearingX = 0;          ///< 相对字形原点的左偏移（像素）
+    int32_t  bearingY = 0;          ///< 相对字形原点的上偏移（像素）
+    int32_t  advance = 0;           ///< 推进量（像素）
+    XgGlyphBitmapFormat format = XG_GLYPH_BITMAP_NONE;  ///< 数据格式
+    uint32_t ppem = 0;              ///< 所属 strike 的每 em 像素数
+};
+
 /// TrueType face（内部模型：一次解析的产物）。
 ///
 /// 说明：只支持 TrueType 轮廓（glyf+loca）。CFF/CFF2（'OTTO' 头）本波
@@ -132,11 +170,54 @@ public:
     /// 是否含 glyf+loca（TrueType 轮廓表齐备）。
     bool hasOutlineTables() const;
 
+    /// 字形的彩色来源（**首次调用时解析 COLR/CPAL/CBDT/CBLC**）。
+    /// @param[in]  glyphId    字形号。
+    /// @param[out] outSource  彩色来源（失败时不写）。
+    /// @param[out] outErr     错误记录（可为 nullptr）。
+    /// @return XG_OK 成功；XG_RANGE 字形号越界；XG_TEXT_FONT_PARSE 彩色表非法。
+    /// @note 字体**没有**彩色表时返回成功且 *outSource == XG_GLYPH_COLOR_NONE。
+    XgStatus colorSourceOf(uint32_t glyphId, XgGlyphColorSource* outSource,
+                           FontEngineError* outErr);
+
+    /// 取彩色字形的图层（COLR v0）。
+    /// @param[in]  glyphId    字形号。
+    /// @param[out] outLayers  图层列表（**自底向上**的 z 序；失败时不写）。
+    /// @param[out] outErr     错误记录（可为 nullptr）。
+    /// @return XG_OK 成功（该字形无图层时列表为空）；XG_RANGE 字形号越界；
+    ///         XG_TEXT_FONT_PARSE 彩色表非法。
+    XgStatus colorLayersOf(uint32_t glyphId, std::vector<ColorLayer>* outLayers,
+                            FontEngineError* outErr);
+
+    /// 取字体的调色板（CPAL）。
+    /// @param[out] outColors  颜色列表（失败时不写）。
+    /// @param[out] outErr     错误记录（可为 nullptr）。
+    /// @return XG_OK 成功（无 CPAL 时列表为空）；XG_TEXT_FONT_PARSE 表非法。
+    XgStatus colorPaletteOf(std::vector<PaletteColor>* outColors, FontEngineError* outErr);
+
+    /// 取彩色字形的位图（CBDT/CBLC；按 ppem 最接近选 strike）。
+    /// @param[in]  glyphId    字形号。
+    /// @param[in]  pixelSize  期望的像素尺寸（设备像素；> 0）。
+    /// @param[out] outBitmap  位图（失败时不写）。
+    /// @param[out] outErr     错误记录（可为 nullptr）。
+    /// @return XG_OK 成功；XG_RANGE 字形号越界；XG_NOT_FOUND 该字形无位图；
+    ///         XG_TEXT_FONT_PARSE 位图表非法。
+    XgStatus colorBitmapOf(uint32_t glyphId, uint32_t pixelSize, ColorBitmap* outBitmap,
+                            FontEngineError* outErr);
+
     /// 轮廓表是否已解析（惰性边界的可观测证据）。
     bool outlinesParsed() const { return outlinesParsed_; }
 
     /// hmtx 是否已解析（惰性边界的可观测证据）。
     bool metricsParsed() const { return metricsParsed_; }
+
+    /// 彩色表是否已解析（惰性边界的可观测证据）。
+    bool colorParsed() const { return colorParsed_; }
+
+    /// 最近一次**彩色表**解析失败的定位信息（内部模型）。
+    ///
+    /// 说明：彩色表是**惰性**解析的 ⇒ 打开字体时没有失败记录 ⇒ 失败发生在
+    ///   第一次彩色查询时 ⇒ 这条记录是"那次失败"的证据（12 篇 §3「失败可定位」）。
+    const FontEngineError& colorError() const { return colorError_; }
 
     uint32_t unitsPerEm() const { return unitsPerEm_; }   ///< 每 em 格数
     int32_t  ascender() const { return ascender_; }       ///< ascent（字体单位）
@@ -163,6 +244,9 @@ private:
 
     /// 惰性解析 hmtx。
     XgStatus ensureMetrics(FontEngineError* outErr);
+
+    /// 惰性解析彩色表（COLR/CPAL/CBDT/CBLC）。
+    XgStatus ensureColor(FontEngineError* outErr);
 
     /// 解析 cmap（格式 4/6/12；部分子表非法 ⇒ 跳过该子表）。
     XgStatus parseCmap(FontEngineError* outErr);
@@ -192,6 +276,9 @@ private:
     std::vector<int32_t>  advances_;   ///< 惰性：各字形推进量
     std::vector<int32_t>  lsbs_;       ///< 惰性：各字形左边距
     std::string family_;               ///< 家族名（name 表）
+    std::map<uint32_t, std::vector<ColorLayer>> colrLayers_;  ///< 惰性：基字形 → 图层
+    std::vector<PaletteColor> cpal_;    ///< 惰性：CPAL 调色板
+    std::map<uint32_t, std::vector<ColorBitmap>> cbdtIndex_;  ///< 惰性：字形号 → 各 strike 的位图
     uint32_t unitsPerEm_ = 1000u;
     uint32_t numGlyphs_ = 0u;
     uint32_t weightClass_ = 400u;
@@ -204,6 +291,8 @@ private:
     int16_t  indexToLocFormat_ = 0;
     bool     outlinesParsed_ = false;
     bool     metricsParsed_ = false;
+    bool     colorParsed_ = false;
+    FontEngineError colorError_;  ///< 最近一次彩色表解析失败（惰性 ⇒ 可能为空）
 };
 
 }  // namespace text

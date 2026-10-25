@@ -23,7 +23,8 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、draw/path
  *  导出:   XgFontFormat、XgFontStyle、XgFontWeight、XgFontStretch、
- *          XgGlyphColorSource、XgTextErrorKind、XgFontDesc、XgFontMetrics、
+ *          XgGlyphColorSource、XgGlyphBitmapFormat、XgTextErrorKind、
+ *          XgFontDesc、XgFontMetrics、
  *          XgFontVariation、XgTextErrorInfo、XgFont_AskDesc/AskMetrics/
  *          AskGlyphId/AskCoverage/AskColorSource/AskVariations/
  *          AskEmbeddingRights/AskErrorInfo、XgFont_AskCapabilities/
@@ -50,6 +51,11 @@
  *      2026-10-23  rev4  **注释级订正**（零 ABI 改动）：「内核不执行文件系统
  *                      IO」的出处由「12 篇 §7」（实为「隐私」章）改为
  *                      **01 篇 §8**（最小权限：内核不执行文件系统/网络操作）。
+ *      2026-10-25  rev5  **纯追加**（W-COLOR 彩色字体 COLR/CBDT）：新增枚举
+ *                      `XgGlyphBitmapFormat`（彩色位图的**数据格式**：PNG /
+ *                      原始 BGRA ⇒ **无 JPEG**，OpenType 无该形态）⇒ 与既有
+ *                      `XgGlyphColorSource`（来源）同族互补。
+ *                      **不改任何既有签名 / 枚举值 / 结构体字段**。
  *============================================================================*/
 #ifndef XGUI_TEXT_FONT_H
 #define XGUI_TEXT_FONT_H
@@ -144,6 +150,17 @@ typedef enum XgGlyphColorSource {
     XG_GLYPH_COLOR_BITMAP = 2,  ///< CBDT / CBLC 或 sbix 位图
     XG_GLYPH_COLOR_SVG    = 3   ///< SVG 表
 } XgGlyphColorSource;
+
+/// 彩色位图的数据格式 [STABLE]
+/// 说明：与 `XgGlyphColorSource` 同族——彩色来源说"从哪来"，本枚举说"字节怎么解"
+///       （解码属 L2 绘制层；L3 只交付**原始字节**与格式标签，不做图像解码）。
+/// ⚠ **没有 JPEG**：OpenType 的 EBDT/CBDT 字形位图格式里**不存在** JPEG 形态
+///       （现行规范只定义 PNG 形态 17/18/19 与原始点阵形态 1/2/5/6/7）。
+typedef enum XgGlyphBitmapFormat {
+    XG_GLYPH_BITMAP_NONE = 0,  ///< 无位图
+    XG_GLYPH_BITMAP_PNG  = 1,  ///< PNG（OpenType CBDT 字形位图格式 17/18/19）
+    XG_GLYPH_BITMAP_RAW  = 2   ///< 原始 BGRA（OpenType CBDT 字形位图格式 1/2/5/6/7，bitDepth=32）
+} XgGlyphBitmapFormat;
 
 /// 字体解析错误类别 [STABLE]
 typedef enum XgTextErrorKind {
@@ -261,8 +278,16 @@ XgStatus XgFont_AskCoverage(XgFont font, const uint32_t* codepoints, int32_t cou
  * @retval XG_BAD_PARAM    out 为空。
  * @retval XG_STALE_HANDLE 字体句柄悬空。
  * @retval XG_RANGE        glyphId 超出该字体的字形范围。
+ * @retval XG_UNSUPPORTED  字体含本层不支持的彩色格式（如 COLR v1 的 Paint 子文法）。
+ * @retval XG_TEXT_FONT_PARSE 彩色表结构非法（字节偏移经 `XgFont_AskErrorInfo` 取回）。
+ * @retval XG_TEXT_FONT_LIMIT 彩色表记录数触限额（限额在分配之前检查）。
  * @note 单色字形返回 `XG_GLYPH_COLOR_NONE`；彩色能力需渲染侧显式开启
  *       （06 篇 §3.3）。
+ * @note **本接口是能力查询，不受 `XG_TEXT_FLAG_COLOR_GLYPH` 约束**（恒如实回答）；
+ *       开关只作用于**取资源**的 `XgGlyph_AskColorLayers` / `AskColorPalette` /
+ *       `AskColorBitmap` 三个导出（渲染层先问来源、再按开关取资源）。
+ * @note 本层只认 **COLR v0 / CPAL / CBDT / CBLC**；含 `SVG ` / `sbix` 表的字体
+ *       本层**不返回** `XG_GLYPH_COLOR_SVG`（该枚举值当前不可达）。
  */
 XgStatus XgFont_AskColorSource(XgFont font, uint32_t glyphId, XgGlyphColorSource* out);
 
@@ -301,6 +326,8 @@ XgStatus XgFont_AskEmbeddingRights(XgFont font, uint32_t* outFlags);
  * @retval XG_BAD_PARAM    out 为空。
  * @retval XG_STALE_HANDLE 字体句柄悬空。
  * @note 无失败记录时 `kind` 为 `XG_TEXT_ERROR_NONE`、`byteOffset` 为 -1。
+ * @note **彩色表是惰性解析的** ⇒ 打开字体时没有失败记录；失败发生在**第一次
+ *       彩色查询**时 ⇒ 本接口会报出那次失败的类别、**字节偏移**与**表名**。
  * @see XgTextErrorInfo
  */
 XgStatus XgFont_AskErrorInfo(XgFont font, XgTextErrorInfo* out);

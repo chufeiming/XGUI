@@ -1843,6 +1843,9 @@ XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_MEDIUM	500
 XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_NORMAL	400
 XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_SEMI_BOLD	600
 XGUI/Text/Font.h	ENUM	XgFontWeight	XG_FONT_WEIGHT_THIN	100
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_NONE	0
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_PNG	1
+XGUI/Text/Font.h	ENUM	XgGlyphBitmapFormat	XG_GLYPH_BITMAP_RAW	2
 XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_BITMAP	2
 XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_LAYERS	1
 XGUI/Text/Font.h	ENUM	XgGlyphColorSource	XG_GLYPH_COLOR_NONE	0
@@ -1933,10 +1936,30 @@ XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Get	XgGlyphCache* cache, const XgGlyphKey* k
 XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Invalidate	XgGlyphCache* cache, XgFont font
 XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Open	XgGlyphCacheKind kind, uint32_t maxBytes, XgGlyphCache** out
 XGUI/Text/Glyph.h	FUNC	XgGlyphCache_Prefetch	XgGlyphCache* cache, const XgGlyphKey* base, const uint32_t* glyphIds, int32_t count
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorBitmap	XgFont font, uint32_t glyphId, float pixelSize, uint32_t flags, XgColorBitmap* out
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorLayers	XgFont font, uint32_t glyphId, uint32_t flags, XgColorLayer* out, int32_t max, int32_t* outCount
+XGUI/Text/Glyph.h	FUNC	XgGlyph_AskColorPalette	XgFont font, uint32_t flags, XgColorPaletteEntry* out, int32_t max, int32_t* outCount
 XGUI/Text/Glyph.h	FUNC	XgGlyph_Rasterize	XgFont font, uint32_t glyphId, const XgGlyphRasterParams* params, XgGlyphBitmap* out, XgArena* arena
 XGUI/Text/Glyph.h	MACRO	XG_GLYPH_ATLAS_DIM	2048
 XGUI/Text/Glyph.h	MACRO	XG_GLYPH_ATLAS_MAX_BYTES	67108864
 XGUI/Text/Glyph.h	MACRO	XG_GLYPH_CACHE_MAX_BYTES	33554432
+XGUI/Text/Glyph.h	MACRO	XG_TEXT_FLAG_COLOR_GLYPH	0x00000001u
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	advance	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	data	const uint8_t*
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	dataSize	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	format	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	height	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	left	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	ppem	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	top	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorBitmap	width	int32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	_pad	uint16_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	glyphId	uint32_t
+XGUI/Text/Glyph.h	STRUCT	XgColorLayer	paletteIndex	uint16_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	alpha	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	blue	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	green	uint8_t
+XGUI/Text/Glyph.h	STRUCT	XgColorPaletteEntry	red	uint8_t
 XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	coverage	const uint8_t*
 XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	height	int32_t
 XGUI/Text/Glyph.h	STRUCT	XgGlyphBitmap	left	int32_t

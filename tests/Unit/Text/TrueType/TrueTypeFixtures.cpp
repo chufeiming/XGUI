@@ -22,6 +22,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W-F 字体引擎组：TrueType 解析测试资产）
+ *      2026-10-25  rev2  **彩色表构件**（W-COLOR）：COLR v0 / CPAL / CBDT /
+ *                CBLC 的构建器与旋钮。★ 规范订正：CBDT 字形位图**数据块内没有
+ *                格式字节**（格式在 CBLC 的 IndexSubtable 头）；CPAL 的颜色记录
+ *                与调色板记录必须**落在自己声明的偏移上**。
  *============================================================================*/
 #include "Unit/Text/TrueType/TrueTypeFixtures.h"
 
@@ -299,6 +303,185 @@ std::vector<uint8_t> buildPost() {
     return out;
 }
 
+/// CPAL 表（版本 0；第 0 号调色板 = 给定的颜色序列）。
+///
+/// 布局：u16 version / u16 numPaletteEntries / u16 numPalettes / u16
+///       numColorRecords / u32 colorRecordsArrayOffset / u32
+///       paletteRecordsArrayOffset，随后是**颜色记录**（BGRA）与**调色板记录**。
+///       ⚠ 两个偏移必须与实际写入位置一致（引擎按偏移取用，不按顺序）。
+std::vector<uint8_t> buildCpal(const std::vector<PaletteColorSpec>& colors) {
+    const uint16_t entries = static_cast<uint16_t>(colors.size());
+    const uint32_t headerSize = 16u;  /* u16 × 4 + u32 × 2 */
+    const uint32_t colorOffset = headerSize;
+    const uint32_t paletteOffset = colorOffset + entries * 4u;
+    std::vector<uint8_t> out;
+    putU16(&out, 0);          // version
+    putU16(&out, entries);    // numPaletteEntries
+    putU16(&out, 1);          // numPalettes
+    putU16(&out, entries);    // numColorRecords
+    putU32(&out, colorOffset);
+    putU32(&out, paletteOffset);
+    // ── 颜色记录（BGRA），落在 colorOffset 上 ────────────────────────────────
+    for (size_t i = 0; i < colors.size(); ++i) {
+        putU8(&out, colors[i].blue);
+        putU8(&out, colors[i].green);
+        putU8(&out, colors[i].red);
+        putU8(&out, colors[i].alpha);
+    }
+    // ── 调色板记录，落在 paletteOffset 上 ───────────────────────────────────
+    putU16(&out, 0);          // 第 0 号调色板的起始颜色记录下标
+    return out;
+}
+
+/// COLR 表（**v0**：基字形记录 + 图层记录）。
+///
+/// 布局：u16 version / u16 numBaseGlyphRecords / u32 baseGlyphRecordsOffset /
+///       u32 layerRecordsOffset / u16 numLayerRecords，随后是两类记录。
+std::vector<uint8_t> buildColr(uint16_t version, const std::vector<ColorBaseSpec>& bases) {
+    size_t layerCount = 0;
+    for (size_t i = 0; i < bases.size(); ++i) {
+        layerCount += bases[i].layers.size();
+    }
+    const uint16_t baseCount = static_cast<uint16_t>(bases.size());
+    const uint16_t layers = static_cast<uint16_t>(layerCount);
+    const uint32_t headerSize = 14u;
+    const uint32_t baseOffset = headerSize;
+    const uint32_t layerOffset = baseOffset + baseCount * 6u;
+    std::vector<uint8_t> out;
+    putU16(&out, version);
+    putU16(&out, baseCount);
+    putU32(&out, baseOffset);
+    putU32(&out, layerOffset);
+    putU16(&out, layers);
+    uint16_t firstLayer = 0;
+    for (size_t i = 0; i < bases.size(); ++i) {
+        putU16(&out, bases[i].glyphId);
+        putU16(&out, firstLayer);
+        putU16(&out, static_cast<uint16_t>(bases[i].layers.size()));
+        firstLayer = static_cast<uint16_t>(firstLayer + bases[i].layers.size());
+    }
+    for (size_t i = 0; i < bases.size(); ++i) {
+        for (size_t k = 0; k < bases[i].layers.size(); ++k) {
+            putU16(&out, bases[i].layers[k].glyphId);
+            putU16(&out, bases[i].layers[k].paletteIndex);
+        }
+    }
+    return out;
+}
+
+/// 字形位图数据块里的**度量尺寸**（OpenType 1.9.1 CBDT/EBDT）。
+///
+/// 说明：格式 17/1/2 = 小度量（5 字节）、18/6/7 = 大度量（8 字节）；
+///       19/5 的度量在 CBLC 里 ⇒ 本夹具不产出这两种格式。
+uint32_t colorMetricsSize(uint16_t imageFormat) {
+    switch (imageFormat) {
+        case 17u:
+        case 1u:
+        case 2u:
+            return 5u;
+        case 18u:
+        case 6u:
+        case 7u:
+            return 8u;
+        default:
+            return 0u;
+    }
+}
+
+/// 字形位图数据块是否带 `dataLen`（u32）前缀（PNG 形态才有）。
+bool colorHasDataLen(uint16_t imageFormat) {
+    return imageFormat == 17u || imageFormat == 18u || imageFormat == 19u;
+}
+
+/// CBDT 表（版本 3.0；字形位图数据紧跟表头）。
+///
+/// 说明：**数据块里没有 imageFormat 字节** —— 格式号在 CBLC 的 IndexSubtable 头
+///       （OpenType 1.9.1 CBDT）⇒ 本夹具只写「度量 + [dataLen] + 载荷」。
+///       载荷长度由 `sbitOffsets` 差值给出（IndexSubtable 格式 1）。
+std::vector<uint8_t> buildCbdt(const std::vector<ColorBitmapSpec>& bitmaps) {
+    std::vector<uint8_t> out;
+    putU16(&out, 3);  // majorVersion
+    putU16(&out, 0);  // minorVersion
+    for (size_t i = 0; i < bitmaps.size(); ++i) {
+        const ColorBitmapSpec& spec = bitmaps[i];
+        const uint32_t metricsSize = colorMetricsSize(spec.imageFormat);
+        if (metricsSize >= 5u) {
+            putU8(&out, spec.height);
+            putU8(&out, spec.width);
+            putU8(&out, static_cast<uint8_t>(spec.bearingX));
+            putU8(&out, static_cast<uint8_t>(spec.bearingY));
+            putU8(&out, spec.advance);
+        }
+        if (metricsSize == 8u) {
+            /* 大度量多三项（纵向）。 */
+            putU8(&out, 0);
+            putU8(&out, 0);
+            putU8(&out, spec.advance);
+        }
+        if (colorHasDataLen(spec.imageFormat)) {
+            putU32(&out, static_cast<uint32_t>(spec.payload.size()));
+        }
+        out.insert(out.end(), spec.payload.begin(), spec.payload.end());
+    }
+    return out;
+}
+
+/// CBLC 表（版本 3.0；一个 strike + 一个 IndexSubtable 记录 + 格式 1 子表）。
+///
+/// 布局：u16 major / u16 minor / u32 numSizes，随后 BitmapSize[1]（48 字节）、
+///       IndexSubtableList（记录 + 格式 1 子表）。
+std::vector<uint8_t> buildCblc(const std::vector<ColorBitmapSpec>& bitmaps, uint8_t ppem,
+                               uint8_t bitDepth) {
+    const uint32_t headerSize = 8u;
+    const uint32_t bitmapSizeSize = 48u;
+    const uint32_t listOffset = headerSize + bitmapSizeSize;
+    const uint32_t recordSize = 8u;
+    const uint32_t subtableHeaderSize = 8u;
+    const uint32_t numOffsets = static_cast<uint32_t>(bitmaps.size()) + 1u;
+    const uint32_t listSize = recordSize + subtableHeaderSize + numOffsets * 4u;
+
+    std::vector<uint8_t> out;
+    putU16(&out, 3);  // majorVersion
+    putU16(&out, 0);  // minorVersion
+    putU32(&out, 1);  // numSizes
+    // ── BitmapSize[0] ────────────────────────────────────────────────────────
+    putU32(&out, listOffset);   // indexSubtableListOffset
+    putU32(&out, listSize);     // indexSubtableListSize
+    putU32(&out, 1);            // numberOfIndexSubtables
+    putU32(&out, 0);            // colorRef
+    for (int i = 0; i < 24; ++i) {
+        putU8(&out, 0);  // hori + vert 两段 SbitLineMetrics（各 12 字节）
+    }
+    const uint16_t firstGlyph = bitmaps.empty() ? 0u : bitmaps.front().glyphId;
+    const uint16_t lastGlyph = bitmaps.empty() ? 0u : bitmaps.back().glyphId;
+    putU16(&out, firstGlyph);
+    putU16(&out, lastGlyph);
+    putU8(&out, ppem);       // ppemX
+    putU8(&out, ppem);       // ppemY
+    putU8(&out, bitDepth);   // bitDepth
+    putU8(&out, 1);          // flags（水平度量）
+    // ── IndexSubtableList ───────────────────────────────────────────────────
+    putU16(&out, firstGlyph);
+    putU16(&out, lastGlyph);
+    putU32(&out, recordSize);  // IndexSubtable 相对列表起点的偏移
+    putU16(&out, 1);           // indexFormat = 1（u32 偏移数组）
+    putU16(&out, bitmaps.empty() ? 17u
+                                 : static_cast<uint16_t>(bitmaps.front().imageFormat));
+    putU32(&out, 4);  // imageDataOffset（相对 CBDT 表起点 = 表头之后）
+    uint32_t cursor = 0u;
+    for (size_t i = 0; i < bitmaps.size(); ++i) {
+        putU32(&out, cursor);
+        const ColorBitmapSpec& spec = bitmaps[i];
+        /* 数据块长度 = 度量 + [dataLen] + 载荷（**不含**格式字节）。 */
+        const uint32_t blockSize = colorMetricsSize(spec.imageFormat) +
+                                   (colorHasDataLen(spec.imageFormat) ? 4u : 0u) +
+                                   static_cast<uint32_t>(spec.payload.size());
+        cursor += blockSize;
+    }
+    putU32(&out, cursor);  // 末字形的结束偏移
+    return out;
+}
+
 }  // namespace
 
 void putU8(std::vector<uint8_t>* out, uint8_t value) {
@@ -520,6 +703,58 @@ MiniFontBuilder& MiniFontBuilder::truncatedTo(size_t bytes) {
     return *this;
 }
 
+MiniFontBuilder& MiniFontBuilder::withColorTables() {
+    colorTables_ = true;
+    colorLayersOnly_ = false;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withColorLayersOnly() {
+    colorTables_ = true;
+    colorLayersOnly_ = true;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withColorBases(const std::vector<ColorBaseSpec>& bases) {
+    colorBases_ = bases;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withPaletteColors(const std::vector<PaletteColorSpec>& colors) {
+    paletteColors_ = colors;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withColorBitmaps(const std::vector<ColorBitmapSpec>& bitmaps) {
+    colorBitmaps_ = bitmaps;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withColrVersion(uint16_t version) {
+    colrVersion_ = version;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withBadPaletteIndex() {
+    badPaletteIndex_ = true;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withBitmapImageFormat(uint16_t imageFormat) {
+    bitmapImageFormat_ = imageFormat;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withBitmapPpem(uint8_t ppem) {
+    bitmapPpem_ = ppem;
+    return *this;
+}
+
+MiniFontBuilder& MiniFontBuilder::withBitmapBitDepth(uint8_t bitDepth) {
+    bitmapBitDepth_ = bitDepth;
+    return *this;
+}
+
 MiniFont MiniFontBuilder::build() const {
     // ── 1. 字形表 ─────────────────────────────────────────────────────────
     std::vector<std::vector<uint8_t>> glyphs;
@@ -701,6 +936,90 @@ MiniFont MiniFontBuilder::build() const {
     post.tag = "post";
     post.data = buildPost();
     tables.push_back(post);
+
+    // ── 彩色表（COLR v0 + CPAL + CBDT + CBLC）──────────────────────────────
+    std::vector<ColorBaseSpec> colorBases = colorBases_;
+    std::vector<PaletteColorSpec> paletteColors = paletteColors_;
+    std::vector<ColorBitmapSpec> colorBitmaps = colorBitmaps_;
+    if (colorBases.empty()) {
+        /* 教科书式默认：基字形 kGlyphA 两层（下层 = kGlyphNotdef/调色板 0，
+           上层 = kGlyphA/调色板 1）。 */
+        ColorBaseSpec base;
+        base.glyphId = kGlyphA;
+        ColorLayerSpec lower;
+        lower.glyphId = kGlyphNotdef;
+        lower.paletteIndex = 0u;
+        ColorLayerSpec upper;
+        upper.glyphId = kGlyphA;
+        upper.paletteIndex = 1u;
+        base.layers.push_back(lower);
+        base.layers.push_back(upper);
+        colorBases.push_back(base);
+    }
+    if (paletteColors.empty()) {
+        PaletteColorSpec first;
+        first.blue = 0x10u;
+        first.green = 0x20u;
+        first.red = 0x30u;
+        first.alpha = 0xFFu;
+        PaletteColorSpec second;
+        second.blue = 0x40u;
+        second.green = 0x50u;
+        second.red = 0x60u;
+        second.alpha = 0x80u;
+        paletteColors.push_back(first);
+        paletteColors.push_back(second);
+    }
+    if (colorBitmaps.empty()) {
+        ColorBitmapSpec bitmap;
+        bitmap.glyphId = kGlyphB;
+        bitmap.imageFormat = bitmapImageFormat_;
+        bitmap.width = 8u;
+        bitmap.height = 9u;
+        bitmap.bearingX = 1;
+        bitmap.bearingY = 10;
+        bitmap.advance = 8u;
+        bitmap.payload.push_back(0x89u);
+        bitmap.payload.push_back(0x50u);  /* 'P' */
+        bitmap.payload.push_back(0x4Eu);  /* 'N' */
+        bitmap.payload.push_back(0x47u);  /* 'G' */
+        bitmap.payload.push_back(0x0Du);
+        bitmap.payload.push_back(0x0Au);
+        bitmap.payload.push_back(0x1Au);
+        bitmap.payload.push_back(0x0Au);
+        bitmap.payload.push_back(0x11u);
+        bitmap.payload.push_back(0x22u);
+        bitmap.payload.push_back(0x33u);
+        bitmap.payload.push_back(0x44u);
+        colorBitmaps.push_back(bitmap);
+    }
+    if (badPaletteIndex_) {
+        /* 对抗路径：把第一个图层的调色板下标改成越界值。 */
+        colorBases[0].layers[0].paletteIndex = 0xFFF0u;
+    }
+    if (colorTables_) {
+        TableBlob colr;
+        colr.tag = "COLR";
+        colr.data = buildColr(colrVersion_, colorBases);
+        tables.push_back(colr);
+
+        TableBlob cpal;
+        cpal.tag = "CPAL";
+        cpal.data = buildCpal(paletteColors);
+        tables.push_back(cpal);
+
+        if (!colorLayersOnly_) {
+            TableBlob cbdt;
+            cbdt.tag = "CBDT";
+            cbdt.data = buildCbdt(colorBitmaps);
+            tables.push_back(cbdt);
+
+            TableBlob cblc;
+            cblc.tag = "CBLC";
+            cblc.data = buildCblc(colorBitmaps, bitmapPpem_, bitmapBitDepth_);
+            tables.push_back(cblc);
+        }
+    }
     for (uint16_t i = 0; i < dummyTables_; ++i) {
         TableBlob dummy;
         char tag[5] = {'d', 'u', 'm', 'm', '\0'};
@@ -805,6 +1124,14 @@ MiniFont MiniFontBuilder::build() const {
             font.glyfLength = static_cast<uint32_t>(tables[i].data.size());
         } else if (tag == "name") {
             font.nameOffset = offsets[i];
+        } else if (tag == "COLR") {
+            font.colrOffset = offsets[i];
+        } else if (tag == "CPAL") {
+            font.cpalOffset = offsets[i];
+        } else if (tag == "CBDT") {
+            font.cbdtOffset = offsets[i];
+        } else if (tag == "CBLC") {
+            font.cblcOffset = offsets[i];
         }
         if (!outOfRangeTag_.empty() && tag == outOfRangeTag_) {
             patchU32(&bytes, rec + 8, static_cast<uint32_t>(fileSize + 100u));

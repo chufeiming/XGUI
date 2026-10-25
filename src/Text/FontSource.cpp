@@ -40,6 +40,10 @@
  *                      复用槽位时若不重置 `dbOwned`，复用出来的**宿主注入**
  *                      字体会被误判成"库持有"⇒ `XgFont_Close` 恒返回
  *                      `XG_UNSUPPORTED` ⇒ 该字体**谁都关不掉**（字体泄漏）。
+ *      2026-10-25  rev5  **彩色字体查询需要 face 视图**：新增 `resolveFontAny`
+ *                      （注入表优先、库表兜底的**统一解析入口**）⇒ 彩色查询
+ *                      （`XgFont_AskColorSource` / `XgGlyph_AskColor*`）与既有
+ *                      查询面共用同一条解析路径，不再各写一份。
  *============================================================================*/
 #include "Text/Internal/FontSource.h"
 
@@ -306,6 +310,38 @@ void recordOpenFailure(const FontEngineError& err) {
         slot.tableTag[i] = err.tableTag[i];
     }
     slot.tableTag[4] = '\0';
+}
+
+XgStatus resolveFontAny(XgHandle font, InjectedFont** outInjected, FontFace** outFace) {
+    if (outInjected != nullptr) {
+        *outInjected = nullptr;
+    }
+    if (outFace != nullptr) {
+        *outFace = nullptr;
+    }
+    InjectedFont* injected = injectedFonts().resolve(font);
+    if (injected != nullptr) {
+        if (XgThread_Current() != injected->owner) {
+            return XG_WRONG_THREAD;  /* 字体对象绑定创建线程 */
+        }
+        if (outInjected != nullptr) {
+            *outInjected = injected;
+        }
+        return XG_OK;
+    }
+    if (outFace == nullptr) {
+        /* 调用方**只**关心注入字体 ⇒ 库内字体路径不产出 face，但仍要判
+           悬空与线程亲和（否则一个已关闭的句柄会被当成"库内字体"）。 */
+        FontFace* face = fontRegistry().resolve(font);
+        if (face == nullptr) {
+            return XG_STALE_HANDLE;
+        }
+        if (XgThread_Current() != face->owner) {
+            return XG_WRONG_THREAD;
+        }
+        return XG_OK;
+    }
+    return resolveFontFace(font, outFace);
 }
 
 bool describeFace(XgHandle handle, FaceView* out) {

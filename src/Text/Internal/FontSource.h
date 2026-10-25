@@ -33,6 +33,9 @@
  *      2026-10-23  rev1  初版（批次 6 议题一：宿主注入字体源）
  *      2026-10-23  rev2  注入字体新增「**库持有**」标记（`markDbOwned`）＋
  *                      失败记录槽改为**线程局部**（公共面承诺兑现）。
+ *      2026-10-25  rev3  新增 `resolveFontAny`（两种字体实现的**统一解析入口**）：
+ *                      原先只有 `Font.cpp` 内部有 ⇒ 彩色字形查询（Glyph.cpp）
+ *                      需要同一套分流与线程亲和校验 ⇒ 上收到本内部头。
  *============================================================================*/
 #ifndef XGUI_TEXT_INTERNAL_FONTSOURCE_H
 #define XGUI_TEXT_INTERNAL_FONTSOURCE_H
@@ -147,6 +150,16 @@ struct FaceView {
     XgFontWeight weight = XG_FONT_WEIGHT_NORMAL;  ///< 权重度
     XgFontStretch stretch = XG_FONT_STRETCH_NORMAL;///< 拉伸度
 };
+
+/// 解析字体句柄（**两种字体实现统一入口**）。
+///
+/// 说明：注入字体与库内字体的**槽位空间不相交** ⇒ `resolve` 互不命中 ⇒
+///       这里按"先注入表、后库表"的顺序分流即可，不会出现"两处都能解析"的歧义。
+/// @param[in]  font        字体句柄。
+/// @param[out] outInjected 注入的 TrueType 字体（可为 nullptr ⇒ 未命中）。
+/// @param[out] outFace     库内位图字体（可为 nullptr ⇒ 未命中）。
+/// @return XG_OK 成功；XG_STALE_HANDLE 悬空；XG_WRONG_THREAD 跨线程。
+XgStatus resolveFontAny(XgHandle font, InjectedFont** outInjected, FontFace** outFace);
 
 /// 取 face 的描述视图（两种字体实现的统一入口）。
 /// @param[in]  handle face 句柄。

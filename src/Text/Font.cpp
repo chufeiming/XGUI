@@ -20,12 +20,15 @@
  *        · 库内字体格式是 XGBF1（自研位图字体，见 FontStore.h），**不含
  *          OpenType 表** ⇒
  *          - 可变轴：无 `fvar` ⇒ `XgFont_AskVariations` 恒返回 0 条轴；
- *          - 彩色：无 COLR/CPAL/CBDT/sbix/SVG ⇒ `XgFont_AskColorSource`
+ *          - 彩色：无 COLR/CPAL/CBDT/CBLC ⇒ `XgFont_AskColorSource`
  *            恒返回 `XG_GLYPH_COLOR_NONE`；
  *          - 嵌入权限：取自字体字节的 `fsType` 字段（缺失时按"禁止嵌入"的
  *            保守默认处理）。
- *        · 注入的 TrueType 字体：无 `fvar`/COLR 解析 ⇒ 同样返回 0 条轴与
- *          单色；**下划线/删除线位置未解析** ⇒ 度量里恒为 0。
+ *        · 注入的 TrueType 字体：可变轴仍无 `fvar` 解析 ⇒ 0 条轴；
+ *          **下划线/删除线位置未解析** ⇒ 度量里恒为 0；**彩色已解析**
+ *          （COLR v0 / CPAL / CBDT+CBLC）⇒ `XgFont_AskColorSource` 如实回答
+ *          `LAYERS` / `BITMAP` / `NONE`（彩色资源的**取用**在
+ *          `XgGlyph_AskColor*` 那组接口上，见 Glyph.h）。
  *        · `XgFont_AskDesc` 返回的 `sizePx` **恒为 0**：字体不携带字号，
  *          调用方必须自行填入目标字号再交给匹配/排版接口。
  *
@@ -47,6 +50,12 @@
  *                      议题一）：句柄解析按"注入字体 / 库内字体"分流 ⇒ 同一套
  *                      `XgFont_Ask*` 对两者都可用；度量/字形号/覆盖/彩色/
  *                      可变轴/嵌入权限/错误信息按各自数据源如实给出。
+ *      2026-10-25  rev4  **彩色字体（COLR/CBDT）**：`XgFont_AskColorSource`
+ *                      对注入的 TrueType 字体**如实回答**彩色来源
+ *                      （`LAYERS` / `BITMAP` / `NONE`）；彩色表结构非法 ⇒
+ *                      **响亮失败**（`XG_TEXT_FONT_PARSE` / `XG_TEXT_FONT_LIMIT`）
+ *                      且**不写出参**；COLR v1（Paint 子文法，本波未实现）⇒
+ *                      MILD 的 `XG_UNSUPPORTED`。
  *============================================================================*/
 #include "XGUI/Text/Font.h"
 
@@ -59,52 +68,13 @@
 #include "Text/Internal/FontSource.h"
 #include "Text/Internal/FontStore.h"
 
-namespace {
-
-/// 解析字体句柄并校验线程亲和（内部公共实现见 FontStore.h）。
-/// @return XG_OK 成功；XG_STALE_HANDLE 悬空；XG_WRONG_THREAD 跨线程。
-XgStatus resolveFont(XgFont font, xgui::text::FontFace** outFace) {
-    return xgui::text::resolveFontFace(font, outFace);
-}
-
-/// 解析字体句柄（**两种字体实现统一入口**）。
-///
-/// 说明：注入字体与库内字体的**槽位空间不相交** ⇒ `resolve` 互不命中 ⇒
-/// 这里按"先注入表、后库表"的顺序分流即可，不会出现"两处都能解析"的歧义。
-/// @param[in]  font        字体句柄。
-/// @param[out] outInjected 注入的 TrueType 字体（可为 nullptr ⇒ 未命中）。
-/// @param[out] outFace     库内位图字体（可为 nullptr ⇒ 未命中）。
-/// @return XG_OK 成功；XG_STALE_HANDLE 悬空；XG_WRONG_THREAD 跨线程。
-XgStatus resolveFontAny(XgFont font, xgui::text::InjectedFont** outInjected,
-                        xgui::text::FontFace** outFace) {
-    if (outInjected != nullptr) {
-        *outInjected = nullptr;
-    }
-    if (outFace != nullptr) {
-        *outFace = nullptr;
-    }
-    xgui::text::InjectedFont* injected = xgui::text::injectedFonts().resolve(font);
-    if (injected != nullptr) {
-        if (XgThread_Current() != injected->owner) {
-            return XG_WRONG_THREAD;  /* 字体对象绑定创建线程 */
-        }
-        if (outInjected != nullptr) {
-            *outInjected = injected;
-        }
-        return XG_OK;
-    }
-    return resolveFont(font, outFace);
-}
-
-}  // namespace
-
 XgStatus XgFont_AskDesc(XgFont font, XgFontDesc* out) {
     if (out == nullptr) {
         return XG_BAD_PARAM;
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
         out->family = injected->face.familyName().c_str();  /* borrowed */
         out->style = (injected->face.italicAngle() != 0.0) ? XG_FONT_STYLE_ITALIC
@@ -129,7 +99,7 @@ XgStatus XgFont_AskMetrics(XgFont font, float pixelSize, XgFontMetrics* out) {
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
         const uint32_t unitsPerEm = injected->face.unitsPerEm();
         const float scale = pixelSize / static_cast<float>(unitsPerEm);
@@ -157,7 +127,7 @@ XgStatus XgFont_AskGlyphId(XgFont font, uint32_t codepoint, uint32_t* outGlyphId
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
         uint32_t glyphId = 0u;
         if (!injected->face.glyphForCodepoint(codepoint, &glyphId)) {
@@ -181,7 +151,7 @@ XgStatus XgFont_AskCoverage(XgFont font, const uint32_t* codepoints, int32_t cou
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     for (int32_t i = 0; i < count; ++i) {
         if (injected != nullptr) {
             uint32_t glyphId = 0u;
@@ -199,12 +169,26 @@ XgStatus XgFont_AskColorSource(XgFont font, uint32_t glyphId, XgGlyphColorSource
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
-        if (glyphId >= injected->face.numGlyphs()) {
-            return XG_RANGE;
+        /* 注入的 TrueType 字体：按 COLR/CPAL/CBDT/CBLC 的实际内容如实回答。 */
+        XgGlyphColorSource source = XG_GLYPH_COLOR_NONE;
+        xgui::text::FontEngineError err;
+        const XgStatus st = injected->face.colorSourceOf(glyphId, &source, &err);
+        if (st != XG_OK) {
+            /* 失败不写出参：*out 保持调用方原值。 */
+            if (st == XG_RANGE) {
+                /* ★ 调用方传了越界字形号 ⇒ 原样透传 `XG_RANGE`（**不是**字体损坏）。
+                   混报 `XG_TEXT_FONT_PARSE` 会让调用方以为"重试也没用"。 */
+                return XG_RANGE;
+            }
+            if (err.unsupported) {
+                return XG_UNSUPPORTED;  /* COLR v1 等"能力缺失"（MILD） */
+            }
+            return (err.kind == XG_TEXT_ERROR_LIMIT_EXCEEDED) ? XG_TEXT_FONT_LIMIT
+                                                             : XG_TEXT_FONT_PARSE;
         }
-        *out = XG_GLYPH_COLOR_NONE;  /* 引擎未解析 COLR/CPAL/CBDT/sbix/SVG */
+        *out = source;
         return XG_OK;
     }
     if (static_cast<size_t>(glyphId) >= face->glyphs.size()) {
@@ -221,7 +205,7 @@ XgStatus XgFont_AskVariations(XgFont font, XgFontVariation* out, int32_t max,
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     /* 本层字体格式无 `fvar` 表（库内位图字体与注入的 TrueType 都一样）
        ⇒ 非可变字体：成功且 *outCount == 0。 */
     *outCount = 0;
@@ -234,7 +218,7 @@ XgStatus XgFont_AskEmbeddingRights(XgFont font, uint32_t* outFlags) {
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
         *outFlags = injected->face.fsType();
         return XG_OK;
@@ -249,12 +233,17 @@ XgStatus XgFont_AskErrorInfo(XgFont font, XgTextErrorInfo* out) {
     }
     xgui::text::InjectedFont* injected = nullptr;
     xgui::text::FontFace* face = nullptr;
-    XG_PROPAGATE(resolveFontAny(font, &injected, &face));
+    XG_PROPAGATE(xgui::text::resolveFontAny(font, &injected, &face));
     if (injected != nullptr) {
-        /* 注入字体**打开成功**才被登记 ⇒ 无失败记录。 */
-        out->kind = XG_TEXT_ERROR_NONE;
-        out->byteOffset = -1;
-        out->tableTag = nullptr;
+        /* 注入字体**打开成功**才被登记 ⇒ 打开阶段没有失败记录；
+           但**彩色表是惰性解析**的 ⇒ 失败可能发生在第一次彩色查询时 ⇒
+           这里把"最近一次彩色表失败"如实报出（12 篇 §3「失败可定位」）。 */
+        const xgui::text::FontEngineError& cerr = injected->face.colorError();
+        const bool locatable = !cerr.unsupported && cerr.kind != XG_TEXT_ERROR_NONE;
+        out->kind = locatable ? cerr.kind : static_cast<uint32_t>(XG_TEXT_ERROR_NONE);
+        out->byteOffset = locatable ? cerr.byteOffset : -1;
+        out->tableTag =
+            (locatable && cerr.tableTag[0] != '\0') ? cerr.tableTag : nullptr;
         out->codepoint = -1;
         return XG_OK;
     }
