@@ -24,16 +24,18 @@
  *      的边界。**平台关闭即注销注入口**：注入口指向 L5 的对象，平台关闭后那些
  *      对象可能已析构 ⇒ 留着旧注入口 = 重新初始化后向已析构对象投递（悬空回调）。
  *
- *      **能力位查询的 32 位缺口**：`XgPlatform_AskCaps`/`HasCap` 的参数是
- *      32 位，而域 4（缩放与显示）的位值是 64 位（0x0000010000000000）——
- *      公共头表达不了，故本实现内部按 64 位保存、对外只交付低 32 位。
- *      这是**契约缺口**，已列入交付报告。
+ *      **能力位查询的 32 位缺口（已由 64 位面补齐）**：`XgPlatform_AskCaps`/
+ *      `HasCap` 的参数是 32 位，而域 4（缩放与显示）的位值是 64 位
+ *      （0x0000010000000000）—— 32 位公共面表达不了 ⇒ 本实现内部按 64 位保存。
+ *      ⇒ 现**纯追加** 64 位查询面 `XgPlatform_AskCaps64`/`XgPlatform_HasCap64`
+ *      （既有 32 位导出**签名与语义零改动**）⇒ 域 4 的位在公共面**查得到**了。
  *------------------------------------------------------------------------------
  *  依赖:   platform/internal/surfaceimpl、core/status、core/thread、core/mem
  *  导出:   XgPlatform_Initialize/Shutdown/AskBackendName/AskCaps/HasCap/
- *          AskDisplayCount/AskDisplay/DumpDiagnostics；
+ *          AskCaps64/HasCap64/AskDisplayCount/AskDisplay/DumpDiagnostics；
  *          内部：XgI_PlatformSetEventSink/PostRawEvent/PumpEvents
- *  不变量: 初始化成功后 AskCaps 恒非零；后端名恒非空；能力位各域不重叠
+ *  不变量: 初始化成功后 AskCaps 恒非零；后端名恒非空；能力位各域不重叠；
+ *          AskCaps64 的低 32 位恒等于 AskCaps 的返回值
  *  线程:   ctx-confined（平台实例属调用 Initialize 的线程；查询为只读）
  *------------------------------------------------------------------------------
  *  变更:
@@ -43,6 +45,9 @@
  *                      ＋ 仅测试用的后端操作表覆盖口子
  *      2026-10-23  rev3  D-14 收敛：「说明」压为 ≤3 段（保留全部技术断言）
  *      2026-10-24  rev4  E0 失败契约：泵送事件失败时**不写** `handled`（出参写只在成功路径）
+ *      2026-10-25  rev5  **补齐能力位的 64 位查询面**：`XgPlatform_AskCaps64` /
+ *                      `XgPlatform_HasCap64`（域 4 的位此前在公共面查不到）；
+ *                      既有 32 位导出的**行为零改动**
  *============================================================================*/
 #include "Platform/Internal/SurfaceImpl.h"
 
@@ -172,6 +177,16 @@ void allocDisplayHandles(void) {
     }
 }
 
+/* 能力位判定（**单一判定入口**）：`XgPlatform_HasCap`（32 位）与
+ * `XgPlatform_HasCap64`（64 位）**必须**对同一能力位给出同一答案
+ * => 二者读**同一份**内部状态 `gPlatform.caps`、走**同一个**判定入口
+ * => 两个查询面**不可能分叉**（否则调用方会看到两套事实）。
+ * 注意：刻意**不**让 32 位版本转调 64 位版本 —— 那样两条查询面就合成了一条
+ * => 契约钉子（低 32 位逐位一致）会**恒真** => 判据失去判红能力。 */
+bool capsHave(uint64_t bit) {
+    return (gPlatform.caps & bit) != 0u;
+}
+
 } // namespace
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -273,8 +288,22 @@ XgStatus XgPlatform_AskCaps(uint32_t* caps) {
     if (!gPlatform.ready) {
         return XG_PLATFORM_NO_BACKEND;
     }
-    /* ⚠ 公共头是 32 位出参：域 4（64 位位值）无法交付——契约缺口 */
+    /* 公共头是 32 位出参：域 4（64 位位值）无法交付 —— 本接口**只给低 32 位**
+     * （查域 4 必须改用 `XgPlatform_AskCaps64`）。 */
     *caps = static_cast<uint32_t>(gPlatform.caps & 0xFFFFFFFFu);
+    return XG_OK;
+}
+
+XgStatus XgPlatform_AskCaps64(uint64_t* caps) {
+    if (caps == nullptr) {
+        return XG_BAD_PARAM;
+    }
+    if (!gPlatform.ready) {
+        return XG_PLATFORM_NO_BACKEND;
+    }
+    /* **完整 64 位**：域 4（位 32–39，缩放与显示）由此可查。
+     * 低 32 位与 `XgPlatform_AskCaps` 的返回值**逐位相等**（同一份内部状态）。 */
+    *caps = gPlatform.caps;
     return XG_OK;
 }
 
@@ -282,7 +311,14 @@ bool XgPlatform_HasCap(uint32_t cap) {
     if (!gPlatform.ready || cap == 0u) {
         return false;
     }
-    return (gPlatform.caps & static_cast<uint64_t>(cap)) != 0u;
+    return capsHave(static_cast<uint64_t>(cap));
+}
+
+bool XgPlatform_HasCap64(uint64_t cap) {
+    if (!gPlatform.ready || cap == 0u) {
+        return false;
+    }
+    return capsHave(cap);
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

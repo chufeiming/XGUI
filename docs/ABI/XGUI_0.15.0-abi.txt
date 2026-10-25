@@ -1286,10 +1286,12 @@ XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	name	char[64]
 XGUI/Platform/InputDevice.h	STRUCT	XgInputDeviceInfo	type	uint32_t
 XGUI/Platform/Platform.h	FUNC	XgPlatform_AskBackendName	char* buf, int32_t cap, int32_t* len
 XGUI/Platform/Platform.h	FUNC	XgPlatform_AskCaps	uint32_t* caps
+XGUI/Platform/Platform.h	FUNC	XgPlatform_AskCaps64	uint64_t* caps
 XGUI/Platform/Platform.h	FUNC	XgPlatform_AskDisplay	int32_t index, XgDisplayDesc* out
 XGUI/Platform/Platform.h	FUNC	XgPlatform_AskDisplayCount	int32_t* n
 XGUI/Platform/Platform.h	FUNC	XgPlatform_DumpDiagnostics	char* buf, int32_t cap, int32_t* len
 XGUI/Platform/Platform.h	FUNC	XgPlatform_HasCap	uint32_t cap
+XGUI/Platform/Platform.h	FUNC	XgPlatform_HasCap64	uint64_t cap
 XGUI/Platform/Platform.h	FUNC	XgPlatform_Initialize	const XgPlatformOptions* opts
 XGUI/Platform/Platform.h	FUNC	XgPlatform_Shutdown	void
 XGUI/Platform/Platform.h	MACRO	XG_CAP_DOMAIN_SHIFT	8

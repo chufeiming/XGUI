@@ -71,6 +71,13 @@
  *                      新导出 `XgSurface_AskGeometry` / `XgSurface_Resize`（薄转发，
  *                      **不落桩**），**不改任何既有签名/枚举值/字段** ⇒ 随之重拍快照
  *                      （旧基线不留：同版本名只对应一套 ABI）。
+ *      2026-10-25  rev11 **升 minor 0.14.0 → 0.15.0**（W-CAP64 能力位 64 位查询面）：
+ *                      `XGUI/Platform/Platform.h` **纯追加** `XgPlatform_AskCaps64`
+ *                      / `XgPlatform_HasCap64`（域 4 的位 32–39 由此可查 ⇒ 此前
+ *                      "宏在公共面却查不到"的静默陷阱消除）＋ 既有两个 32 位接口的
+ *                      契约**明文写出 32 位限制**（**签名与语义一字未动** ⇒
+ *                      既有调用方零影响），**不改任何既有签名/枚举值/字段**
+ *                      ⇒ 随之重拍快照（旧基线不留：同版本名只对应一套 ABI）。
  *      2026-10-25  rev10 **升 minor 0.13.0 → 0.14.0**（W-COLOR 彩色字体 COLR/CBDT）：
  *                      `XGUI/Text/Font.h` **纯追加**枚举 `XgGlyphBitmapFormat`
  *                      （彩色位图的数据格式：PNG / 原始 BGRA）＋ `XGUI/Text/Glyph.h`
@@ -94,7 +101,7 @@
 /// 主版本号：允许不兼容变更（ABI 可破）
 #define XGUI_VERSION_MAJOR 0
 /// 次版本号：ABI 冻结粒度（18 篇 §3：随 minor tag 入库快照）
-#define XGUI_VERSION_MINOR 14
+#define XGUI_VERSION_MINOR 15
 /// 修订号：仅缺陷修复与内部实现调整
 #define XGUI_VERSION_PATCH 0
 

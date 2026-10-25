@@ -12,6 +12,9 @@
  *      运行期撞上 nullptr（研究篇 §3）。XGUI 把能力位**按域分块**（每域 8 位），
  *      且**每个能力位都必须有对应降级路径**——没有降级路径的能力位不得发布
  *      （04 篇 §3.2）。上层据此在**发问前**就知道"这个平台上做不了什么"。
+ *      **位宽与查询面必须对齐**：位值是 64 位的，查询面也得是 64 位的
+ *      ⇒ 32 位查询面只能覆盖低 32 位 ⇒ 域 4（位 32–39）及以上**必须**走
+ *      `*64` 接口 ⇒ 否则能力位就是**在公共面却查不到**＝**头在说谎**。
  *
  *      **平台后端是插件，但走的是"进程内直调"**：后端要创建窗口、持有原生句柄、
  *      接入事件循环，这些无法跨进程（04 篇 Q3）。故平台后端是 19 篇插件机制的
@@ -23,15 +26,21 @@
  *  依赖:   core/status、core/handle、platform/display
  *  导出:   XgPlatformOptions、XG_PLATFORM_CAP_*、XG_CAP_DOMAIN_SHIFT、
  *          XgPlatform_Initialize/Shutdown/AskBackendName/AskCaps/HasCap/
- *          AskDisplayCount/AskDisplay/DumpDiagnostics
+ *          AskCaps64/HasCap64/AskDisplayCount/AskDisplay/DumpDiagnostics
  *  不变量: 能力位各域不重叠（域 0=窗口 1=表面 2=输入 3=主题设备 4=缩放显示）；
- *          Initialize 成功后 AskCaps 恒非零；Shutdown 后再 Initialize 允许
+ *          Initialize 成功后 AskCaps 恒非零；AskCaps64 的低 32 位恒等于
+ *          AskCaps 的返回值；HasCap64(c) 在 c < 2^32 时恒等于 HasCap(c)；
+ *          Shutdown 后再 Initialize 允许
  *  线程:   ctx-confined（平台实例属调用 Initialize 的线程；查询为只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（接口先行阶段二：L1 平台抽象）
  *      2026-10-24  rev2  「导出」字段订正：`XgPlatform_Caps` → `XG_PLATFORM_CAP_*`
  *                      （本头无该符号，能力位以宏族表达）
+ *      2026-10-25  rev3  **纯追加 64 位能力位查询面**：`XgPlatform_AskCaps64` /
+ *                      `XgPlatform_HasCap64`（域 4 位 32–39 此前在公共面查不到）；
+ *                      既有 `AskCaps`/`HasCap` 的**签名与语义零改动**，仅补
+ *                      `@note` 明写只覆盖低 32 位并交叉引用新接口（注释级订正）
  *============================================================================*/
 #ifndef XGUI_PLATFORM_PLATFORM_H
 #define XGUI_PLATFORM_PLATFORM_H
@@ -137,7 +146,11 @@ XgStatus XgPlatform_AskBackendName(char* buf, int32_t cap, int32_t* len);
  * @retval XG_BAD_PARAM caps 为空。
  * @retval XG_PLATFORM_NO_BACKEND 平台未初始化。
  * @note 域 0=窗口 域 1=表面 域 2=输入 域 3=主题设备 域 4=缩放显示。
+ * @note **只交付低 32 位**：域 4（位 32–39，缩放与显示）的位值 >= 2^32
+ *       ⇒ 本接口**表达不了** ⇒ 查域 4 **必须**改用 `XgPlatform_AskCaps64()`。
+ * @note 低 32 位与 `XgPlatform_AskCaps64()` 的返回值**逐位相等**（同一份内部状态）。
  * @see XgPlatform_HasCap()
+ * @see XgPlatform_AskCaps64()
  */
 XgStatus XgPlatform_AskCaps(uint32_t* caps);
 
@@ -146,9 +159,37 @@ XgStatus XgPlatform_AskCaps(uint32_t* caps);
  * @param[in] cap 待查能力位（XG_PLATFORM_CAP_* 之一）。
  * @return true 表示具备该能力。
  * @note 未初始化时恒返回 false。
+ * @note **只覆盖低 32 位**：域 4（位 32–39，缩放与显示）的位值 >= 2^32
+ *       ⇒ 本接口**查不到** ⇒ 查域 4 **必须**改用 `XgPlatform_HasCap64()`。
  * @see XgPlatform_AskCaps()
+ * @see XgPlatform_HasCap64()
  */
 bool XgPlatform_HasCap(uint32_t cap);
+
+/**
+ * @brief 查询平台后端提供的能力位（**完整 64 位**）。[STABLE]
+ * @param[out] caps 能力位掩码（失败时不写）。
+ * @return XgStatus 成功返回 XG_OK。
+ * @retval XG_BAD_PARAM caps 为空。
+ * @retval XG_PLATFORM_NO_BACKEND 平台未初始化。
+ * @note 域 0=窗口 域 1=表面 域 2=输入 域 3=主题设备 域 4=缩放显示。
+ * @note **低 32 位与 `XgPlatform_AskCaps()` 的返回值逐位相等**（同一份内部状态
+ *       ⇒ 两个查询面不得分叉）。
+ * @see XgPlatform_AskCaps()
+ * @see XgPlatform_HasCap64()
+ */
+XgStatus XgPlatform_AskCaps64(uint64_t* caps);
+
+/**
+ * @brief 判断平台是否具备某项能力（**可查 >= 2^32 的能力位**）。[STABLE]
+ * @param[in] cap 待查能力位（XG_PLATFORM_CAP_* 之一）。
+ * @return true 表示具备该能力。
+ * @note 未初始化时恒返回 false。
+ * @note `cap < 2^32` 时与 `XgPlatform_HasCap((uint32_t)cap)` **完全一致**。
+ * @see XgPlatform_HasCap()
+ * @see XgPlatform_AskCaps64()
+ */
+bool XgPlatform_HasCap64(uint64_t cap);
 
 /**
  * @brief 查询显示器数量。[STABLE]
